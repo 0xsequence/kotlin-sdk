@@ -36,6 +36,7 @@ import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.internal.generated.waas.Wallet
 import technology.polygon.omswallet.internal.generated.waas.WalletType
+import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
 import technology.polygon.omswallet.models.FeeOptionSelection
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.TransactionMode
@@ -43,6 +44,7 @@ import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.toOMSWalletException
 import java.math.BigInteger
 import java.security.MessageDigest
 
@@ -621,6 +623,25 @@ class WalletEmailAuthTest {
             }
             assertEquals(1, server.requestCount)
         }
+
+    @Test
+    fun completeEmailAuthRecognizesAttestationFailureWrappedByGeneratedClient() {
+        // completeEmailAuth clears the pending attempt only for attestation failures. The generated
+        // client wraps transport exceptions, so the classification must see through that wrapper.
+        val wrapped =
+            WebRpcTransportException(
+                "WebRPC request failed",
+                OMSWalletAttestationException(message = "WaaS response is missing its attestation document"),
+            )
+        assertTrue(
+            wrapped.toOMSWalletException(OMSWalletOperation.WalletCompleteEmailAuth) is OMSWalletAttestationException,
+        )
+        // Other transport failures, such as a dropped connection, keep the attempt.
+        val dropped = WebRpcTransportException("WebRPC request failed", java.io.IOException("connection reset"))
+        assertFalse(
+            dropped.toOMSWalletException(OMSWalletOperation.WalletCompleteEmailAuth) is OMSWalletAttestationException,
+        )
+    }
 
     @Test
     fun startEmailAuthRejectsInvalidSessionLifetimeBeforeSendingCode() =

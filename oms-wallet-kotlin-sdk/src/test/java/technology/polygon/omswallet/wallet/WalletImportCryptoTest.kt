@@ -198,20 +198,19 @@ class WalletImportCryptoTest {
             header: String?,
             verificationHeader: String? = header,
             minimumVersion: Int = 1,
-        ) =
-            verifySyntheticAttestation(
-                timestamp = now,
-                pcr0 = trustedPcr0,
-                nonce = "test-nonce",
-                requestBody = "{}",
-                responseBody = """{"verifier":"verifier-1"}""",
-                trustedPcr0s = trustedPcr0s,
-                now = now,
-                version = version,
-                signatureHeader = header,
-                verificationSignatureHeader = verificationHeader,
-                minimumVersion = minimumVersion,
-            )
+        ) = verifySyntheticAttestation(
+            timestamp = now,
+            pcr0 = trustedPcr0,
+            nonce = "test-nonce",
+            requestBody = "{}",
+            responseBody = """{"verifier":"verifier-1"}""",
+            trustedPcr0s = trustedPcr0s,
+            now = now,
+            version = version,
+            signatureHeader = header,
+            verificationSignatureHeader = verificationHeader,
+            minimumVersion = minimumVersion,
+        )
 
         // The certificate chain is checked after the binding, so reaching it proves the binding held.
         expectAttestationFailure("does not use the AWS Nitro root") { verify(version = 1, header = signatureHeader) }

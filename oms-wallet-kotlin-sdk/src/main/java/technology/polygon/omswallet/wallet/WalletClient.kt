@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import technology.polygon.omswallet.Network
+import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletExpiredSession
@@ -1637,11 +1638,28 @@ class WalletClient private constructor(
                         )
                 }
             val signIn =
-                completeEmailSignIn(
-                    code = code,
-                    sessionLifetimeSeconds = pendingEmailAuth.sessionLifetimeSeconds,
-                    requiredSessionRevision = requiredSessionRevision,
-                )
+                try {
+                    completeEmailSignIn(
+                        code = code,
+                        sessionLifetimeSeconds = pendingEmailAuth.sessionLifetimeSeconds,
+                        requiredSessionRevision = requiredSessionRevision,
+                    )
+                } catch (throwable: Throwable) {
+                    // An unverifiable CompleteAuth response means the answer may already have been
+                    // used, so a retry must restart sign-in rather than resubmit this verifier. The
+                    // generated client wraps transport failures, so classify through the SDK mapping.
+                    // A wrong code keeps the attempt for another try.
+                    if (throwable !is CancellationException &&
+                        throwable.toOMSWalletException(OMSWalletOperation.WalletCompleteEmailAuth) is OMSWalletAttestationException
+                    ) {
+                        synchronized(runtime.lifecycleLock) {
+                            if (runtime.pendingEmailAuth === pendingEmailAuth) {
+                                runtime.pendingEmailAuth = null
+                            }
+                        }
+                    }
+                    throw throwable
+                }
             val result =
                 completeWalletAuth(
                     signIn = signIn,
