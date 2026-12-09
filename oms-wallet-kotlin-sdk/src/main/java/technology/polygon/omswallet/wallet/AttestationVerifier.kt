@@ -108,7 +108,8 @@ internal object AttestationVerifier {
                     1 -> "${method.uppercase()} $path\n$requestBody\n$responseBody"
                     else -> "${method.uppercase()} $path\n${signatureHeader.orEmpty()}\n$requestBody\n$responseBody"
                 }
-            require(hash == WalletImportBase64.encode(MessageDigest.getInstance("SHA-256").digest(preimage.toByteArray()))) {
+            val expectedHash = WalletImportBase64.encode(MessageDigest.getInstance("SHA-256").digest(preimage.toByteArray()))
+            require(hash == expectedHash) {
                 "WaaS attestation is not bound to the request and response"
             }
 

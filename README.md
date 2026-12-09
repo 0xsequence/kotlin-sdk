@@ -134,8 +134,8 @@ attestation that the wallet API attaches to each response (`X-Attestation-Docume
 `Sequence/<version>:<base64 SHA-256>` over the method, path, request body, and response body; version 2
 also covers the exact `OMS-Wallet-Signature` header the SDK sent (or an empty line when there is none),
 so a relay cannot re-sign a sign-in with its own credential unnoticed. Sign-in requires version 2 and
-fails with `OMSWalletAttestationException` before any OTP or token is sent; wallet import accepts
-version 1 or 2.
+fails with `OMSWalletAttestationException` before the SDK submits any OTP or token; wallet import
+accepts version 1 or 2.
 
 Completed wallet-session metadata is restored automatically when `OMSWallet` is
 created. Session restore does not store private signing material. Pending email

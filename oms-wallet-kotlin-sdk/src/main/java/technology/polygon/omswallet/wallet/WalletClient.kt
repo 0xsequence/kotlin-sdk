@@ -4632,8 +4632,9 @@ private class WaasWalletGateway(
     }
 
     /**
-     * [minimumAttestationVersion] makes the call attested when this environment pins enclave
-     * measurements; sign-in requires user-data version 2, which binds the signature header.
+     * [minimumAttestationVersion] makes the call attested; sign-in requires user-data version 2,
+     * which binds the signature header. A client built without pinned enclave measurements sends
+     * it unattested, which only internal test construction does: a publishable key always pins them.
      */
     private fun signedClient(
         requiredSessionRevision: Long,
