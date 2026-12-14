@@ -23,6 +23,10 @@ implementation("io.github.0xsequence:oms-wallet-kotlin-sdk:0.4.0")
 
 The SDK does not require consumer apps to enable core library desugaring.
 
+The SDK targets WaaS v1.3.0. It trusts only the v1.3.0 enclave measurements (PCR0) for Staging and
+Production, and sign-in and wallet import require `Sequence/2` attestations, which earlier WaaS
+releases do not emit.
+
 ## Before You Start
 
 - Use an OMS publishable key for your project. Use sandbox/dev keys for local
@@ -349,6 +353,23 @@ redirect configuration when the native provider SDK can supply an ID token.
 Use custom redirect auth when you own the provider configuration or need a
 browser-only provider.
 
+#### Sign in with X
+
+X is an OAuth 2.0 provider without ID tokens. `CustomOidcProviderConfig.xOAuth` configures it for
+your X app's client ID and registered redirect URI; WaaS verifies the user through X's user
+endpoint, and the session auth is `OMSWalletOAuth2SessionAuth`:
+
+```kotlin
+val started =
+    omsWallet.wallet.startOidcRedirectAuth(
+        provider = CustomOidcProviderConfig.xOAuth(clientId = "x-client-id", providerRedirectUri = "yourapp://auth/x"),
+    )
+```
+
+X accepts the authorization code for 30 seconds after the redirect, so pass the callback to
+`handleOidcRedirectCallback` as soon as it arrives. `email` is null for X accounts without a
+confirmed email.
+
 Pass `loginHint` only to prefill a Google account, such as during session-expiry
 reauth. When omitted, the SDK can use the previous active session email. Pass an
 empty string to suppress `login_hint`. Custom provider scopes and auth mode are
@@ -459,6 +480,47 @@ A wallet that is not allocated to the signed-in user's verified email, or was al
 claimed, fails with `OMSWalletRequestException` (`OMS_REQUEST_FAILED`, status `404`) and
 `upstreamError.name == "AccountNotFound"`; the active wallet is unchanged.
 
+### Guest Sessions
+
+`signInAsGuest` signs in without an account: WaaS binds a wallet to a device key kept in the
+Android Keystore under its own alias, separate from the account sign-in key. The session auth is
+`OMSWalletGuestSessionAuth`.
+
+```kotlin
+val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
+```
+
+- The guest keeps its wallets across `signOut` and later account sign-ins: the next
+  `signInAsGuest` returns the same wallet for that wallet type. When the guest key no longer
+  reaches the stored wallet, it fails with `OMS_GUEST_WALLET_UNREACHABLE` instead of creating
+  another one.
+- When the guest credential ends, the SDK signs in again with the same key without publishing
+  `Expired` or `SignedOut`; listeners see only `ExpiryUpdated`.
+- `deleteGuestAccount` deletes the guest key and forgets the guest's wallets. Nobody can reach them
+  afterwards unless an account was linked to them.
+- `revokeAccess` without a `sessionId` is refused for a guest: the guest key's own binding is the
+  only one its wallet has.
+- To keep the wallet, upgrade the guest by linking an account (below). Every guest wallet moves to
+  the account, and the session switches to it.
+
+### Linked Accounts
+
+Several identities can own one wallet. `startEmailLink` and `completeEmailLink`,
+`linkOidcIdToken`, and `startOidcRedirectLink` with `handleOidcRedirectLinkCallback` link another
+identity to the active wallet; `listAccounts` lists them and `unlinkAccount` removes one. Linking and
+unlinking need a sign-in less than 10 minutes old, otherwise they fail with
+`OMS_STEP_UP_REQUIRED`; a guest signs in again by itself. A device (guest) identity cannot unlink,
+and nobody unlinks their own identity.
+
+```kotlin
+omsWallet.wallet.startEmailLink("user@example.com")
+omsWallet.wallet.completeEmailLink(code)
+val accounts = omsWallet.wallet.listAccounts()
+```
+
+Pass redirect-link callbacks to `handleOidcRedirectLinkCallback`, which returns false for a URL
+that is not one.
+
 ### Session State
 
 Useful state checks:
@@ -555,7 +617,8 @@ Ethereum and Tron imports (`WalletImportPrivateKey.Ethereum`/`EthereumBytes` and
 scalar or 64 hexadecimal digits, optionally prefixed with `0x`. Solana imports accept a 32-byte
 seed or 64-byte keypair as raw bytes, or the base58 encoding of either. The SDK does not persist plaintext imported keys. For
 caller-managed HPKE, use `getWalletImportRecipientKey` followed by `importEncryptedWallet`; both
-responses remain attestation verified.
+responses remain attestation verified. `importWallet` seals the key with HPKE X-Wing
+(ML-KEM-768 with X25519, `WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm`).
 
 ## Core Workflows
 
@@ -907,6 +970,10 @@ Omitting `data` from `sendTronTransaction` sends a plain TRX transfer. Passing `
 even `"0x"`, makes the transaction a contract call: `"0x"` calls the recipient
 contract's payable fallback.
 
+Pass `maxBurn` (in sun) to `sendTronTransaction` or `callTronContract` to cap the TRX the
+transaction may burn. WaaS quotes the worst case; when it is above the cap, or WaaS does not
+confirm it, the SDK throws `OMSWalletResponseException` and sends nothing.
+
 Every Tron account gets a daily free bandwidth allowance (600 points, about two TRX
 transfers), so prepared Tron transactions are often sponsored even without a relayer.
 When the allowance is spent, WaaS quotes the TRX to burn as a single native fee option,
@@ -959,6 +1026,12 @@ revert (WaaS `TransactionSimulationFailed`, code `7314`) throws
 `OMSWalletRequestException` (`OMS_REQUEST_FAILED`, status `400`) with that
 `upstreamError` instead; it was never sent. The same applies when the wallet API
 refuses the execute request before submitting it, or when the SDK never sent it.
+An execute request that fails without such an answer (WaaS `TransactionBroadcastFailed`, code
+`7311`, a 5xx, or a network failure) is resent with the same `txnId` up to 3 times, 1, 2 and 4
+seconds apart; WaaS runs a `txnId` at most once. Wallets co-signed by a WaaS guard can fail with
+`OMS_GUARD_REJECTED` or `OMS_GUARD_UNAVAILABLE` (retryable). `createWallet`, `claimWallet` and
+wallet import answered with WaaS `PreconditionFailed` (7206) fail with
+`OMS_WALLET_OUTCOME_UNCONFIRMED`: the wallet may exist, so call `listWallets` before trying again.
 Signed wallet API requests time out after 30 seconds, counting the wait for their turn and their
 signing, and return within that time unless the device's signer itself is stuck; a signature that
 finishes after the deadline is never sent. A shorter timeout on the `OkHttpClient` passed to
@@ -1046,6 +1119,7 @@ val session =
     )
 
 val details = omsWallet.wallet.getRemoteAccessSession(session.sessionId)
+// Grants read back may include SmartSessionGrant.ContractCall, TypedDataSign, and Unknown for kinds this SDK version does not know.
 val usage = omsWallet.wallet.getRemoteAccessSessionUsage(session.sessionId, Network.POLYGON)
 omsWallet.wallet.revokeAccess(
     credentialId = credentialId,
