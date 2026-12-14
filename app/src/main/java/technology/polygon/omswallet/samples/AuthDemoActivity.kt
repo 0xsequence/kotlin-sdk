@@ -50,7 +50,9 @@ import technology.polygon.omswallet.OMSWallet
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletExpiredSession
+import technology.polygon.omswallet.OMSWalletGuestSessionAuth
 import technology.polygon.omswallet.OMSWalletNetworks
+import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuth
 import technology.polygon.omswallet.OMSWalletSessionAuth
 import technology.polygon.omswallet.OMSWalletSessionChangeEvent
@@ -1920,6 +1922,8 @@ class AuthDemoActivity : AppCompatActivity() {
             null -> "null"
             is OMSWalletEmailSessionAuth -> "Email"
             is OMSWalletOidcSessionAuth -> "${auth.providerLabel ?: auth.provider ?: "OIDC"} (${auth.flow})"
+            is OMSWalletOAuth2SessionAuth -> auth.providerLabel ?: auth.provider ?: "OAuth 2.0"
+            OMSWalletGuestSessionAuth -> "Guest"
         }
 
     private fun prefillExpiredSessionEmail() {
