@@ -167,6 +167,7 @@ class WalletTransactionTest {
                 )
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -653,6 +654,7 @@ class WalletTransactionTest {
             val delays = mutableListOf<Long>()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -713,6 +715,7 @@ class WalletTransactionTest {
             val delays = mutableListOf<Long>()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -771,6 +774,7 @@ class WalletTransactionTest {
             server.enqueueJson("""{"status":"executed","txnHash":"0xresent"}""")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -832,6 +836,7 @@ class WalletTransactionTest {
             server.enqueueJson("""{"status":"executed","txnHash":"0xresent"}""")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -925,6 +930,7 @@ class WalletTransactionTest {
             val delays = mutableListOf<Long>()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1153,6 +1159,7 @@ class WalletTransactionTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1232,6 +1239,7 @@ class WalletTransactionTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1290,6 +1298,7 @@ class WalletTransactionTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =

@@ -367,6 +367,7 @@ internal fun restoredTestWalletClient(
 ): WalletClient {
     val client =
         WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment = environment,
@@ -435,3 +436,6 @@ internal fun syntheticAttestationDocument(
             }.WithTag(18)
     return WalletImportBase64.encode(document.EncodeToBytes())
 }
+
+/** Accepts every WaaS attestation, for tests whose mock servers send no Nitro documents. */
+internal val AcceptingAttestationCheck = WaasAttestationCheck { _, _, _, _, _, _, _ -> }

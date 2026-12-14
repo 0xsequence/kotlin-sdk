@@ -15,9 +15,13 @@ import kotlinx.serialization.json.putJsonArray
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import org.bouncycastle.pqc.crypto.xwing.XWingKeyGenerationParameters
+import org.bouncycastle.pqc.crypto.xwing.XWingKeyPairGenerator
+import org.bouncycastle.pqc.crypto.xwing.XWingPublicKeyParameters
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.Collections
 
@@ -83,6 +87,7 @@ internal class FakeWaas(
     private val credentials = mutableMapOf<String, Credential>()
     private val commitments = mutableMapOf<String, Commitment>()
     private var counter = 0
+    private val recipientKeyIds = mutableSetOf<String>()
 
     fun methods(): List<String> = synchronized(requests) { requests.map { it.method } }
 
@@ -207,6 +212,38 @@ internal class FakeWaas(
                                 )
                             }
                         }
+                    },
+                )
+            }
+
+            "GetRecipientKey" -> {
+                // An X-Wing recipient key; the fake keeps only its ID, as it does not open the payload.
+                val keyPair =
+                    XWingKeyPairGenerator()
+                        .apply { init(XWingKeyGenerationParameters(SecureRandom())) }
+                        .generateKeyPair()
+                counter += 1
+                recipientKeyIds += "recipient-$counter"
+                ok(
+                    buildJsonObject {
+                        put("keyId", "recipient-$counter")
+                        put("publicKey", Base64.getEncoder().encodeToString((keyPair.public as XWingPublicKeyParameters).encoded))
+                    },
+                )
+            }
+
+            "ImportWallet" -> {
+                val payload = body["keyMaterial"] as? JsonObject
+                val encapsulatedKey = payload?.string("encapsulatedKey")?.let { Base64.getDecoder().decode(it) }
+                if (payload?.string("keyId") !in recipientKeyIds || encapsulatedKey?.size != X_WING_ENC_LENGTH) {
+                    return error("InvalidRequest", 7200, 400)
+                }
+                ok(
+                    buildJsonObject {
+                        put(
+                            "wallet",
+                            createWallet(caller.identity, caller.email, body.string("networkFamily") ?: "evm", keyOrigin = "imported"),
+                        )
                     },
                 )
             }
@@ -399,13 +436,14 @@ internal class FakeWaas(
         identity: Identity,
         email: String?,
         networkFamily: String,
+        keyOrigin: String = "enclave",
     ): JsonObject {
         counter += 1
         val wallet =
             buildJsonObject {
                 put("id", "wallet-$counter")
                 put("networkFamily", networkFamily)
-                put("keyOrigin", "enclave")
+                put("keyOrigin", keyOrigin)
                 put("address", "0x" + counter.toString(16).padStart(40, '0'))
             }
         wallets[wallet["id"]!!.jsonPrimitive.content] = wallet
@@ -464,6 +502,8 @@ internal class FakeWaas(
             .build()
 
     companion object {
+        private const val X_WING_ENC_LENGTH = 1120
+
         fun error(
             name: String,
             code: Int,

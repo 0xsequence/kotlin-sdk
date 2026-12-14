@@ -36,6 +36,7 @@ import technology.polygon.omswallet.models.TronBalance
 import technology.polygon.omswallet.models.TronTokenStandard
 import technology.polygon.omswallet.models.TronVerificationStatus
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
 import technology.polygon.omswallet.wallet.testWallet
 
@@ -744,6 +745,7 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -795,6 +797,7 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =

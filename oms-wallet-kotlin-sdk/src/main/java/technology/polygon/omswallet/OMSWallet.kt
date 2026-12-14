@@ -17,6 +17,7 @@ import technology.polygon.omswallet.wallet.ForegroundRunner
 import technology.polygon.omswallet.wallet.GuestAccountStore
 import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
+import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletClient
 import java.net.URI
 import java.security.MessageDigest
@@ -40,6 +41,7 @@ class OMSWallet private constructor(
     guestAccountStore: GuestAccountStore?,
     projectScopeKey: String?,
     walletImportTrustedPcr0s: Set<String>?,
+    attestationCheck: WaasAttestationCheck?,
     foregroundRunner: ForegroundRunner,
 ) {
     private val resolvedProjectId: String = projectId ?: parsePublishableKey(publishableKey).projectId
@@ -62,6 +64,7 @@ class OMSWallet private constructor(
             guestAccountStore = guestAccountStore,
             projectScopeKey = projectScopeKey,
             walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+            attestationCheck = attestationCheck,
             foregroundRunner = foregroundRunner,
         )
 
@@ -124,6 +127,7 @@ class OMSWallet private constructor(
             ),
         projectScopeKey = scopedSessionSuffix(publishableKey),
         walletImportTrustedPcr0s = parsePublishableKey(publishableKey).walletImportTrustedPcr0s,
+        attestationCheck = null,
         foregroundRunner = AndroidForegroundRunner(),
     )
 
@@ -142,6 +146,7 @@ class OMSWallet private constructor(
             guestAccountStore: GuestAccountStore? = null,
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
+            attestationCheck: WaasAttestationCheck? = null,
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
         ): OMSWallet =
             OMSWallet(
@@ -157,6 +162,7 @@ class OMSWallet private constructor(
                 guestAccountStore = guestAccountStore,
                 projectScopeKey = projectScopeKey,
                 walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+                attestationCheck = attestationCheck,
                 foregroundRunner = foregroundRunner,
             )
 

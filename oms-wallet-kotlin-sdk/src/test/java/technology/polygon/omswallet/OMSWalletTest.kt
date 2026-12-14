@@ -11,6 +11,7 @@ import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.TEST_CREDENTIAL_ID
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
 import technology.polygon.omswallet.wallet.TrackingCredentialSigner
@@ -72,6 +73,7 @@ class OMSWalletTest {
                 )
                 val sdk =
                     OMSWallet.createForTesting(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_live_project_key",
                         environment =
                             OMSWalletEnvironment(
@@ -112,6 +114,7 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -139,6 +142,7 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),

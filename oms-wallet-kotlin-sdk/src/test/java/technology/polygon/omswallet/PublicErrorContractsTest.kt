@@ -25,6 +25,7 @@ import technology.polygon.omswallet.models.WalletImportCipherSuite
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.CompleteAuthResult
 import technology.polygon.omswallet.wallet.CredentialSigner
 import technology.polygon.omswallet.wallet.CustomOidcProviderConfig
@@ -1604,6 +1605,8 @@ class PublicErrorContractsTest {
             oidcRedirectAuthStore = oidcRedirectAuthStore,
             credentialSigner = credentialSigner,
             walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+            // Pinned measurements exercise the real verifier; without them the mock server sends no documents.
+            attestationCheck = if (walletImportTrustedPcr0s == null) AcceptingAttestationCheck else null,
         )
 
     private fun createOmsClientWithSession(
@@ -1617,6 +1620,7 @@ class PublicErrorContractsTest {
     private fun createRestoredWalletClient(okHttpClient: OkHttpClient = OkHttpClient()): WalletClient {
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),

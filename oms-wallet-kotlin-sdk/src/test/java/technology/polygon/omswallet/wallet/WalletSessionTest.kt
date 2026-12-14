@@ -70,6 +70,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -117,6 +118,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -143,6 +145,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -171,6 +174,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -202,6 +206,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -242,6 +247,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -277,6 +283,7 @@ class WalletSessionTest {
             val signer = TrackingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -319,6 +326,7 @@ class WalletSessionTest {
             val scheduler = RecordingSessionExpiryScheduler()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -350,6 +358,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -381,6 +390,7 @@ class WalletSessionTest {
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = environment,
@@ -422,6 +432,7 @@ class WalletSessionTest {
                 val store = InMemorySessionStore(snapshot)
                 val client =
                     WalletClient.create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
                         environment = serverEnvironment(),
@@ -458,6 +469,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -491,6 +503,7 @@ class WalletSessionTest {
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -521,6 +534,7 @@ class WalletSessionTest {
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -552,6 +566,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -588,6 +603,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -616,6 +632,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -643,6 +660,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -695,6 +713,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -726,6 +745,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -754,6 +774,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -780,6 +801,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -823,6 +845,7 @@ class WalletSessionTest {
             val signer = TrackingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -885,6 +908,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-05T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -946,6 +970,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-05T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -1000,6 +1025,7 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -1048,6 +1074,7 @@ class WalletSessionTest {
             }
         client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -1085,6 +1112,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -1116,6 +1144,7 @@ class WalletSessionTest {
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -1165,6 +1194,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -1213,6 +1243,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -1251,6 +1282,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1280,6 +1312,7 @@ class WalletSessionTest {
         val scheduler = RecordingSessionExpiryScheduler()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1309,6 +1342,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1337,6 +1371,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1357,6 +1392,7 @@ class WalletSessionTest {
     fun hasPendingSignInIsTrueForInMemoryPendingAuth() {
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1770,6 +1806,7 @@ class WalletSessionTest {
             val signer = NonceFailingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -1929,6 +1966,7 @@ class WalletSessionTest {
             val redirectStore = InMemorySessionStore()
             val redirectClient =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -1969,6 +2007,7 @@ class WalletSessionTest {
             val signer = RotatingKeySigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2036,6 +2075,7 @@ class WalletSessionTest {
             val signer = RefreshPausingSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2113,6 +2153,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = serverEnvironment(),
@@ -2161,6 +2202,7 @@ class WalletSessionTest {
         fun launch(at: String): Pair<WalletClient, () -> List<String>> {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2222,6 +2264,7 @@ class WalletSessionTest {
             val dispatcher = RecordingSessionChangeDispatcher()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2248,6 +2291,7 @@ class WalletSessionTest {
         val dispatcher = RecordingSessionChangeDispatcher()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -2272,6 +2316,7 @@ class WalletSessionTest {
     fun aListenerAddedInsideAnotherReceivesAnExpiryOnceThroughReplay() {
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -2302,6 +2347,7 @@ class WalletSessionTest {
             val store = InMemorySessionStore(activeSessionSnapshot())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2326,6 +2372,7 @@ class WalletSessionTest {
             val store = InMemorySessionStore(activeSessionSnapshot())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = serverEnvironment(),
@@ -2352,6 +2399,7 @@ class WalletSessionTest {
         clock: () -> Long,
     ): WalletClient =
         WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment = serverEnvironment(),

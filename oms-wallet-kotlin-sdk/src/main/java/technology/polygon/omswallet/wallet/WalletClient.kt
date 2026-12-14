@@ -499,7 +499,7 @@ class WalletClient private constructor(
     private val oidcNonceGenerator: () -> String,
     private val defaultStatusPolling: TransactionStatusPollingOptions,
     private val transactionStatusDelay: suspend (Long) -> Unit,
-    private val walletImportTrustedPcr0s: Set<String>?,
+    private val attestation: WaasAttestationCheck?,
     private val foregroundRunner: ForegroundRunner,
     private val signedRequestTimeoutMillis: Long,
 ) {
@@ -536,6 +536,7 @@ class WalletClient private constructor(
             now: () -> Long = OMSWalletTimestamps::nowMilliseconds,
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
+            attestationCheck: WaasAttestationCheck? = null,
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
             signedRequestTimeoutMillis: Long = SIGNED_REQUEST_TIMEOUT_MILLIS,
         ): WalletClient {
@@ -566,7 +567,7 @@ class WalletClient private constructor(
                 oidcNonceGenerator = oidcNonceGenerator,
                 defaultStatusPolling = defaultStatusPolling,
                 transactionStatusDelay = transactionStatusDelay,
-                walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+                attestation = attestationCheck ?: walletImportTrustedPcr0s?.let(::PinnedAttestationCheck),
                 foregroundRunner = foregroundRunner,
                 signedRequestTimeoutMillis = signedRequestTimeoutMillis,
             )
@@ -589,7 +590,7 @@ class WalletClient private constructor(
             onSessionCredentialUnauthorized = ::launchCredentialRefresh,
             signedRequestGate = runtime.signedRequestGate,
             signingCredentialId = ::signingCredentialId,
-            walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+            attestation = attestation,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
         )
     private val indexerClient: IndexerClient =
@@ -3311,14 +3312,20 @@ class WalletClient private constructor(
         return snapshot.signerAddress == credentialId && !snapshot.expiresAt.isNullOrBlank()
     }
 
-    /** Ends the session signed by [credentialId] when WaaS rejects it (7202 KeyNotFound, 7203 KeyExpired). */
-    private fun endSessionRejectedForCredential(credentialId: String) {
+    /**
+     * Ends the session signed by [credentialId] when WaaS rejects it (7202 KeyNotFound, 7203
+     * KeyExpired). Returns whether the session continues: a guest session signs in again instead.
+     */
+    private fun endSessionRejectedForCredential(credentialId: String): Boolean {
         val revision =
             synchronized(runtime.lifecycleLock) {
-                if (!isCurrentSessionCredentialLocked(credentialId)) return
+                if (!isCurrentSessionCredentialLocked(credentialId)) return false
                 walletSession.revision()
             }
         endSessionRejectedByServer(revision)
+        return synchronized(runtime.lifecycleLock) {
+            walletSession.revision() == revision && walletSession.snapshot() != null
+        }
     }
 
     /**
@@ -4825,12 +4832,13 @@ private class WaasWalletGateway(
         endpoint: String,
         body: String,
     ) -> SignedRequestAuthorization,
-    private val onSessionCredentialRejected: (credentialId: String) -> Unit,
+    /** Returns whether the session continues after its credential was rejected. */
+    private val onSessionCredentialRejected: (credentialId: String) -> Boolean,
     private val onSessionCredentialAccepted: (requiredSessionRevision: Long) -> Unit,
     private val onSessionCredentialUnauthorized: (requiredSessionRevision: Long) -> Unit,
     private val signedRequestGate: SignedRequestGate,
     private val signingCredentialId: () -> String,
-    private val walletImportTrustedPcr0s: Set<String>?,
+    private val attestation: WaasAttestationCheck?,
     private val signedRequestTimeoutMillis: Long,
 ) {
     private val publicClient: WaasPublicClient =
@@ -5563,8 +5571,7 @@ private class WaasWalletGateway(
 
     /**
      * [minimumAttestationVersion] makes the call attested; sign-in requires user-data version 2,
-     * which binds the signature header. A client built without pinned enclave measurements sends
-     * it unattested, which only internal test construction does: a publishable key always pins them.
+     * which binds the signature header. A client without an attestation check refuses the call.
      */
     private fun signedClient(
         requiredSessionRevision: Long,
@@ -5574,11 +5581,13 @@ private class WaasWalletGateway(
         WaasClient(
             baseUrl = environment.walletApiBaseUrl(),
             transport =
-                if (minimumAttestationVersion != null && walletImportTrustedPcr0s != null) {
+                if (minimumAttestationVersion != null) {
                     attestedSignedTransport(
                         requiredSessionRevision,
                         allowCredentialCreation,
-                        walletImportTrustedPcr0s,
+                        attestation ?: throw OMSWalletAttestationException(
+                            message = "WaaS attestation is not configured for this client",
+                        ),
                         minimumAttestationVersion,
                     )
                 } else {
@@ -5586,15 +5595,13 @@ private class WaasWalletGateway(
                 },
         )
 
-    private fun walletImportClient(requiredSessionRevision: Long): WaasClient {
-        require(walletImportTrustedPcr0s != null) { "Wallet import is unavailable for this WaaS environment" }
-        return signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
-    }
+    private fun walletImportClient(requiredSessionRevision: Long): WaasClient =
+        signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
 
     private fun attestedSignedTransport(
         requiredSessionRevision: Long,
         allowCredentialCreation: Boolean,
-        trustedPcr0s: Set<String>,
+        attestation: WaasAttestationCheck,
         minimumAttestationVersion: Int,
     ): LambdaWebRpcTransport =
         LambdaWebRpcTransport { baseUrl, path, body, headers ->
@@ -5625,20 +5632,13 @@ private class WaasWalletGateway(
                                 headers = requestHeaders,
                                 timeoutMillis = timeoutMillis,
                             )
-                        val document =
-                            response.headers["x-attestation-document"]
-                                ?: throw technology.polygon.omswallet.OMSWalletAttestationException(
-                                    message = "WaaS response is missing its attestation document",
-                                )
-                        AttestationVerifier.verify(
-                            encodedDocument = document,
-                            method = "POST",
+                        attestation.verify(
+                            document = response.headers["x-attestation-document"],
                             path = requestPath,
                             signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
                             requestBody = body,
                             responseBody = response.body,
                             nonce = nonce,
-                            trustedPcr0s = trustedPcr0s,
                             minimumVersion = minimumAttestationVersion,
                         )
                         SignedResponse(authorization, response.statusCode, response.body)
@@ -5788,7 +5788,8 @@ private class WaasWalletGateway(
         }
         val error = decodeWebRpcError(statusCode, body)
         if (error.errorKind == ErrorKind.KEY_NOT_FOUND || error.errorKind == ErrorKind.KEY_EXPIRED) {
-            onSessionCredentialRejected(authorization.credentialId)
+            // A guest session signs in again in the background: this request fails as sent, the session stays.
+            if (onSessionCredentialRejected(authorization.credentialId)) return null
             throw OMSWalletSessionException(
                 code = OMSWalletErrorCode.SessionExpired,
                 message = "Wallet session expired",
@@ -6456,6 +6457,9 @@ private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
  */
 private val EXECUTE_REFUSED_BEFORE_SUBMISSION =
     setOf(
+        // A guest session's rejected credential (other sessions end with OMS_SESSION_EXPIRED first).
+        ErrorKind.KEY_NOT_FOUND,
+        ErrorKind.KEY_EXPIRED,
         ErrorKind.INVALID_REQUEST,
         ErrorKind.INVALID_SIGNATURE,
         ErrorKind.USAGE_LIMIT_EXCEEDED,

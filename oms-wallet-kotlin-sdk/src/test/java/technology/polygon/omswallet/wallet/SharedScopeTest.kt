@@ -78,6 +78,7 @@ class SharedScopeTest {
             val first =
                 WalletClient
                     .create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_old",
                         projectId = "test-project-id",
                         environment = environment(),
@@ -90,6 +91,7 @@ class SharedScopeTest {
             // The same project with a rotated key, created later in the process.
             val second =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_new",
                     projectId = "test-project-id",
                     environment = environment(),
@@ -97,6 +99,7 @@ class SharedScopeTest {
                 )
             val otherScope =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_old",
                     projectId = "other-project-id",
                     environment = environment(),
@@ -148,6 +151,7 @@ class SharedScopeTest {
             val scopeKey = "shared-scope-test-${UUID.randomUUID()}"
             val first =
                 OMSWallet.createForTesting(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_old",
                     projectId = "test-project-id",
                     environment = environment(),
@@ -156,6 +160,7 @@ class SharedScopeTest {
                     projectScopeKey = scopeKey,
                 )
             OMSWallet.createForTesting(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "pk_new",
                 projectId = "test-project-id",
                 environment = environment(),

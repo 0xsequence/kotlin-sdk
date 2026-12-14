@@ -1,6 +1,7 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,16 +14,21 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.Network
+import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletGuestSessionAuth
+import technology.polygon.omswallet.OMSWalletRequestException
 import technology.polygon.omswallet.OMSWalletSessionChangeEvent
 import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.models.OMSWalletIdentity
+import technology.polygon.omswallet.models.SendTransactionRequest
+import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
+import java.math.BigInteger
 import java.util.Collections
 import kotlin.concurrent.thread
 
@@ -50,7 +56,7 @@ class GuestAndLinkedAccountsTest {
         server.close()
     }
 
-    private fun client(): WalletClient =
+    private fun client(attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck): WalletClient =
         WalletClient
             .create(
                 publishableKey = "test-publishable-key",
@@ -70,6 +76,7 @@ class GuestAndLinkedAccountsTest {
                 sessionChangeDispatcher = { it() },
                 credentialRefreshLauncher = { block -> thread { runBlocking { block() } } },
                 now = { clock },
+                attestationCheck = attestationCheck,
             ).also { it.onSessionChange { event -> events += event } }
 
     private suspend fun WalletClient.signInWithEmail(email: String) {
@@ -214,6 +221,86 @@ class GuestAndLinkedAccountsTest {
             assertEquals(creates, waas.requestsOf("CreateWallet").size)
             assertNull(client.activeWallet)
             assertNotNull(guestStore.record)
+        }
+
+    @Test
+    fun aGuestImportsWithTheGuestKeyAfterAnEarlierAccountSignIn() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("user@example.com")
+            client.signOut()
+            client.signInAsGuest()
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+
+            val imported = client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet
+
+            assertEquals(listOf(guestId), waas.requestsOf("GetRecipientKey").map { it.credentialId })
+            assertEquals(listOf(guestId), waas.requestsOf("ImportWallet").map { it.credentialId })
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(imported.id))
+            assertEquals(imported.id, client.activeWallet?.id)
+        }
+
+    @Test
+    fun aRejectedGuestCredentialFailsTheRequestWhileTheSessionSignsInAgain() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val signIns = waas.requestsOf("CompleteAuth").size
+            events.clear()
+            // WaaS ended the credential before the SDK's local expiry; a minute later, so the renewal moves the expiry.
+            waas.expireCredential(guestId)
+            clock += 60_000
+
+            val failure = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(400, (failure as OMSWalletException).status)
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            val deadline = System.currentTimeMillis() + 5_000
+            while (waas.requestsOf("CompleteAuth").size == signIns || events.isEmpty()) {
+                check(System.currentTimeMillis() < deadline) { "the guest did not sign in again" }
+                Thread.sleep(20)
+            }
+            client.signMessage(network = Network.AMOY, message = "hello")
+            assertEquals(wallet.id, client.activeWallet?.id)
+            assertTrue(events.toString(), events.all { it is OMSWalletSessionChangeEvent.ExpiryUpdated })
+        }
+
+    @Test
+    fun aGuestExecuteRejectedForItsCredentialIsARequestErrorWithoutTxnId() =
+        runBlocking {
+            val client = client()
+            client.signInAsGuest()
+            waas.overrides["PrepareEthereumTransaction"] = {
+                MockResponse
+                    .Builder()
+                    .code(200)
+                    .body("""{"txnId":"txn-1","status":"quoted","feeOptions":[],"sponsored":true,"expiresAt":"2099-01-01T00:00:00Z"}""")
+                    .build()
+            }
+            waas.expireCredential(checkNotNull(guestKey.existingCredentialId()))
+
+            val failure =
+                runCatching {
+                    client.sendTransaction(Network.AMOY, SendTransactionRequest(to = "0x" + "ab".repeat(20), value = BigInteger.ONE))
+                }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertNull((failure as OMSWalletException).txnId)
+            assertEquals(1, waas.requestsOf("Execute").size)
+        }
+
+    @Test
+    fun aClientWithoutAnAttestationCheckRefusesToSignIn() =
+        runBlocking {
+            val client = client(attestationCheck = null)
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletAttestationException)
+            assertTrue(waas.requests.isEmpty())
+            assertNull(client.activeWallet)
         }
 
     @Test
