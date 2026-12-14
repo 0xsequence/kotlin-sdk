@@ -817,6 +817,69 @@ class WalletTransactionTest {
         }
 
     @Test
+    fun sendTransactionResendsTheSameExecuteAfterABroadcastFailure() =
+        runBlocking {
+            // 7311 leaves the outcome open: the same txnId is resent, so WaaS runs it at most once.
+            server.enqueueJson(prepareResponse(txnId = "txn-resent", feeOptions = "[]", sponsored = true))
+            server.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(502)
+                    .body("""{"error":"TransactionBroadcastFailed","code":7311,"msg":"broadcast failed","status":502}""")
+                    .build(),
+            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"executed","txnHash":"0xresent"}""")
+            val client =
+                WalletClient.create(
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment =
+                        OMSWalletEnvironment(
+                            walletApiUrl = server.url("/v1/Waas/").toString(),
+                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
+                        ),
+                    transport = OMSWalletHttpClient(),
+                    sessionStore =
+                        InMemorySessionStore(
+                            snapshot =
+                                OMSWalletSessionSnapshot(
+                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    expiresAt = TEST_SESSION_EXPIRES_AT,
+                                    signerAddress = TEST_CREDENTIAL_ID,
+                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
+                                    auth = emailSessionAuth(),
+                                ),
+                        ),
+                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000123"),
+                    transactionStatusDelay = { },
+                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                )
+            assertTrue(client.restorePersistedSession())
+
+            val result =
+                client.sendTransaction(
+                    network = Network.AMOY,
+                    request =
+                        SendTransactionRequest(
+                            to = "0xabc0000000000000000000000000000000000000",
+                            value = BigInteger.ZERO,
+                        ),
+                )
+
+            assertEquals("txn-resent", result.txnId)
+            assertEquals(TransactionStatus.Executed, result.status)
+            assertEquals("0xresent", result.txnHash)
+            val sent = List(server.requestCount) { requireNotNull(server.takeRequest()) }
+            assertEquals(sent[1].body?.utf8(), sent[2].body?.utf8())
+            val targets = sent.map { it.target }
+            assertEquals(
+                listOf(WaasApi.Execute.urlPath, WaasApi.Execute.urlPath, WaasApi.TransactionStatusMethod.urlPath),
+                targets.drop(1),
+            )
+        }
+
+    @Test
     fun sendTransactionSwitchesFromFastToSlowIntervalAfterFastPollCount() =
         runBlocking {
             server.enqueue(

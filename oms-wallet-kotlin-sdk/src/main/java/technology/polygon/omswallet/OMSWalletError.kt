@@ -26,6 +26,25 @@ enum class OMSWalletErrorCode(
     StorageError("OMS_STORAGE_ERROR"),
     AttestationVerificationFailed("OMS_ATTESTATION_VERIFICATION_FAILED"),
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
+
+    /**
+     * WaaS answered `PreconditionFailed` (7206) to a wallet create, claim or import. WaaS stores the
+     * wallet before it grants the session access to it, so the wallet may exist: list the wallets
+     * before trying again.
+     */
+    WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
+
+    /** Linking and unlinking need a sign-in less than 10 minutes old (WaaS `StepUpRequired`, 7209). */
+    StepUpRequired("OMS_STEP_UP_REQUIRED"),
+
+    /** The wallet's guard co-signer refused the request (WaaS `GuardRejected`, 7315). */
+    GuardRejected("OMS_GUARD_REJECTED"),
+
+    /** The wallet's guard co-signer could not be reached (WaaS `GuardUnavailable`, 7316); retry later. */
+    GuardUnavailable("OMS_GUARD_UNAVAILABLE"),
+
+    /** The guest key no longer reaches the guest wallet stored for the wallet type. */
+    GuestWalletUnreachable("OMS_GUEST_WALLET_UNREACHABLE"),
 }
 
 /**
@@ -47,7 +66,9 @@ enum class OMSWalletOperation(
     WalletClaimWallet("wallet.claimWallet"),
     WalletAuthorizeRemoteAccess("wallet.authorizeRemoteAccess"),
     WalletCompleteEmailAuth("wallet.completeEmailAuth"),
+    WalletCompleteEmailLink("wallet.completeEmailLink"),
     WalletCreateWallet("wallet.createWallet"),
+    WalletDeleteGuestAccount("wallet.deleteGuestAccount"),
     WalletImportWallet("wallet.importWallet"),
     WalletGetImportRecipientKey("wallet.getWalletImportRecipientKey"),
     WalletImportEncryptedWallet("wallet.importEncryptedWallet"),
@@ -56,6 +77,7 @@ enum class OMSWalletOperation(
     WalletGetRemoteAccessSession("wallet.getRemoteAccessSession"),
     WalletGetRemoteAccessSessionUsage("wallet.getRemoteAccessSessionUsage"),
     WalletHandleOidcRedirectCallback("wallet.handleOidcRedirectCallback"),
+    WalletHandleOidcRedirectLinkCallback("wallet.handleOidcRedirectLinkCallback"),
     WalletGetTransactionStatus("wallet.getTransactionStatus"),
     WalletIsValidMessageSignature("wallet.isValidMessageSignature"),
     WalletIsValidSolanaMessageSignature("wallet.isValidSolanaMessageSignature"),
@@ -63,14 +85,17 @@ enum class OMSWalletOperation(
     WalletIsValidTronMessageSignature("wallet.isValidTronMessageSignature"),
     WalletIsValidTronTypedDataSignature("wallet.isValidTronTypedDataSignature"),
     WalletInspectRemoteCredential("wallet.inspectRemoteCredential"),
+    WalletLinkOidcIdToken("wallet.linkOidcIdToken"),
     WalletListAccess("wallet.listAccess"),
     WalletListAccessPage("wallet.listAccessPage"),
     WalletListAccessPages("wallet.listAccessPages"),
+    WalletListAccounts("wallet.listAccounts"),
     WalletListWallets("wallet.listWallets"),
     WalletRevokeAccess("wallet.revokeAccess"),
     WalletSendTransaction("wallet.sendTransaction"),
     WalletSendSolanaTransfer("wallet.sendSolanaTransfer"),
     WalletSendTronTransaction("wallet.sendTronTransaction"),
+    WalletSignInAsGuest("wallet.signInAsGuest"),
     WalletSignInWithOidcIdToken("wallet.signInWithOidcIdToken"),
     WalletSignMessage("wallet.signMessage"),
     WalletSignSolanaMessage("wallet.signSolanaMessage"),
@@ -79,8 +104,11 @@ enum class OMSWalletOperation(
     WalletSignTronMessage("wallet.signTronMessage"),
     WalletSignTronTypedData("wallet.signTronTypedData"),
     WalletStartEmailAuth("wallet.startEmailAuth"),
+    WalletStartEmailLink("wallet.startEmailLink"),
     WalletStartOidcRedirectAuth("wallet.startOidcRedirectAuth"),
+    WalletStartOidcRedirectLink("wallet.startOidcRedirectLink"),
     WalletTransactionStatus("wallet.transactionStatus"),
+    WalletUnlinkAccount("wallet.unlinkAccount"),
     WalletUseWallet("wallet.useWallet"),
 }
 
@@ -137,7 +165,11 @@ class OMSWalletSessionException(
         cause = cause,
     ) {
     init {
-        require(code == OMSWalletErrorCode.SessionMissing || code == OMSWalletErrorCode.SessionExpired) {
+        require(
+            code == OMSWalletErrorCode.SessionMissing ||
+                code == OMSWalletErrorCode.SessionExpired ||
+                code == OMSWalletErrorCode.GuestWalletUnreachable,
+        ) {
             "OMSWalletSessionException requires a session error code"
         }
     }
@@ -165,7 +197,11 @@ class OMSWalletRequestException(
             code == OMSWalletErrorCode.RequestFailed ||
                 code == OMSWalletErrorCode.HttpError ||
                 code == OMSWalletErrorCode.AuthCommitmentConsumed ||
-                code == OMSWalletErrorCode.WalletAddressAlreadyImported,
+                code == OMSWalletErrorCode.WalletAddressAlreadyImported ||
+                code == OMSWalletErrorCode.WalletOutcomeUnconfirmed ||
+                code == OMSWalletErrorCode.StepUpRequired ||
+                code == OMSWalletErrorCode.GuardRejected ||
+                code == OMSWalletErrorCode.GuardUnavailable,
         ) {
             "OMSWalletRequestException requires a request error code"
         }
@@ -331,6 +367,30 @@ private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMS
             )
         }
 
+        errorKind == ErrorKind.STEP_UP_REQUIRED -> {
+            OMSWalletRequestException(
+                code = OMSWalletErrorCode.StepUpRequired,
+                operation = operation,
+                status = normalizedStatus,
+                retryable = false,
+                upstreamError = upstreamError,
+                message = normalizedMessage,
+                cause = this,
+            )
+        }
+
+        errorKind == ErrorKind.GUARD_REJECTED || errorKind == ErrorKind.GUARD_UNAVAILABLE -> {
+            OMSWalletRequestException(
+                code = if (errorKind == ErrorKind.GUARD_REJECTED) OMSWalletErrorCode.GuardRejected else OMSWalletErrorCode.GuardUnavailable,
+                operation = operation,
+                status = normalizedStatus,
+                retryable = errorKind == ErrorKind.GUARD_UNAVAILABLE,
+                upstreamError = upstreamError,
+                message = normalizedMessage,
+                cause = this,
+            )
+        }
+
         errorKind == ErrorKind.COMMITMENT_CONSUMED -> {
             OMSWalletRequestException(
                 code = OMSWalletErrorCode.AuthCommitmentConsumed,
@@ -370,13 +430,31 @@ private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMS
             OMSWalletRequestException(
                 operation = operation,
                 status = normalizedStatus,
-                retryable = normalizedStatus == null || normalizedStatus >= 500,
+                // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
+                retryable = normalizedStatus == null || normalizedStatus >= 500 || errorKind == ErrorKind.PRECONDITION_FAILED,
                 upstreamError = upstreamError,
                 message = normalizedMessage,
                 cause = this,
             )
         }
     }
+}
+
+/**
+ * A `PreconditionFailed` (7206) answer to `CreateWallet`, `ClaimWallet` or `ImportWallet` as an
+ * unconfirmed outcome: WaaS stores the wallet before it grants the caller access, and that grant can
+ * fail with 7206, so the wallet may exist. Other errors are returned unchanged.
+ */
+internal fun Throwable.asWalletOutcomeUnconfirmed(action: String): Throwable {
+    if (this !is WebRpcError || errorKind != ErrorKind.PRECONDITION_FAILED) return this
+    return OMSWalletRequestException(
+        code = OMSWalletErrorCode.WalletOutcomeUnconfirmed,
+        status = normalizedStatus(),
+        retryable = false,
+        upstreamError = toWaasUpstreamError(),
+        message = "WaaS may have $action the wallet; list the account's wallets before trying again",
+        cause = this,
+    )
 }
 
 private fun OMSWalletException.isNestedTransactionBoundary(): Boolean =

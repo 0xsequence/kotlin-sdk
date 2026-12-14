@@ -60,16 +60,21 @@ public final class technology/polygon/omswallet/OMSWalletEmailSessionAuth : tech
 public final class technology/polygon/omswallet/OMSWalletErrorCode : java/lang/Enum {
 	public static final field AttestationVerificationFailed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field AuthCommitmentConsumed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field GuardRejected Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field GuardUnavailable Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field GuestWalletUnreachable Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field HttpError Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field InvalidResponse Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field RequestFailed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field SessionExpired Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field SessionMissing Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field StepUpRequired Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field StorageError Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field TransactionExecutionUnconfirmed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field TransactionStatusLookupFailed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field ValidationError Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field WalletAddressAlreadyImported Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field WalletOutcomeUnconfirmed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field WalletSelectionInFlight Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field WalletSelectionStale Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field WalletSelectionUnavailable Ltechnology/polygon/omswallet/OMSWalletErrorCode;
@@ -105,11 +110,36 @@ public final class technology/polygon/omswallet/OMSWalletExpiredSession {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class technology/polygon/omswallet/OMSWalletGuestSessionAuth : technology/polygon/omswallet/OMSWalletSessionAuth {
+	public static final field INSTANCE Ltechnology/polygon/omswallet/OMSWalletGuestSessionAuth;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getEmail ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class technology/polygon/omswallet/OMSWalletNetworks {
 	public static final field INSTANCE Ltechnology/polygon/omswallet/OMSWalletNetworks;
 	public final fun findById (I)Ltechnology/polygon/omswallet/Network;
 	public final fun findByName (Ljava/lang/String;)Ltechnology/polygon/omswallet/Network;
 	public final fun getSupportedNetworks ()Ljava/util/List;
+}
+
+public final class technology/polygon/omswallet/OMSWalletOAuth2SessionAuth : technology/polygon/omswallet/OMSWalletSessionAuth {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ltechnology/polygon/omswallet/OMSWalletOAuth2SessionAuth;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/OMSWalletOAuth2SessionAuth;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ltechnology/polygon/omswallet/OMSWalletOAuth2SessionAuth;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getEmail ()Ljava/lang/String;
+	public final fun getIssuer ()Ljava/lang/String;
+	public final fun getProvider ()Ljava/lang/String;
+	public final fun getProviderLabel ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class technology/polygon/omswallet/OMSWalletOidcSessionAuth : technology/polygon/omswallet/OMSWalletSessionAuth {
@@ -153,7 +183,9 @@ public final class technology/polygon/omswallet/OMSWalletOperation : java/lang/E
 	public static final field WalletCallTronContract Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletClaimWallet Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletCompleteEmailAuth Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletCompleteEmailLink Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletCreateWallet Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletDeleteGuestAccount Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletExecute Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletGetIdToken Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletGetImportRecipientKey Ltechnology/polygon/omswallet/OMSWalletOperation;
@@ -161,6 +193,7 @@ public final class technology/polygon/omswallet/OMSWalletOperation : java/lang/E
 	public static final field WalletGetRemoteAccessSessionUsage Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletGetTransactionStatus Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletHandleOidcRedirectCallback Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletHandleOidcRedirectLinkCallback Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletImportEncryptedWallet Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletImportWallet Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletInspectRemoteCredential Ltechnology/polygon/omswallet/OMSWalletOperation;
@@ -169,14 +202,17 @@ public final class technology/polygon/omswallet/OMSWalletOperation : java/lang/E
 	public static final field WalletIsValidTronMessageSignature Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletIsValidTronTypedDataSignature Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletIsValidTypedDataSignature Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletLinkOidcIdToken Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletListAccess Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletListAccessPage Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletListAccessPages Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletListAccounts Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletListWallets Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletRevokeAccess Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSendSolanaTransfer Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSendTransaction Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSendTronTransaction Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletSignInAsGuest Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSignInWithOidcIdToken Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSignMessage Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSignOut Ltechnology/polygon/omswallet/OMSWalletOperation;
@@ -185,8 +221,11 @@ public final class technology/polygon/omswallet/OMSWalletOperation : java/lang/E
 	public static final field WalletSignTronTypedData Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletSignTypedData Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletStartEmailAuth Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletStartEmailLink Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletStartOidcRedirectAuth Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletStartOidcRedirectLink Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletTransactionStatus Ltechnology/polygon/omswallet/OMSWalletOperation;
+	public static final field WalletUnlinkAccount Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static final field WalletUseWallet Ltechnology/polygon/omswallet/OMSWalletOperation;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getId ()Ljava/lang/String;
@@ -407,30 +446,37 @@ public final class technology/polygon/omswallet/models/AbiArg {
 
 public abstract interface class technology/polygon/omswallet/models/AccessGrant {
 	public abstract fun getCredential ()Ltechnology/polygon/omswallet/models/WalletCredential;
+	public abstract fun getIdentity ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
 }
 
 public final class technology/polygon/omswallet/models/AccessGrant$Direct : technology/polygon/omswallet/models/AccessGrant {
-	public fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;)V
+	public fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ltechnology/polygon/omswallet/models/WalletCredential;
-	public final fun copy (Ltechnology/polygon/omswallet/models/WalletCredential;)Ltechnology/polygon/omswallet/models/AccessGrant$Direct;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/AccessGrant$Direct;Ltechnology/polygon/omswallet/models/WalletCredential;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/AccessGrant$Direct;
+	public final fun component2 ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public final fun copy (Ltechnology/polygon/omswallet/models/WalletCredential;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;)Ltechnology/polygon/omswallet/models/AccessGrant$Direct;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/AccessGrant$Direct;Ltechnology/polygon/omswallet/models/WalletCredential;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/AccessGrant$Direct;
 	public fun equals (Ljava/lang/Object;)Z
 	public fun getCredential ()Ltechnology/polygon/omswallet/models/WalletCredential;
+	public fun getIdentity ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 
 public final class technology/polygon/omswallet/models/AccessGrant$Remote : technology/polygon/omswallet/models/AccessGrant {
-	public fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;)V
+	public fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ltechnology/polygon/omswallet/models/WalletCredential;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;
 	public final fun component4 ()Ljava/util/List;
-	public final fun copy (Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;)Ltechnology/polygon/omswallet/models/AccessGrant$Remote;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/AccessGrant$Remote;Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/AccessGrant$Remote;
+	public final fun component5 ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public final fun copy (Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;)Ltechnology/polygon/omswallet/models/AccessGrant$Remote;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/AccessGrant$Remote;Ltechnology/polygon/omswallet/models/WalletCredential;Ljava/lang/String;Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;Ljava/util/List;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/AccessGrant$Remote;
 	public fun equals (Ljava/lang/Object;)Z
 	public fun getCredential ()Ltechnology/polygon/omswallet/models/WalletCredential;
 	public final fun getGrants ()Ljava/util/List;
+	public fun getIdentity ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
 	public final fun getMetadata ()Ltechnology/polygon/omswallet/models/RemoteCredentialMetadata;
 	public final fun getSessionId ()Ljava/lang/String;
 	public fun hashCode ()I
@@ -488,6 +534,26 @@ public final class technology/polygon/omswallet/models/BalancesResult {
 	public final fun getNativeBalances ()Ljava/util/List;
 	public final fun getPage ()Ltechnology/polygon/omswallet/models/TokenBalancesPage;
 	public final fun getStatus ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/ContractCallParamConstraint {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/Boolean;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;)Ltechnology/polygon/omswallet/models/ContractCallParamConstraint;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/ContractCallParamConstraint;Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/ContractCallParamConstraint;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCumulative ()Ljava/lang/Boolean;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOperation ()Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public final fun getType ()Ljava/lang/String;
+	public final fun getValue ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -657,6 +723,26 @@ public final class technology/polygon/omswallet/models/IndexerNetworkType : java
 	public static fun values ()[Ltechnology/polygon/omswallet/models/IndexerNetworkType;
 }
 
+public final class technology/polygon/omswallet/models/LinkedAccount {
+	public fun <init> (Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Z
+	public final fun copy (Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ltechnology/polygon/omswallet/models/LinkedAccount;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/LinkedAccount;Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZILjava/lang/Object;)Ltechnology/polygon/omswallet/models/LinkedAccount;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEmail ()Ljava/lang/String;
+	public final fun getIdentity ()Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public final fun getLinkedAt ()Ljava/lang/String;
+	public final fun getWalletId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isCaller ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class technology/polygon/omswallet/models/MetadataOptions {
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/List;)V
@@ -697,6 +783,22 @@ public final class technology/polygon/omswallet/models/NativeTokenBalance : tech
 	public fun getPriceUSD ()Ljava/lang/String;
 	public fun getPriceUpdatedAt ()Ljava/lang/String;
 	public final fun getSymbol ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/OMSWalletIdentity {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/OMSWalletIdentity;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getIssuer ()Ljava/lang/String;
+	public final fun getSubject ()Ljava/lang/String;
+	public final fun getType ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -791,6 +893,22 @@ public final class technology/polygon/omswallet/models/SendTransactionResponse {
 public abstract interface class technology/polygon/omswallet/models/SmartSessionGrant {
 }
 
+public final class technology/polygon/omswallet/models/SmartSessionGrant$ContractCall : technology/polygon/omswallet/models/SmartSessionGrant {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$ContractCall;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/SmartSessionGrant$ContractCall;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$ContractCall;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getParams ()Ljava/util/List;
+	public final fun getSignature ()Ljava/lang/String;
+	public final fun getTo ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class technology/polygon/omswallet/models/SmartSessionGrant$Erc20Transfer : technology/polygon/omswallet/models/SmartSessionGrant {
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/Boolean;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/Boolean;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -811,27 +929,104 @@ public final class technology/polygon/omswallet/models/SmartSessionGrant$Erc20Tr
 
 public final class technology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer : technology/polygon/omswallet/models/SmartSessionGrant {
 	public fun <init> (Ljava/lang/String;Ljava/math/BigInteger;)V
-	public final fun component1 ()Ljava/lang/String;
+	public fun <init> (Ljava/util/List;Ljava/math/BigInteger;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/math/BigInteger;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/List;
 	public final fun component2 ()Ljava/math/BigInteger;
-	public final fun copy (Ljava/lang/String;Ljava/math/BigInteger;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;Ljava/lang/String;Ljava/math/BigInteger;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;
+	public final fun copy (Ljava/util/List;Ljava/math/BigInteger;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;Ljava/util/List;Ljava/math/BigInteger;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$NativeTransfer;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getLimit ()Ljava/math/BigInteger;
-	public final fun getTo ()Ljava/lang/String;
+	public final fun getTo ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/SmartSessionGrant$TypedDataSign : technology/polygon/omswallet/models/SmartSessionGrant {
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/TypedDataDomainPin;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/util/List;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/TypedDataDomainPin;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/util/List;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ltechnology/polygon/omswallet/models/TypedDataDomainPin;
+	public final fun component2 ()Lkotlinx/serialization/json/JsonElement;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5-0hXNFcg ()Lkotlin/UInt;
+	public final fun component6 ()Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;
+	public final fun copy-xKlDIQ0 (Ltechnology/polygon/omswallet/models/TypedDataDomainPin;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/util/List;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$TypedDataSign;
+	public static synthetic fun copy-xKlDIQ0$default (Ltechnology/polygon/omswallet/models/SmartSessionGrant$TypedDataSign;Ltechnology/polygon/omswallet/models/TypedDataDomainPin;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/util/List;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrant$TypedDataSign;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDomain ()Ltechnology/polygon/omswallet/models/TypedDataDomainPin;
+	public final fun getFields ()Ljava/util/List;
+	public final fun getMaxUses-0hXNFcg ()Lkotlin/UInt;
+	public final fun getPrimaryType ()Ljava/lang/String;
+	public final fun getTypes ()Lkotlinx/serialization/json/JsonElement;
+	public final fun getWindow ()Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/SmartSessionGrant$Unknown : technology/polygon/omswallet/models/SmartSessionGrant {
+	public static final field INSTANCE Ltechnology/polygon/omswallet/models/SmartSessionGrant$Unknown;
+	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 
 public final class technology/polygon/omswallet/models/SmartSessionGrantUsage {
-	public fun <init> (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;)V
-	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ltechnology/polygon/omswallet/models/SmartSessionGrant;
 	public final fun component2 ()Ljava/math/BigInteger;
-	public final fun copy (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;)Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;
+	public final fun component3-0hXNFcg ()Lkotlin/UInt;
+	public final fun component4 ()Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;
+	public final fun copy-HqaIMu8 (Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;)Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;
+	public static synthetic fun copy-HqaIMu8$default (Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;Ltechnology/polygon/omswallet/models/SmartSessionGrant;Ljava/math/BigInteger;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionGrantUsage;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getGrant ()Ltechnology/polygon/omswallet/models/SmartSessionGrant;
 	public final fun getUsed ()Ljava/math/BigInteger;
+	public final fun getUses-0hXNFcg ()Lkotlin/UInt;
+	public final fun getWindow ()Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/SmartSessionRuleOperation : java/lang/Enum {
+	public static final field Equal Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public static final field Gte Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public static final field Lte Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public static final field NotEqual Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getWireValue ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public static fun values ()[Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+}
+
+public final class technology/polygon/omswallet/models/SmartSessionUsageWindow {
+	public synthetic fun <init> (Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2-pVg5ArA ()I
+	public final fun component3-pVg5ArA ()I
+	public final fun copy-BltQuoY (Ljava/lang/String;II)Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;
+	public static synthetic fun copy-BltQuoY$default (Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;Ljava/lang/String;IIILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionUsageWindow;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDurationSeconds-pVg5ArA ()I
+	public final fun getMaxUses-pVg5ArA ()I
+	public final fun getStart ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/SmartSessionWindowUsage {
+	public synthetic fun <init> (JILjava/math/BigInteger;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (JILjava/math/BigInteger;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-s-VKNKU ()J
+	public final fun component2-pVg5ArA ()I
+	public final fun component3 ()Ljava/math/BigInteger;
+	public final fun copy-j4JL-BM (JILjava/math/BigInteger;)Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;
+	public static synthetic fun copy-j4JL-BM$default (Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;JILjava/math/BigInteger;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/SmartSessionWindowUsage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getIndex-s-VKNKU ()J
+	public final fun getUsed ()Ljava/math/BigInteger;
+	public final fun getUses-pVg5ArA ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1453,6 +1648,44 @@ public final class technology/polygon/omswallet/models/TronVerificationStatus : 
 	public static fun values ()[Ltechnology/polygon/omswallet/models/TronVerificationStatus;
 }
 
+public final class technology/polygon/omswallet/models/TypedDataDomainPin {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)Ltechnology/polygon/omswallet/models/TypedDataDomainPin;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/TypedDataDomainPin;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/TypedDataDomainPin;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChainId ()J
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSalt ()Ljava/lang/String;
+	public final fun getVerifyingContract ()Ljava/lang/String;
+	public final fun getVersion ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/TypedDataFieldConstraint {
+	public fun <init> (Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;)V
+	public synthetic fun <init> (Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Boolean;
+	public final fun copy (Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;)Ltechnology/polygon/omswallet/models/TypedDataFieldConstraint;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/TypedDataFieldConstraint;Ljava/lang/String;Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;Ljava/lang/String;Ljava/lang/Boolean;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/TypedDataFieldConstraint;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCumulative ()Ljava/lang/Boolean;
+	public final fun getOperation ()Ltechnology/polygon/omswallet/models/SmartSessionRuleOperation;
+	public final fun getPath ()Ljava/lang/String;
+	public final fun getValue ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class technology/polygon/omswallet/models/Wallet {
 	public fun <init> (Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletKeyOrigin;)V
 	public synthetic fun <init> (Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletKeyOrigin;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -1489,6 +1722,8 @@ public final class technology/polygon/omswallet/models/WalletCredential {
 }
 
 public final class technology/polygon/omswallet/models/WalletImportCipherSuite : java/lang/Enum {
+	public static final field MlKem768X25519Sha256Aes256Gcm Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;
+	public static final field MlKem768X25519Sha256ChaCha20Poly1305 Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;
 	public static final field P256Sha256Aes256Gcm Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;
 	public static final field P256Sha256ChaCha20Poly1305 Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;
 	public static final field X25519Sha256Aes256Gcm Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;
@@ -1635,9 +1870,12 @@ public final class technology/polygon/omswallet/wallet/CompleteAuthResult$Wallet
 }
 
 public final class technology/polygon/omswallet/wallet/CustomOidcProviderConfig {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public static final field Companion Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig$Companion;
+	public static final field X_ISSUER Ljava/lang/String;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -1646,13 +1884,14 @@ public final class technology/polygon/omswallet/wallet/CustomOidcProviderConfig 
 	public final fun component7 ()Ljava/util/List;
 	public final fun component8 ()Ljava/util/Map;
 	public final fun component9 ()Ltechnology/polygon/omswallet/wallet/OidcAuthMode;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;)Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;ILjava/lang/Object;)Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;)Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ltechnology/polygon/omswallet/wallet/OidcAuthMode;Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;ILjava/lang/Object;)Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAuthMode ()Ltechnology/polygon/omswallet/wallet/OidcAuthMode;
 	public final fun getAuthorizationUrl ()Ljava/lang/String;
 	public final fun getAuthorizeParams ()Ljava/util/Map;
 	public final fun getClientId ()Ljava/lang/String;
+	public final fun getIdentityType ()Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
 	public final fun getIssuer ()Ljava/lang/String;
 	public final fun getProvider ()Ljava/lang/String;
 	public final fun getProviderLabel ()Ljava/lang/String;
@@ -1660,6 +1899,23 @@ public final class technology/polygon/omswallet/wallet/CustomOidcProviderConfig 
 	public final fun getScopes ()Ljava/util/List;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/wallet/CustomOidcProviderConfig$Companion {
+	public final fun xOAuth (Ljava/lang/String;Ljava/lang/String;)Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;
+}
+
+public final class technology/polygon/omswallet/wallet/OAuthIdentityType : java/lang/Enum {
+	public static final field Companion Ltechnology/polygon/omswallet/wallet/OAuthIdentityType$Companion;
+	public static final field OAuth2 Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
+	public static final field Oidc Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
+	public static fun values ()[Ltechnology/polygon/omswallet/wallet/OAuthIdentityType;
+}
+
+public final class technology/polygon/omswallet/wallet/OAuthIdentityType$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
 public final class technology/polygon/omswallet/wallet/OidcAuthMode : java/lang/Enum {
@@ -1753,13 +2009,15 @@ public final class technology/polygon/omswallet/wallet/WalletClient {
 	public static synthetic fun authorizeRemoteAccess$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ljava/lang/String;Ltechnology/polygon/omswallet/Network;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun callContract (Ltechnology/polygon/omswallet/Network;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ltechnology/polygon/omswallet/models/TransactionMode;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun callContract$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/Network;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ltechnology/polygon/omswallet/models/TransactionMode;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
-	public final fun callTronContract (Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun callTronContract$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun callTronContract (Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Ljava/math/BigInteger;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun callTronContract$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Ljava/math/BigInteger;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun claimWallet (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun completeEmailAuth (Ljava/lang/String;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ltechnology/polygon/omswallet/models/WalletType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun completeEmailAuth$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ljava/lang/String;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ltechnology/polygon/omswallet/models/WalletType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun completeEmailLink (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun createWallet (Ltechnology/polygon/omswallet/models/WalletType;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun createWallet$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/models/WalletType;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun deleteGuestAccount (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getActiveWallet ()Ltechnology/polygon/omswallet/models/Wallet;
 	public final fun getIdToken-K5VMiEY (Lkotlin/UInt;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getIdToken-K5VMiEY$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Lkotlin/UInt;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -1770,6 +2028,7 @@ public final class technology/polygon/omswallet/wallet/WalletClient {
 	public final fun getWalletImportRecipientKey (Ltechnology/polygon/omswallet/models/WalletImportCipherSuite;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun handleOidcRedirectCallback (Ljava/lang/String;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun handleOidcRedirectCallback$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ljava/lang/String;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun handleOidcRedirectLinkCallback (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun importEncryptedWallet (Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/models/EncryptedWalletImportKeyMaterial;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun importEncryptedWallet$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/models/EncryptedWalletImportKeyMaterial;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun importWallet (Ltechnology/polygon/omswallet/models/WalletImportPrivateKey;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1785,12 +2044,14 @@ public final class technology/polygon/omswallet/wallet/WalletClient {
 	public static synthetic fun isValidTronTypedDataSignature$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun isValidTypedDataSignature (Ltechnology/polygon/omswallet/Network;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun isValidTypedDataSignature$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/Network;Lkotlinx/serialization/json/JsonElement;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun linkOidcIdToken (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listAccess-K5VMiEY (Lkotlin/UInt;Ltechnology/polygon/omswallet/models/AccessGrantType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun listAccess-K5VMiEY$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/AccessGrantType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun listAccessPage-li-XMhY (Lkotlin/UInt;Ljava/lang/String;Ltechnology/polygon/omswallet/models/AccessGrantType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun listAccessPage-li-XMhY$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Lkotlin/UInt;Ljava/lang/String;Ltechnology/polygon/omswallet/models/AccessGrantType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun listAccessPages-aPkLuA0 (Lkotlin/UInt;Ltechnology/polygon/omswallet/models/AccessGrantType;)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun listAccessPages-aPkLuA0$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Lkotlin/UInt;Ltechnology/polygon/omswallet/models/AccessGrantType;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
+	public final fun listAccounts (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listWallets (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun onSessionChange (Lkotlin/jvm/functions/Function1;)Lkotlin/jvm/functions/Function0;
 	public final fun revokeAccess (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1801,8 +2062,10 @@ public final class technology/polygon/omswallet/wallet/WalletClient {
 	public final fun sendTransaction (Ltechnology/polygon/omswallet/Network;Ltechnology/polygon/omswallet/models/SendTransactionRequest;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun sendTransaction$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/Network;Ljava/lang/String;Ljava/math/BigInteger;Ltechnology/polygon/omswallet/models/TransactionMode;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun sendTransaction$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/Network;Ltechnology/polygon/omswallet/models/SendTransactionRequest;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
-	public final fun sendTronTransaction (Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/String;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun sendTronTransaction$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/String;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun sendTronTransaction (Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/String;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Ljava/math/BigInteger;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun sendTronTransaction$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/TronNetwork;Ljava/lang/String;Ljava/math/BigInteger;Ljava/lang/String;ZLtechnology/polygon/omswallet/models/TransactionStatusPollingOptions;Ltechnology/polygon/omswallet/models/FeeOptionSelector;Ljava/math/BigInteger;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun signInAsGuest (Ltechnology/polygon/omswallet/models/WalletType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun signInAsGuest$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/models/WalletType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun signInWithOidcIdToken (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun signInWithOidcIdToken$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun signMessage (Ltechnology/polygon/omswallet/Network;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1813,10 +2076,16 @@ public final class technology/polygon/omswallet/wallet/WalletClient {
 	public final fun signTypedData (Ltechnology/polygon/omswallet/Network;Lkotlinx/serialization/json/JsonElement;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startEmailAuth (Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun startEmailAuth$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ljava/lang/String;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun startEmailLink (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startOidcRedirectAuth (Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startOidcRedirectAuth (Ltechnology/polygon/omswallet/wallet/OmsRelayOidcProvider;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun startOidcRedirectAuth$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun startOidcRedirectAuth$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/wallet/OmsRelayOidcProvider;Ljava/lang/String;Ltechnology/polygon/omswallet/models/WalletType;Ltechnology/polygon/omswallet/wallet/WalletSelectionBehavior;Ljava/lang/Long;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun startOidcRedirectLink (Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun startOidcRedirectLink (Ltechnology/polygon/omswallet/wallet/OmsRelayOidcProvider;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun startOidcRedirectLink$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/wallet/CustomOidcProviderConfig;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun startOidcRedirectLink$default (Ltechnology/polygon/omswallet/wallet/WalletClient;Ltechnology/polygon/omswallet/wallet/OmsRelayOidcProvider;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun unlinkAccount (Ltechnology/polygon/omswallet/models/OMSWalletIdentity;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun useWallet (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 

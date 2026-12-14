@@ -10,6 +10,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
+import technology.polygon.omswallet.OMSWalletGuestSessionAuth
+import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuthFlow
 import technology.polygon.omswallet.OMSWalletSessionAuth
@@ -39,6 +41,8 @@ import technology.polygon.omswallet.wallet.isEthereumHexAddress
 internal object PersistedSessionRecord {
     const val VERSION: Int = 2
     private const val EXPIRY_CEILING_KEY = "expiryCeilingEpochMillis"
+    private const val SIGNER_SLOT_KEY = "signerSlot"
+    private const val GUEST_SIGNER_SLOT = "guest"
 
     fun encode(snapshot: OMSWalletSessionSnapshot): String {
         val wallet = requireNotNull(snapshot.wallet) { "Cannot persist pending OMS Wallet auth state" }
@@ -66,6 +70,8 @@ internal object PersistedSessionRecord {
             snapshot.expiryBounds?.let { bounds ->
                 put(EXPIRY_CEILING_KEY, bounds.ceilingEpochMillis)
             }
+            // Optional so the record stays version 2: a version bump would make older SDKs delete it.
+            if (snapshot.guestSigner) put(SIGNER_SLOT_KEY, GUEST_SIGNER_SLOT)
         }.toString()
     }
 
@@ -89,6 +95,12 @@ internal object PersistedSessionRecord {
                 ?: invalid()
         val expiresAt = root.optionalString("expiresAt") ?: invalid()
         val auth = (root["auth"] as? JsonObject)?.toSessionAuth() ?: invalid()
+        val guestSigner =
+            when (val slot = root[SIGNER_SLOT_KEY]) {
+                null, JsonNull -> false
+                is JsonPrimitive -> if (slot.isString && slot.content == GUEST_SIGNER_SLOT) true else invalid()
+                else -> invalid()
+            }
         return OMSWalletSessionSnapshot(
             wallet = wallet,
             signerAddress = signerAddress,
@@ -96,6 +108,7 @@ internal object PersistedSessionRecord {
             expiresAt = expiresAt,
             auth = auth,
             expiryBounds = root.toExpiryBounds() ?: invalid(),
+            guestSigner = guestSigner,
         )
     }
 
@@ -156,6 +169,20 @@ internal object PersistedSessionRecord {
                     put("email", email)
                 }
             }
+
+            is OMSWalletOAuth2SessionAuth -> {
+                buildJsonObject {
+                    put("type", "oauth2")
+                    put("issuer", issuer)
+                    put("provider", provider)
+                    put("providerLabel", providerLabel)
+                    put("email", email)
+                }
+            }
+
+            OMSWalletGuestSessionAuth -> {
+                buildJsonObject { put("type", "guest") }
+            }
         }
 
     private fun JsonObject.toSessionAuth(): OMSWalletSessionAuth? =
@@ -174,6 +201,20 @@ internal object PersistedSessionRecord {
                     providerLabel = optionalString("providerLabel"),
                     email = optionalString("email"),
                 )
+            }
+
+            "oauth2" -> {
+                val issuer = optionalString("issuer") ?: return null
+                OMSWalletOAuth2SessionAuth(
+                    issuer = issuer,
+                    provider = optionalString("provider"),
+                    providerLabel = optionalString("providerLabel"),
+                    email = optionalString("email"),
+                )
+            }
+
+            "guest" -> {
+                OMSWalletGuestSessionAuth
             }
 
             else -> {

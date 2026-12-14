@@ -263,8 +263,8 @@ class WalletSessionTest {
     @Test
     fun expiredActiveSessionThrowsSessionExpiredAndKeepsStoredMetadata() =
         runBlocking {
-            // A WaaS server without GetCredential keeps local expiry authoritative.
-            server.enqueue(badRouteResponse())
+            // WaaS confirms the credential expired.
+            server.enqueue(errorResponse(400, "KeyExpired", 7203))
             val snapshot =
                 OMSWalletSessionSnapshot(
                     wallet = testWallet("wallet-abc", "0xabc0000000000000000000000000000000000000"),
@@ -307,13 +307,6 @@ class WalletSessionTest {
             assertFalse(signer.hasCredential())
             assertEquals("0xabc0000000000000000000000000000000000000", requireNotNull(changes.lastExpired).wallet?.address)
             assertEquals(WaasApi.GetCredential.urlPath, requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)).target)
-
-            // The unsupported server is remembered: the next expired session is not rechecked.
-            signer.credentialId()
-            client.restoreSession(snapshot)
-            val secondError = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
-            assertEquals(OMSWalletErrorCode.SessionExpired, (secondError as OMSWalletException).code)
-            assertEquals(1, server.requestCount)
         }
 
     @Test
@@ -780,6 +773,29 @@ class WalletSessionTest {
         }
 
     @Test
+    fun createWalletIsNotResentWhenWaasRejectsItsNonce() =
+        runBlocking {
+            // A resent CreateWallet could make a second wallet, so the outcome is reported as unconfirmed.
+            server.enqueue(errorResponse(412, "PreconditionFailed", 7206))
+            val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
+            val client =
+                WalletClient.create(
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = serverEnvironment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = IncreasingNonceCredentialSigner(),
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(snapshot)
+
+            val error = runCatching { client.createWallet() }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.WalletOutcomeUnconfirmed, (error as OMSWalletException).code)
+            assertEquals(1, server.requestCount)
+        }
+
+    @Test
     fun signedRequestWaitsForInFlightBackgroundRefresh() =
         runBlocking {
             // WaaS needs increasing nonces per credential, so requests must not overlap a refresh.
@@ -1054,7 +1070,7 @@ class WalletSessionTest {
 
     @Test
     fun sessionExpiryTaskClearsActiveSessionAndNotifiesListeners() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val snapshot =
@@ -1095,7 +1111,7 @@ class WalletSessionTest {
 
     @Test
     fun pendingWalletSelectionExpiryReportsSessionWithoutWallet() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val client =
@@ -1134,7 +1150,7 @@ class WalletSessionTest {
 
     @Test
     fun sessionExpiryTaskDispatchesStateChangeAndListenerNotification() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         val dispatcher = RecordingSessionChangeDispatcher()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
@@ -1170,7 +1186,7 @@ class WalletSessionTest {
         assertEquals(listOf<String>(), changes.kinds)
         assertEquals(1, dispatcher.actions.size)
 
-        // The timer reads first; the unsupported server leaves the local expiry final.
+        // The timer reads first; WaaS confirms the credential expired.
         dispatcher.runNext()
         assertNull(client.snapshotSession())
         assertEquals(listOf<String>(), changes.kinds)
@@ -1182,7 +1198,7 @@ class WalletSessionTest {
 
     @Test
     fun unsubscribedSessionExpiredListenerDoesNotReceivePendingDispatch() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         val dispatcher = RecordingSessionChangeDispatcher()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
@@ -1730,34 +1746,6 @@ class WalletSessionTest {
         }
 
     @Test
-    fun routingErrorSkipsExpiryReadsForFifteenMinutesThenProbesAgain() =
-        runBlocking {
-            var now = T0
-            val waas = ExpiryTimerWaas(clock = { now }, credentialExpiresAt = "2026-01-11T00:00:00Z")
-            server.dispatcher = waas
-            val store = RecordBackedSessionStore(null)
-            expiryTimerClient(store, RecordingSessionExpiryScheduler()) { now }.signInWithEmail()
-            // A misrouted answer to the restore read looks like a WaaS without GetCredential.
-            now = T0 + HOUR_MILLIS
-            waas.credentialAnswers += errorResponse(404, "WebrpcBadRoute", -2)
-            val client = expiryTimerClient(store, RecordingSessionExpiryScheduler()) { now }
-            assertTrue(client.restorePersistedSession())
-            waas.signMessageResponse = errorResponse(401, "Unauthorized", 7207)
-
-            // Within the cooldown, a 7207 answer does not read the credential.
-            now = T0 + HOUR_MILLIS + 10 * MINUTE_MILLIS
-            runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
-            assertEquals(listOf(T0 + HOUR_MILLIS), waas.credentialReadTimes)
-
-            // After it, the next read probes again, and its answer clears the latch.
-            now = T0 + HOUR_MILLIS + 16 * MINUTE_MILLIS
-            waas.credentialAnswers += okJson(getCredentialResponseBody("2026-01-11T01:16:00Z"))
-            runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
-            assertEquals(listOf(T0 + HOUR_MILLIS, now), waas.credentialReadTimes)
-            assertEquals("2026-01-11T01:16:00Z", client.session?.expiresAt)
-        }
-
-    @Test
     fun restoreReadNotRunYetLeavesTheNextSuccessfulSignedRequestToReadTheExpiry() =
         runBlocking {
             var now = T0
@@ -2165,31 +2153,6 @@ class WalletSessionTest {
     }
 
     @Test
-    fun restoredSessionPastSavedExpiryEndsWhenTheServerHasNoGetCredential() {
-        server.enqueue(badRouteResponse())
-        val foreground = ManualForegroundRunner()
-        val scheduler = RecordingSessionExpiryScheduler()
-        val client =
-            expiryTimerClient(
-                InMemorySessionStore(expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")),
-                scheduler,
-                foreground,
-                clock = { epochMillis("2026-01-01T04:00:00Z") },
-            )
-        val changes = client.recordSessionChanges()
-        assertTrue(client.restorePersistedSession())
-        // The expiry timer runs before the read, which waits for the foreground.
-        scheduler.fire()
-        assertTrue(client.snapshotSession() != null)
-
-        // The read finds no GetCredential, so the local expiry is final.
-        foreground.enterForeground()
-
-        assertNull(client.snapshotSession())
-        assertEquals(listOf("Expired"), changes.kinds)
-    }
-
-    @Test
     fun restoredSessionPastSavedExpiryReplaysOnTheNextLaunchAfterTheServerEndedIt() {
         server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val store = InMemorySessionStore(expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z"))
@@ -2473,14 +2436,6 @@ private fun RecordedRequest.signatureNonce(): Long =
     requireNotNull(Regex("nonce=(\\d+)").find(requireNotNull(headers[OMSWalletEnvironment.walletSignatureHeaderName])))
         .groupValues[1]
         .toLong()
-
-/** What WaaS servers released before GetCredential return for an unknown method. */
-private fun badRouteResponse(): MockResponse =
-    MockResponse
-        .Builder()
-        .code(404)
-        .body("""{"error":"WebrpcBadRoute","code":-2,"msg":"bad route","status":404}""")
-        .build()
 
 private fun RecordingSessionExpiryScheduler.fire() {
     scheduledTasks.single().action()

@@ -6,6 +6,7 @@ import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
+import technology.polygon.omswallet.storage.AndroidGuestAccountStore
 import technology.polygon.omswallet.storage.AndroidOidcRedirectAuthStore
 import technology.polygon.omswallet.storage.AndroidSessionMetadataStore
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
@@ -13,6 +14,7 @@ import technology.polygon.omswallet.wallet.AndroidForegroundRunner
 import technology.polygon.omswallet.wallet.AndroidKeystoreP256CredentialSigner
 import technology.polygon.omswallet.wallet.CredentialSigner
 import technology.polygon.omswallet.wallet.ForegroundRunner
+import technology.polygon.omswallet.wallet.GuestAccountStore
 import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.WalletClient
@@ -34,6 +36,8 @@ class OMSWallet private constructor(
     sessionStore: OMSWalletSessionMetadataStore?,
     oidcRedirectAuthStore: OidcRedirectAuthStore?,
     credentialSigner: CredentialSigner?,
+    guestCredentialSigner: CredentialSigner?,
+    guestAccountStore: GuestAccountStore?,
     projectScopeKey: String?,
     walletImportTrustedPcr0s: Set<String>?,
     foregroundRunner: ForegroundRunner,
@@ -54,6 +58,8 @@ class OMSWallet private constructor(
             sessionStore = sessionStore,
             oidcRedirectAuthStore = oidcRedirectAuthStore,
             credentialSigner = credentialSigner,
+            guestCredentialSigner = guestCredentialSigner,
+            guestAccountStore = guestAccountStore,
             projectScopeKey = projectScopeKey,
             walletImportTrustedPcr0s = walletImportTrustedPcr0s,
             foregroundRunner = foregroundRunner,
@@ -104,6 +110,18 @@ class OMSWallet private constructor(
                 alias = scopedCredentialKeyAlias(publishableKey),
                 nonceStoreName = scopedCredentialNonceStoreName(publishableKey),
             ),
+        // The guest key has its own alias and nonces: signing in or out never replaces it.
+        guestCredentialSigner =
+            AndroidKeystoreP256CredentialSigner(
+                context = context.applicationContext,
+                alias = scopedCredentialKeyAlias(publishableKey) + GUEST_KEY_SUFFIX,
+                nonceStoreName = scopedCredentialNonceStoreName(publishableKey) + GUEST_KEY_SUFFIX,
+            ),
+        guestAccountStore =
+            AndroidGuestAccountStore(
+                context = context.applicationContext,
+                fileName = scopedGuestAccountFileName(publishableKey),
+            ),
         projectScopeKey = scopedSessionSuffix(publishableKey),
         walletImportTrustedPcr0s = parsePublishableKey(publishableKey).walletImportTrustedPcr0s,
         foregroundRunner = AndroidForegroundRunner(),
@@ -120,6 +138,8 @@ class OMSWallet private constructor(
             sessionStore: OMSWalletSessionMetadataStore? = null,
             oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
             credentialSigner: CredentialSigner? = null,
+            guestCredentialSigner: CredentialSigner? = null,
+            guestAccountStore: GuestAccountStore? = null,
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
@@ -133,6 +153,8 @@ class OMSWallet private constructor(
                 sessionStore = sessionStore,
                 oidcRedirectAuthStore = oidcRedirectAuthStore,
                 credentialSigner = credentialSigner,
+                guestCredentialSigner = guestCredentialSigner,
+                guestAccountStore = guestAccountStore,
                 projectScopeKey = projectScopeKey,
                 walletImportTrustedPcr0s = walletImportTrustedPcr0s,
                 foregroundRunner = foregroundRunner,
@@ -151,6 +173,14 @@ class OMSWallet private constructor(
 
         private fun scopedCredentialNonceStoreName(publishableKey: String): String =
             scopedCredentialNonceStoreName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
+
+        private const val GUEST_KEY_SUFFIX = "-guest"
+
+        private fun scopedGuestAccountFileName(publishableKey: String): String =
+            "oms-wallet-guest-${scopedSessionSuffix(
+                projectIdFromPublishableKey(publishableKey),
+                environmentFromPublishableKey(publishableKey),
+            )}.json"
 
         private fun scopedOidcRedirectAuthFileName(publishableKey: String): String =
             scopedOidcRedirectAuthFileName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))

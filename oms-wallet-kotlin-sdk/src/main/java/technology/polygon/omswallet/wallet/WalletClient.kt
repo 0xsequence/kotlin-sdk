@@ -18,11 +18,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
+import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletExpiredSession
+import technology.polygon.omswallet.OMSWalletGuestSessionAuth
+import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuthFlow
 import technology.polygon.omswallet.OMSWalletOperation
@@ -37,14 +41,18 @@ import technology.polygon.omswallet.OMSWalletTransactionException
 import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
+import technology.polygon.omswallet.asWalletOutcomeUnconfirmed
 import technology.polygon.omswallet.indexer.IndexerClient
+import technology.polygon.omswallet.internal.generated.waas.Account
 import technology.polygon.omswallet.internal.generated.waas.AuthMode
+import technology.polygon.omswallet.internal.generated.waas.AuthPurpose
 import technology.polygon.omswallet.internal.generated.waas.AuthorizeRemoteAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.Ciphersuite
 import technology.polygon.omswallet.internal.generated.waas.ClaimWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.CommitVerifierRequest
 import technology.polygon.omswallet.internal.generated.waas.CompleteAuthRequest
 import technology.polygon.omswallet.internal.generated.waas.CompleteAuthResponse
+import technology.polygon.omswallet.internal.generated.waas.ContractCallGrant
 import technology.polygon.omswallet.internal.generated.waas.CreateWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.ERC20TransferGrant
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
@@ -65,9 +73,13 @@ import technology.polygon.omswallet.internal.generated.waas.IsValidMessageSignat
 import technology.polygon.omswallet.internal.generated.waas.IsValidTypedDataSignatureRequest
 import technology.polygon.omswallet.internal.generated.waas.KeyFormat
 import technology.polygon.omswallet.internal.generated.waas.LambdaWebRpcTransport
+import technology.polygon.omswallet.internal.generated.waas.LinkAccountRequest
+import technology.polygon.omswallet.internal.generated.waas.LinkAndSwitchAccountRequest
 import technology.polygon.omswallet.internal.generated.waas.ListAccessRequest
+import technology.polygon.omswallet.internal.generated.waas.ListAccountsRequest
 import technology.polygon.omswallet.internal.generated.waas.ListWalletsRequest
 import technology.polygon.omswallet.internal.generated.waas.NativeTransferGrant
+import technology.polygon.omswallet.internal.generated.waas.ParamConstraint
 import technology.polygon.omswallet.internal.generated.waas.PrepareEthereumContractCallRequest
 import technology.polygon.omswallet.internal.generated.waas.PrepareEthereumTransactionRequest
 import technology.polygon.omswallet.internal.generated.waas.PrepareResponse
@@ -75,11 +87,16 @@ import technology.polygon.omswallet.internal.generated.waas.PrepareSolanaTransfe
 import technology.polygon.omswallet.internal.generated.waas.PrepareTronContractCallRequest
 import technology.polygon.omswallet.internal.generated.waas.PrepareTronTransactionRequest
 import technology.polygon.omswallet.internal.generated.waas.RevokeAccessRequest
+import technology.polygon.omswallet.internal.generated.waas.RuleOperation
 import technology.polygon.omswallet.internal.generated.waas.SignMessageRequest
 import technology.polygon.omswallet.internal.generated.waas.SignTypedDataRequest
 import technology.polygon.omswallet.internal.generated.waas.SolanaRecipient
 import technology.polygon.omswallet.internal.generated.waas.TransactionStatusRequest
 import technology.polygon.omswallet.internal.generated.waas.TransportPurpose
+import technology.polygon.omswallet.internal.generated.waas.TypedDataDomainPin
+import technology.polygon.omswallet.internal.generated.waas.TypedDataSignGrant
+import technology.polygon.omswallet.internal.generated.waas.UnlinkAccountRequest
+import technology.polygon.omswallet.internal.generated.waas.UsageWindow
 import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.WEBRPC_SCHEMA_VERSION
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
@@ -94,12 +111,15 @@ import technology.polygon.omswallet.models.AccessGrant
 import technology.polygon.omswallet.models.AccessGrantPage
 import technology.polygon.omswallet.models.AccessGrantType
 import technology.polygon.omswallet.models.AuthorizedRemoteAccess
+import technology.polygon.omswallet.models.ContractCallParamConstraint
 import technology.polygon.omswallet.models.EncryptedWalletImportKeyMaterial
 import technology.polygon.omswallet.models.FeeOption
 import technology.polygon.omswallet.models.FeeOptionSelection
 import technology.polygon.omswallet.models.FeeOptionSelector
 import technology.polygon.omswallet.models.FeeOptionWithBalance
 import technology.polygon.omswallet.models.FeeToken
+import technology.polygon.omswallet.models.LinkedAccount
+import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.Page
 import technology.polygon.omswallet.models.RemoteAccessSession
 import technology.polygon.omswallet.models.RemoteCredentialMetadata
@@ -107,6 +127,9 @@ import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionGrantUsage
+import technology.polygon.omswallet.models.SmartSessionRuleOperation
+import technology.polygon.omswallet.models.SmartSessionUsageWindow
+import technology.polygon.omswallet.models.SmartSessionWindowUsage
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.TokenBalance
 import technology.polygon.omswallet.models.TransactionMode
@@ -115,6 +138,7 @@ import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
 import technology.polygon.omswallet.models.TransactionStatusResponse
 import technology.polygon.omswallet.models.TronBalance
+import technology.polygon.omswallet.models.TypedDataFieldConstraint
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletCredential
 import technology.polygon.omswallet.models.WalletImportCipherSuite
@@ -159,6 +183,7 @@ import technology.polygon.omswallet.internal.generated.waas.SessionInfo as WaasS
 import technology.polygon.omswallet.internal.generated.waas.TransactionMode as WaasTransactionMode
 import technology.polygon.omswallet.internal.generated.waas.TransactionStatus as WaasTransactionStatus
 import technology.polygon.omswallet.internal.generated.waas.TransactionStatusResponse as WaasTransactionStatusResponse
+import technology.polygon.omswallet.internal.generated.waas.TypedDataFieldConstraint as WaasTypedDataFieldConstraint
 import technology.polygon.omswallet.internal.generated.waas.Wallet as WaasWallet
 import technology.polygon.omswallet.internal.generated.waas.WalletType as WaasWalletType
 
@@ -168,12 +193,21 @@ private class PendingEmailAuth(
     val sessionLifetimeSeconds: UInt,
 )
 
+private class PendingEmailLink(
+    val email: String,
+    val verifier: String,
+    val challenge: String,
+    val walletIds: List<String>,
+    val sessionRevision: Long,
+)
+
 private class WalletScopeRuntime(
     publishableKey: String,
     val walletSession: OMSWalletSessionStateMachine,
     val sessionStore: OMSWalletSessionMetadataStore?,
     val oidcRedirectAuthStore: OidcRedirectAuthStore?,
-    val signer: CredentialSigner,
+    val signer: SlottedCredentialSigner,
+    val guestAccountStore: GuestAccountStore?,
     val sessionExpiryScheduler: SessionExpiryScheduler,
     val sessionChangeDispatcher: SessionChangeDispatcher,
     val credentialRefreshLauncher: CredentialRefreshLauncher,
@@ -217,15 +251,14 @@ private class WalletScopeRuntime(
     var sessionReadRevision: Long? = null
     var pendingEmailAuth: PendingEmailAuth? = null
 
+    /** The email link waiting for its code; tied to the session revision it started in. */
+    var pendingEmailLink: PendingEmailLink? = null
+
+    /** The guest re-auth in flight, shared by everyone who needs the guest session to continue. */
+    var guestReauth: CompletableDeferred<Boolean>? = null
+
     /** The single in-flight GetCredential refresh shared by concurrent callers. */
     var credentialRefresh: CredentialRefreshInFlight? = null
-
-    /**
-     * When a WaaS server last answered GetCredential with WebrpcBadRoute (no sliding expiry), or
-     * null. Refreshes are skipped for [CREDENTIAL_REFRESH_UNSUPPORTED_COOLDOWN_MILLIS] after it, then
-     * probed again, so one misrouted answer does not disable them for the life of the process.
-     */
-    var credentialRefreshUnsupportedAt: Long? = null
 
     /**
      * When this process last read the current credential's expiry: the send time of the sign-in
@@ -414,9 +447,6 @@ private sealed interface CredentialRefreshOutcome {
     /** WaaS rejected the credential (7202/7203, or 7207 from GetCredential) and the session was ended. */
     data object Ended : CredentialRefreshOutcome
 
-    /** The server has no GetCredential; local expiry stays authoritative. */
-    data object Unsupported : CredentialRefreshOutcome
-
     /** WaaS could not be reached, failed, or returned an unparseable expiry; the session is unchanged. */
     data class Unavailable(
         val cause: Throwable,
@@ -496,6 +526,8 @@ class WalletClient private constructor(
             oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
             oidcNonceGenerator: () -> String = OidcRedirectAuth::generateNonce,
             credentialSigner: CredentialSigner? = null,
+            guestCredentialSigner: CredentialSigner? = null,
+            guestAccountStore: GuestAccountStore? = null,
             defaultStatusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
             transactionStatusDelay: suspend (Long) -> Unit = { delay(it) },
             sessionExpiryScheduler: SessionExpiryScheduler = TimerSessionExpiryScheduler,
@@ -513,7 +545,8 @@ class WalletClient private constructor(
                     walletSession = walletSession ?: OMSWalletSessionStateMachine(),
                     sessionStore = sessionStore,
                     oidcRedirectAuthStore = oidcRedirectAuthStore,
-                    signer = credentialSigner ?: MissingCredentialSigner,
+                    signer = SlottedCredentialSigner(credentialSigner ?: MissingCredentialSigner, guestCredentialSigner),
+                    guestAccountStore = guestAccountStore,
                     sessionExpiryScheduler = sessionExpiryScheduler,
                     sessionChangeDispatcher = sessionChangeDispatcher,
                     credentialRefreshLauncher = credentialRefreshLauncher,
@@ -543,7 +576,8 @@ class WalletClient private constructor(
     private val walletSession: OMSWalletSessionStateMachine = runtime.walletSession
     private val sessionStore: OMSWalletSessionMetadataStore? = runtime.sessionStore
     private val oidcRedirectAuthStore: OidcRedirectAuthStore? = runtime.oidcRedirectAuthStore
-    private val signer: CredentialSigner = runtime.signer
+    private val signer: SlottedCredentialSigner = runtime.signer
+    private val guestAccountStore: GuestAccountStore? = runtime.guestAccountStore
     private val gateway: WaasWalletGateway =
         WaasWalletGateway(
             publishableKey = { runtime.publishableKey },
@@ -646,6 +680,10 @@ class WalletClient private constructor(
                     when {
                         change == SessionChange.ExpiryUpdated -> {
                             OMSWalletSessionChangeEvent.ExpiryUpdated(wallet, session)
+                        }
+
+                        change == SessionChange.SignedIn -> {
+                            OMSWalletSessionChangeEvent.SignedIn(wallet, session)
                         }
 
                         previous.first != null -> {
@@ -771,16 +809,20 @@ class WalletClient private constructor(
                     runtime.initialized = true
                     return@synchronized false
                 }
+                // A guest session is signed by the guest key; without a guest signer it is not restorable.
+                signer.usesGuest = snapshot.guestSigner && signer.guest != null
                 // A passed expiry may have been extended on WaaS, so the restored session's read decides,
                 // unless its lifetime cap has passed too. Without its signing key, an earlier launch already
                 // ended it (keeping the record as the sign-in hint), so it is replayed as expired again.
-                if (snapshot.isExpired(runtime.now()) &&
+                // A guest session whose key is still here is restored instead: its key signs in again.
+                val guestCanContinue = snapshot.auth is OMSWalletGuestSessionAuth && signer.usesGuest && signerHoldsKeyOf(snapshot)
+                if (snapshot.isExpired(runtime.now()) && !guestCanContinue &&
                     (snapshot.hasPassedLifetimeCap(runtime.now()) || !signerHoldsKeyOf(snapshot))
                 ) {
                     walletSession.clear()
                     clearSessionExpiryTaskLocked()
                     runCatching { oidcRedirectAuthStore?.clear() }
-                    runCatching { snapshot.signerAddress?.let(signer::clearIfCredentialId) }
+                    runCatching { releaseSessionKeyLocked(snapshot.auth, endedOnItsOwn = true, credentialId = snapshot.signerAddress) }
                     recordSessionExpiredLocked(snapshot)
                     runtime.initialized = true
                     return@synchronized false
@@ -889,7 +931,7 @@ class WalletClient private constructor(
     /**
      * A read that could not reach WaaS keeps the session and is retried with backoff, each time once
      * the app is in the foreground, so a session read offline is settled soon after the network
-     * returns. Without GetCredential the local expiry is final.
+     * returns.
      */
     private fun onSessionRead(
         requiredSessionRevision: Long,
@@ -980,10 +1022,12 @@ class WalletClient private constructor(
         throwOnFailure: Boolean,
         requiredSessionRevision: Long?,
     ): Long? {
+        val endingAuth = walletSession.snapshot()?.auth
         if (!walletSession.clear(requiredSessionRevision)) {
             return null
         }
         runtime.pendingEmailAuth = null
+        runtime.pendingEmailLink = null
         val clearedRevision = walletSession.revision()
         clearSessionExpiryTaskLocked()
         cancelSessionReadLocked()
@@ -1004,7 +1048,7 @@ class WalletClient private constructor(
         if (clearOidcRedirectAuth) {
             attemptCleanup { oidcRedirectAuthStore?.clear() }
         }
-        attemptCleanup(signer::clear)
+        attemptCleanup { releaseSessionKeyLocked(endingAuth, endedOnItsOwn = false) }
         clearLatestSessionExpiredEventLocked()
         publishSessionChangeLocked(SessionChange.SignedOut)
 
@@ -1018,6 +1062,29 @@ class WalletClient private constructor(
             }
         }
         return clearedRevision
+    }
+
+    /**
+     * Deletes the ended session's key, or, when the session ended on its own, only while it is still
+     * [credentialId] (a newer sign-in may have stored another), and switches back to the session key slot. The
+     * guest key outlives a guest session: it is the guest's only way back to its wallets, deleted
+     * only by `deleteGuestAccount`. Once the guest was upgraded it signs the linked account's
+     * session, and goes when that session ends.
+     */
+    private fun releaseSessionKeyLocked(
+        endingAuth: OMSWalletSessionAuth?,
+        endedOnItsOwn: Boolean,
+        credentialId: String? = null,
+    ) {
+        fun release(key: CredentialSigner) {
+            if (endedOnItsOwn) credentialId?.let(key::clearIfCredentialId) else key.clear()
+        }
+        if (signer.usesGuest) {
+            signer.usesGuest = false
+            if (endingAuth != null && endingAuth !is OMSWalletGuestSessionAuth) release(checkNotNull(signer.guest))
+            return
+        }
+        release(signer)
     }
 
     private fun clearSessionAfterFailure(
@@ -1243,9 +1310,39 @@ class WalletClient private constructor(
         walletSelection: WalletSelectionBehavior? = null,
         sessionLifetimeSeconds: Long? = null,
         loginHint: String? = null,
-    ): StartOidcRedirectAuthResult {
+    ): StartOidcRedirectAuthResult =
+        startOidcRedirectAuth(
+            redirect = resolveOidcRedirect(provider, omsRelayReturnUri),
+            walletType = walletType,
+            walletSelection = walletSelection,
+            sessionLifetimeSeconds = sessionLifetimeSeconds,
+            authorizeParams = emptyMap(),
+            loginHint = loginHint,
+        )
+
+    suspend fun startOidcRedirectAuth(
+        provider: CustomOidcProviderConfig,
+        walletType: WalletType = WalletType.Ethereum,
+        walletSelection: WalletSelectionBehavior? = null,
+        sessionLifetimeSeconds: Long? = null,
+        loginHint: String? = null,
+        authorizeParams: Map<String, String> = emptyMap(),
+    ): StartOidcRedirectAuthResult =
+        startOidcRedirectAuth(
+            redirect = resolveOidcRedirect(provider),
+            walletType = walletType,
+            walletSelection = walletSelection,
+            sessionLifetimeSeconds = sessionLifetimeSeconds,
+            authorizeParams = authorizeParams,
+            loginHint = loginHint,
+        )
+
+    private fun resolveOidcRedirect(
+        provider: OmsRelayOidcProvider,
+        omsRelayReturnUri: String,
+    ): ResolvedOidcRedirect {
         require(omsRelayReturnUri.isNotBlank()) { "omsRelayReturnUri must not be blank" }
-        val redirectUris =
+        val uris =
             OidcRedirectUris(
                 oauthRedirectUri = derivedRelayRedirectUri(provider.relayPathComponent()),
                 expectedCallbackUri = omsRelayReturnUri,
@@ -1253,30 +1350,22 @@ class WalletClient private constructor(
             )
         return when (provider.relayPathComponent()) {
             "google" -> {
-                startOidcRedirectAuth(
+                ResolvedOidcRedirect(
                     issuer = GOOGLE_ISSUER,
                     clientId = DEFAULT_GOOGLE_OIDC_CLIENT_ID,
                     authorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth",
                     providerName = "google",
                     providerLabel = "Google",
                     scopes = listOf("openid", "email", "profile"),
-                    providerAuthorizeParams =
-                        mapOf(
-                            "access_type" to "offline",
-                            "prompt" to "consent",
-                        ),
+                    providerAuthorizeParams = mapOf("access_type" to "offline", "prompt" to "consent"),
                     authMode = OidcAuthMode.AuthCodePKCE,
-                    redirectUris = redirectUris,
-                    walletType = walletType,
-                    walletSelection = walletSelection,
-                    sessionLifetimeSeconds = sessionLifetimeSeconds,
-                    authorizeParams = emptyMap(),
-                    loginHint = loginHint,
+                    identityType = OAuthIdentityType.Oidc,
+                    uris = uris,
                 )
             }
 
             "apple" -> {
-                startOidcRedirectAuth(
+                ResolvedOidcRedirect(
                     issuer = APPLE_ISSUER,
                     clientId = DEFAULT_APPLE_OIDC_CLIENT_ID,
                     authorizationUrl = "https://appleid.apple.com/auth/authorize",
@@ -1285,12 +1374,8 @@ class WalletClient private constructor(
                     scopes = listOf("openid", "email"),
                     providerAuthorizeParams = mapOf("response_mode" to "form_post"),
                     authMode = OidcAuthMode.AuthCodePKCE,
-                    redirectUris = redirectUris,
-                    walletType = walletType,
-                    walletSelection = walletSelection,
-                    sessionLifetimeSeconds = sessionLifetimeSeconds,
-                    authorizeParams = emptyMap(),
-                    loginHint = loginHint,
+                    identityType = OAuthIdentityType.Oidc,
+                    uris = uris,
                 )
             }
 
@@ -1300,16 +1385,9 @@ class WalletClient private constructor(
         }
     }
 
-    suspend fun startOidcRedirectAuth(
-        provider: CustomOidcProviderConfig,
-        walletType: WalletType = WalletType.Ethereum,
-        walletSelection: WalletSelectionBehavior? = null,
-        sessionLifetimeSeconds: Long? = null,
-        loginHint: String? = null,
-        authorizeParams: Map<String, String> = emptyMap(),
-    ): StartOidcRedirectAuthResult {
+    private fun resolveOidcRedirect(provider: CustomOidcProviderConfig): ResolvedOidcRedirect {
         require(provider.providerRedirectUri.isNotBlank()) { "providerRedirectUri must not be blank" }
-        return startOidcRedirectAuth(
+        return ResolvedOidcRedirect(
             issuer = provider.issuer,
             clientId = provider.clientId,
             authorizationUrl = provider.authorizationUrl,
@@ -1318,30 +1396,18 @@ class WalletClient private constructor(
             scopes = provider.scopes,
             providerAuthorizeParams = provider.authorizeParams,
             authMode = provider.authMode,
-            redirectUris =
+            identityType = provider.identityType,
+            uris =
                 OidcRedirectUris(
                     oauthRedirectUri = provider.providerRedirectUri,
                     expectedCallbackUri = provider.providerRedirectUri,
                     stateRedirectUri = null,
                 ),
-            walletType = walletType,
-            walletSelection = walletSelection,
-            sessionLifetimeSeconds = sessionLifetimeSeconds,
-            authorizeParams = authorizeParams,
-            loginHint = loginHint,
         )
     }
 
     private suspend fun startOidcRedirectAuth(
-        issuer: String,
-        clientId: String,
-        authorizationUrl: String,
-        providerName: String?,
-        providerLabel: String?,
-        scopes: List<String>,
-        providerAuthorizeParams: Map<String, String>,
-        authMode: OidcAuthMode,
-        redirectUris: OidcRedirectUris,
+        redirect: ResolvedOidcRedirect,
         walletType: WalletType,
         walletSelection: WalletSelectionBehavior?,
         sessionLifetimeSeconds: Long?,
@@ -1366,14 +1432,11 @@ class WalletClient private constructor(
             try {
                 val response =
                     gateway.commitOidcRedirectVerifier(
-                        issuer = issuer,
-                        clientId = clientId,
-                        redirectUri = redirectUris.oauthRedirectUri,
-                        authMode =
-                            when (authMode) {
-                                OidcAuthMode.AuthCode -> AuthMode.AuthCode
-                                OidcAuthMode.AuthCodePKCE -> AuthMode.AuthCodePKCE
-                            },
+                        identityType = RedirectWaasTypes.identityType(redirect.identityType),
+                        issuer = redirect.issuer,
+                        clientId = redirect.clientId,
+                        redirectUri = redirect.uris.oauthRedirectUri,
+                        authMode = RedirectWaasTypes.authMode(redirect.authMode),
                         requiredSessionRevision = ownedSessionRevision,
                     )
                 val nonce = oidcNonceGenerator()
@@ -1381,7 +1444,7 @@ class WalletClient private constructor(
                     OidcRedirectAuth.encodeState(
                         nonce = nonce,
                         scope = projectId,
-                        redirectUri = redirectUris.stateRedirectUri,
+                        redirectUri = redirect.uris.stateRedirectUri,
                     )
 
                 ownedSessionRevision =
@@ -1405,11 +1468,12 @@ class WalletClient private constructor(
                         verifier = response.verifier,
                         challenge = response.challenge,
                         nonce = nonce,
-                        authMode = authMode,
-                        redirectUri = redirectUris.expectedCallbackUri,
-                        issuer = issuer,
-                        provider = providerName ?: builtInOidcProviderForIssuer(issuer),
-                        providerLabel = providerLabel ?: builtInOidcProviderLabelForIssuer(issuer),
+                        authMode = redirect.authMode,
+                        identityType = redirect.identityType,
+                        redirectUri = redirect.uris.expectedCallbackUri,
+                        issuer = redirect.issuer,
+                        provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
+                        providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
                         projectId = projectId,
                         walletType = walletType.wireValue,
                         walletSelection = walletSelection,
@@ -1441,15 +1505,15 @@ class WalletClient private constructor(
 
                 val authorizationUrl =
                     OidcRedirectAuth.buildAuthorizationUrl(
-                        authorizationUrl = authorizationUrl,
-                        clientId = clientId,
-                        scopes = scopes,
-                        redirectUri = redirectUris.oauthRedirectUri,
+                        authorizationUrl = redirect.authorizationUrl,
+                        clientId = redirect.clientId,
+                        scopes = redirect.scopes,
+                        redirectUri = redirect.uris.oauthRedirectUri,
                         state = state,
                         challenge = response.challenge,
-                        usePkce = authMode.usesPkce,
-                        loginHint = loginHintForProvider(issuer, loginHint ?: previousSessionEmail),
-                        authorizeParams = providerAuthorizeParams + authorizeParams,
+                        usePkce = redirect.authMode.usesPkce,
+                        loginHint = loginHintForProvider(redirect.issuer, loginHint ?: previousSessionEmail),
+                        authorizeParams = redirect.providerAuthorizeParams + authorizeParams,
                     )
 
                 StartOidcRedirectAuthResult(
@@ -1483,6 +1547,8 @@ class WalletClient private constructor(
             val pending =
                 loadPendingOidcRedirectAuth(redirectAuthStore)
                     ?: return@runOMSWalletOperation OidcRedirectAuthResult.NoPendingAuth
+            // A link callback is for handleOidcRedirectLinkCallback.
+            if (pending.linkWalletIds != null) return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             if (!OidcRedirectAuth.matchesRedirectUri(callbackUrl, pending.redirectUri)) {
                 return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             }
@@ -1533,13 +1599,10 @@ class WalletClient private constructor(
                 val sentAt = runtime.now()
                 val auth =
                     gateway.completeOidcRedirectAuth(
+                        identityType = RedirectWaasTypes.identityType(pending.identityType),
                         verifier = pending.verifier,
                         code = code,
-                        authMode =
-                            when (pending.authMode) {
-                                OidcAuthMode.AuthCode -> AuthMode.AuthCode
-                                OidcAuthMode.AuthCodePKCE -> AuthMode.AuthCodePKCE
-                            },
+                        authMode = RedirectWaasTypes.authMode(pending.authMode),
                         sessionLifetimeSeconds = validatedSessionLifetimeSeconds,
                         requiredSessionRevision = ownedSessionRevision,
                     )
@@ -1762,11 +1825,11 @@ class WalletClient private constructor(
             try {
                 val recipient =
                     gateway.getWalletImportRecipientKey(
-                        WalletImportCipherSuite.P256Sha256Aes256Gcm,
+                        WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm,
                         context.revision,
                     )
                 val sealed =
-                    WalletImportCrypto.sealP256Aes256Gcm(
+                    WalletImportCrypto.sealXWingAes256Gcm(
                         WalletImportBase64.decodeCanonical(recipient.publicKey, "recipient publicKey"),
                         plaintext,
                     )
@@ -2199,7 +2262,7 @@ class WalletClient private constructor(
             val snapshot = walletSession.requireSnapshot(requiredSessionRevision)
             clearLatestSessionExpiredEventLocked()
             try {
-                sessionStore?.save(snapshot)
+                sessionStore?.save(snapshot.copy(guestSigner = signer.usesGuest))
             } catch (throwable: Throwable) {
                 throw OMSWalletStorageException(
                     message = "Failed to persist wallet session",
@@ -2534,6 +2597,11 @@ class WalletClient private constructor(
      * (1 TRX = 1,000,000 sun). Omitting [data] sends a plain TRX transfer; any
      * [data] value, including `"0x"`, makes the transaction a contract call, and
      * `"0x"` calls the contract's payable fallback.
+     *
+     * [maxBurn] caps the TRX, in sun, the transaction may burn: its bandwidth, any account
+     * activation and its whole `fee_limit`. WaaS lowers a call's `fee_limit` to fit, refuses a cap
+     * that cannot fit, and refuses Execute if current prices no longer fit it. The SDK sends nothing
+     * unless the quote confirms a worst case within the cap.
      */
     suspend fun sendTronTransaction(
         network: TronNetwork,
@@ -2543,11 +2611,13 @@ class WalletClient private constructor(
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
+        maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
         runOMSWalletOperation(OMSWalletOperation.WalletSendTronTransaction) {
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSendTronTransaction)
             activeSession.requireWalletType(WalletType.Tron)
             require(value.signum() >= 0) { "Transaction value must be non-negative" }
+            requireValidTronMaxBurn(maxBurn)
             val prepared =
                 gateway.prepareTronTransaction(
                     walletId = activeSession.walletId,
@@ -2555,8 +2625,10 @@ class WalletClient private constructor(
                     to = to,
                     value = value,
                     data = data,
+                    maxBurn = maxBurn,
                     requiredSessionRevision = activeSession.revision,
                 )
+            prepared.requireTronMaxBurnFits(maxBurn)
             executePreparedTransaction(
                 enrichFeeOptions = { feeOptions -> enrichTronFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
                 prepared = prepared,
@@ -2564,7 +2636,6 @@ class WalletClient private constructor(
                 selectFeeOption = selectFeeOption,
                 waitForStatus = waitForStatus,
                 statusPolling = statusPolling,
-                refusedBeforeSubmission = TRON_EXECUTE_REFUSED_BEFORE_SUBMISSION,
             )
         }
 
@@ -2575,7 +2646,8 @@ class WalletClient private constructor(
      *
      * [contractAddress] is a Base58Check address. [method] is the function name
      * only, such as `"transfer"`; the wallet service builds the signature from
-     * the [args] types.
+     * the [args] types. [maxBurn] caps the TRX, in sun, the call may burn, as for
+     * [sendTronTransaction].
      */
     suspend fun callTronContract(
         network: TronNetwork,
@@ -2585,11 +2657,13 @@ class WalletClient private constructor(
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
+        maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
         runOMSWalletOperation(OMSWalletOperation.WalletCallTronContract) {
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletCallTronContract)
             activeSession.requireWalletType(WalletType.Tron)
             requireContractMethodName(method)
+            requireValidTronMaxBurn(maxBurn)
             val prepared =
                 gateway.prepareTronContractCall(
                     walletId = activeSession.walletId,
@@ -2597,8 +2671,10 @@ class WalletClient private constructor(
                     contract = contractAddress,
                     method = method,
                     args = args,
+                    maxBurn = maxBurn,
                     requiredSessionRevision = activeSession.revision,
                 )
+            prepared.requireTronMaxBurnFits(maxBurn)
             executePreparedTransaction(
                 enrichFeeOptions = { feeOptions -> enrichTronFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
                 prepared = prepared,
@@ -2606,7 +2682,6 @@ class WalletClient private constructor(
                 selectFeeOption = selectFeeOption,
                 waitForStatus = waitForStatus,
                 statusPolling = statusPolling,
-                refusedBeforeSubmission = TRON_EXECUTE_REFUSED_BEFORE_SUBMISSION,
             )
         }
 
@@ -2829,6 +2904,15 @@ class WalletClient private constructor(
     ): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletRevokeAccess) {
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletRevokeAccess)
+            // A guest wallet's only direct binding is the guest key's own; revoking it loses the wallet.
+            if (sessionId == null && synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.auth } is OMSWalletGuestSessionAuth) {
+                throw OMSWalletValidationException(
+                    operation = OMSWalletOperation.WalletRevokeAccess,
+                    message =
+                        "A guest cannot revoke its own access: the guest wallet would be lost. " +
+                            "Use signOut to keep it or deleteGuestAccount to discard it.",
+                )
+            }
             gateway.revokeAccess(
                 walletId = activeSession.walletId,
                 targetCredentialId = credentialId,
@@ -3020,6 +3104,7 @@ class WalletClient private constructor(
                 }
             }
         if (capPassed) {
+            if (awaitGuestReauth()) return check(true)
             throw OMSWalletSessionException(
                 code = OMSWalletErrorCode.SessionExpired,
                 operation = operation,
@@ -3034,6 +3119,7 @@ class WalletClient private constructor(
             }
 
             CredentialRefreshOutcome.Ended -> {
+                if (awaitGuestReauth()) return check(true)
                 throw OMSWalletSessionException(
                     code = OMSWalletErrorCode.SessionExpired,
                     operation = operation,
@@ -3086,9 +3172,6 @@ class WalletClient private constructor(
                     walletSession.snapshot()?.expiresAt.isNullOrBlank()
                 ) {
                     return CredentialRefreshOutcome.Stale
-                }
-                if (isCredentialRefreshUnsupportedLocked()) {
-                    return CredentialRefreshOutcome.Unsupported
                 }
                 runtime.credentialRefresh?.takeIf { it.revision == requiredSessionRevision }
                     ?: CredentialRefreshInFlight(requiredSessionRevision, CompletableDeferred()).also {
@@ -3167,16 +3250,12 @@ class WalletClient private constructor(
                 throw throwable
             } catch (throwable: WebRpcError) {
                 if (throwable.errorKind == ErrorKind.UNAUTHORIZED) {
-                    // GetCredential involves no wallet, so 7207 means WaaS revoked this credential.
-                    endSessionRejectedByServer(requiredSessionRevision)
+                    // GetCredential involves no wallet, so 7207 means WaaS revoked this credential: a guest
+                    // does not sign in again, and keeps its key.
+                    endSessionRejectedByServer(requiredSessionRevision, reauthenticateGuest = false)
                     return CredentialRefreshOutcome.Ended
                 }
-                if (throwable.errorKind != ErrorKind.WEBRPC_BAD_ROUTE) {
-                    return CredentialRefreshOutcome.Unavailable(throwable)
-                }
-                // Servers without sliding expiry have no GetCredential; their local expiry is exact.
-                synchronized(runtime.lifecycleLock) { runtime.credentialRefreshUnsupportedAt = runtime.now() }
-                return CredentialRefreshOutcome.Unsupported
+                return CredentialRefreshOutcome.Unavailable(throwable)
             } catch (throwable: WebRpcTransportException) {
                 return when (val cause = throwable.cause.let { (it as? SignedRequestNotSentException)?.cause ?: it }) {
                     is OMSWalletSessionException -> {
@@ -3214,23 +3293,16 @@ class WalletClient private constructor(
                     ?: return@synchronized CredentialRefreshOutcome.Stale
             if (updated.wallet != null) {
                 try {
-                    sessionStore?.save(updated)
+                    sessionStore?.save(updated.copy(guestSigner = signer.usesGuest))
                 } catch (_: Throwable) {
                     // The in-memory expiry is still current; the next refresh persists it again.
                 }
             }
             runtime.credentialReadAt = runtime.now()
-            runtime.credentialRefreshUnsupportedAt = null
             scheduleSessionExpiryLocked(updated, requiredSessionRevision)
             publishSessionChangeLocked(SessionChange.ExpiryUpdated)
             CredentialRefreshOutcome.Refreshed
         }
-    }
-
-    /** Whether a WebrpcBadRoute answer to GetCredential is recent enough that refreshes are skipped. */
-    private fun isCredentialRefreshUnsupportedLocked(): Boolean {
-        val unsupportedAt = runtime.credentialRefreshUnsupportedAt ?: return false
-        return runtime.now() - unsupportedAt < CREDENTIAL_REFRESH_UNSUPPORTED_COOLDOWN_MILLIS
     }
 
     /** Whether [credentialId] signs the current verified session; switching wallets keeps it. */
@@ -3253,11 +3325,14 @@ class WalletClient private constructor(
      * Ends the session when WaaS rejects its credential (7202 KeyNotFound, 7203 KeyExpired, or 7207
      * Unauthorized from GetCredential).
      */
-    private fun endSessionRejectedByServer(requiredSessionRevision: Long) {
+    private fun endSessionRejectedByServer(
+        requiredSessionRevision: Long,
+        reauthenticateGuest: Boolean = true,
+    ) {
         synchronized(runtime.lifecycleLock) {
             if (walletSession.revision() != requiredSessionRevision) return
             val snapshot = walletSession.snapshot() ?: return
-            if (!expireSessionLocked(snapshot, requiredSessionRevision)) {
+            if (!expireSessionLocked(snapshot, requiredSessionRevision, reauthenticateGuest = reauthenticateGuest)) {
                 // Without a parseable expiry there is no expiry to report; still end the session.
                 clearSessionUnlocked(
                     clearOidcRedirectAuth = true,
@@ -3274,8 +3349,7 @@ class WalletClient private constructor(
         val due =
             synchronized(runtime.lifecycleLock) {
                 val attemptedAt = runtime.credentialRefreshAttemptedAt
-                !isCredentialRefreshUnsupportedLocked() &&
-                    runtime.credentialRefresh == null &&
+                runtime.credentialRefresh == null &&
                     walletSession.revision() == requiredSessionRevision &&
                     (attemptedAt == null || runtime.now() - attemptedAt >= CREDENTIAL_REFRESH_INTERVAL_MILLIS)
             }
@@ -3291,7 +3365,7 @@ class WalletClient private constructor(
 
     /**
      * Expiry timer: at local expiry, ends a session whose lifetime cap has passed, or whose expiry
-     * WaaS cannot extend (a pending wallet selection, or a WaaS without GetCredential), and otherwise
+     * WaaS cannot extend (a pending wallet selection), and otherwise
      * reads its expiry once the app is in the foreground: WaaS may have extended it.
      */
     private fun onSessionExpiryTimer(requiredSessionRevision: Long) {
@@ -3303,7 +3377,7 @@ class WalletClient private constructor(
                 scheduleSessionExpiryLocked(snapshot, requiredSessionRevision)
                 return
             }
-            if (snapshot.wallet == null || snapshot.hasPassedLifetimeCap(now) || isCredentialRefreshUnsupportedLocked()) {
+            if (snapshot.wallet == null || snapshot.hasPassedLifetimeCap(now)) {
                 expireSessionLocked(snapshot, requiredSessionRevision)
                 return
             }
@@ -3316,8 +3390,11 @@ class WalletClient private constructor(
         snapshot: OMSWalletSessionSnapshot,
         requiredSessionRevision: Long,
         expiredAt: String? = null,
+        reauthenticateGuest: Boolean = true,
     ): Boolean {
         snapshot.toExpiredSession(expiredAt) ?: return false
+        // A guest signs in again with its key instead: the session continues, unannounced.
+        if (reauthenticateGuest && startGuestReauthLocked(snapshot, requiredSessionRevision)) return true
         if (!walletSession.clear(requiredSessionRevision)) {
             return false
         }
@@ -3330,9 +3407,10 @@ class WalletClient private constructor(
         } catch (_: Throwable) {
             // The expiry is published even when redirect-state cleanup fails.
         }
+        runtime.pendingEmailLink = null
         try {
             // Only this session's key: a newer sign-in may already have stored another.
-            snapshot.signerAddress?.let(signer::clearIfCredentialId)
+            releaseSessionKeyLocked(snapshot.auth, endedOnItsOwn = true, credentialId = snapshot.signerAddress)
         } catch (_: Throwable) {
             // The expiry is published even when credential cleanup fails.
         }
@@ -3347,6 +3425,656 @@ class WalletClient private constructor(
         val expired = snapshot.toExpiredSession(expiredAt) ?: return false
         publishSessionChangeLocked(SessionChange.Expired(expired))
         return true
+    }
+
+    /**
+     * Signs in as a guest, with no account: WaaS identifies the guest by a key kept on this device
+     * in its own Android Keystore slot, apart from the session key. The guest's wallet of
+     * [walletType] is used again on later guest sign-ins on this device; a new one is created the
+     * first time.
+     *
+     * The guest key signs in again by itself whenever the session's credential ends, so the session
+     * does not expire. Signing out keeps the guest key and its wallets for the next guest sign-in;
+     * [deleteGuestAccount] discards them. Link an account ([startEmailLink], [linkOidcIdToken],
+     * [startOidcRedirectLink]) to keep the wallets beyond this device: the session switches to that
+     * account.
+     *
+     * Fails with `OMS_GUEST_WALLET_UNREACHABLE` when the guest key no longer reaches the guest's
+     * wallet (an upgraded guest whose account was linked elsewhere): sign in with the linked account
+     * instead, or [deleteGuestAccount] to start a new guest.
+     */
+    suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
+        runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) {
+            val operation = OMSWalletOperation.WalletSignInAsGuest
+            require(walletType != WalletType.UNKNOWN_DEFAULT) { "walletType must be a known wallet type" }
+            if (signer.guest == null || guestAccountStore == null) {
+                throw OMSWalletValidationException(
+                    operation = operation,
+                    message = "Guest sign-in needs a guest credential signer and guest account storage",
+                )
+            }
+            var ownedSessionRevision =
+                synchronized(runtime.lifecycleLock) {
+                    runtime.initialized = true
+                    checkNotNull(
+                        clearSessionUnlocked(
+                            clearOidcRedirectAuth = true,
+                            operation = operation,
+                            throwOnFailure = true,
+                            requiredSessionRevision = null,
+                        ),
+                    ) { "Unable to start wallet auth" }.also { signer.usesGuest = true }
+                }
+            try {
+                val record = loadGuestRecord()
+                val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
+                val commitment = gateway.commitDeviceVerifier(ownedSessionRevision)
+                ownedSessionRevision =
+                    synchronized(runtime.lifecycleLock) {
+                        walletSession.replaceForPendingAuth(
+                            challenge = commitment.challenge,
+                            verifier = commitment.verifier,
+                            signerAddress = checkNotNull(signer.existingCredentialId()),
+                            signerKeyType = signer.signingAlgorithm,
+                            requiredRevision = ownedSessionRevision,
+                        )
+                    }
+                val sentAt = runtime.now()
+                val auth = gateway.completeDeviceAuth(commitment.verifier, lifetimeSeconds, ownedSessionRevision)
+                requireDeviceIdentity(auth)
+                val signIn = SignInCompletion(auth, sentAt, lifetimeSeconds)
+                ownedSessionRevision =
+                    synchronized(runtime.lifecycleLock) {
+                        val (_, revision) =
+                            walletSession.markAuthVerified(
+                                expiresAt = auth.credential.expiresAt,
+                                auth = OMSWalletGuestSessionAuth,
+                                walletType = walletType,
+                                expiryBounds = signIn.expiryBounds(),
+                                requiredRevision = ownedSessionRevision,
+                            )
+                        markCredentialReadLocked(readAt = sentAt)
+                        scheduleSessionExpiryLocked(walletSession.requireSnapshot(revision), revision)
+                        revision
+                    }
+                val storedWalletId = record?.walletIds?.get(walletType.wireValue)
+                val wallet =
+                    if (storedWalletId != null) {
+                        // Never a new wallet in its place: the guest's funds are in this one.
+                        try {
+                            requestUseWallet(storedWalletId, ownedSessionRevision)
+                        } catch (throwable: CancellationException) {
+                            throw throwable
+                        } catch (throwable: Throwable) {
+                            throw OMSWalletSessionException(
+                                code = OMSWalletErrorCode.GuestWalletUnreachable,
+                                operation = operation,
+                                message =
+                                    "The guest wallet is not reachable with this device key. If the guest was upgraded, " +
+                                        "sign in with the linked account; deleteGuestAccount starts a new guest.",
+                                cause = throwable,
+                            )
+                        }
+                    } else {
+                        val owned = walletsFromAuthResponse(auth, ownedSessionRevision).firstOrNull { it.type == walletType }
+                        owned?.let { requestUseWallet(it.id, ownedSessionRevision) }
+                            ?: requestCreateWallet(walletType, null, ownedSessionRevision)
+                    }
+                synchronized(runtime.lifecycleLock) {
+                    walletSession.requireRevision(ownedSessionRevision)
+                    saveGuestRecord(record, walletType, wallet.id, operation)
+                    val selectedSessionRevision = walletSession.selectWallet(wallet, ownedSessionRevision)
+                    persistSelectedWallet(wallet, selectedSessionRevision)
+                }
+            } catch (throwable: Throwable) {
+                clearSessionAfterFailure(requiredSessionRevision = ownedSessionRevision)
+                throw throwable
+            }
+        }
+
+    /**
+     * Discards the guest: ends a guest session, deletes the guest key and forgets the guest's
+     * wallets, which nobody can reach afterwards unless an account was linked to them. After an
+     * upgrade the guest key signs the linked account's session and is deleted when that session
+     * ends instead.
+     */
+    suspend fun deleteGuestAccount(): Unit =
+        runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) {
+            val operation = OMSWalletOperation.WalletDeleteGuestAccount
+            synchronized(runtime.lifecycleLock) {
+                runtime.initialized = true
+                val snapshot = walletSession.snapshot()
+                if (snapshot?.auth is OMSWalletGuestSessionAuth || (signer.usesGuest && snapshot?.wallet == null)) {
+                    clearSessionUnlocked(
+                        clearOidcRedirectAuth = true,
+                        operation = operation,
+                        throwOnFailure = true,
+                        requiredSessionRevision = null,
+                    )
+                }
+                try {
+                    if (!signer.usesGuest) signer.guest?.clear()
+                    guestAccountStore?.clear()
+                } catch (throwable: Throwable) {
+                    throw OMSWalletStorageException(
+                        operation = operation,
+                        message = "Guest account cleanup failed",
+                        cause = throwable,
+                    )
+                }
+            }
+        }
+
+    /** The identities linked to the active wallet, the signed-in one marked [LinkedAccount.isCaller]. */
+    suspend fun listAccounts(): List<LinkedAccount> =
+        runOMSWalletOperation(OMSWalletOperation.WalletListAccounts) {
+            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletListAccounts)
+            val accounts = mutableListOf<LinkedAccount>()
+            var cursor: String? = null
+            do {
+                val (page, nextCursor) = gateway.listAccounts(activeSession.walletId, cursor, activeSession.revision)
+                synchronized(runtime.lifecycleLock) { walletSession.requireRevision(activeSession.revision) }
+                accounts += page
+                cursor = nextCursor
+            } while (cursor != null)
+            accounts
+        }
+
+    /**
+     * Sends a one-time code to [email] to link it to the active wallet; pass the code to
+     * [completeEmailLink]. Linking needs a sign-in less than 10 minutes old: `OMS_STEP_UP_REQUIRED`
+     * otherwise, after which the user signs in again. A guest signs in again by itself.
+     */
+    suspend fun startEmailLink(email: String): Unit =
+        runOMSWalletOperation(OMSWalletOperation.WalletStartEmailLink) {
+            val operation = OMSWalletOperation.WalletStartEmailLink
+            val activeSession = requireActiveWalletSession(operation)
+            synchronized(runtime.lifecycleLock) { runtime.pendingEmailLink = null }
+            val walletIds = linkWalletIds(activeSession)
+            val response = gateway.commitEmailVerifier(email, activeSession.revision, AuthPurpose.Link)
+            synchronized(runtime.lifecycleLock) {
+                walletSession.requireRevision(activeSession.revision)
+                runtime.pendingEmailLink =
+                    PendingEmailLink(
+                        email = email,
+                        verifier = response.verifier,
+                        challenge = response.challenge,
+                        walletIds = walletIds,
+                        sessionRevision = activeSession.revision,
+                    )
+            }
+        }
+
+    /**
+     * Links the email [startEmailLink] sent [code] to. The signed-in identity stays signed in; a
+     * guest session switches to the email account.
+     */
+    suspend fun completeEmailLink(code: String): Unit =
+        runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailLink) {
+            val operation = OMSWalletOperation.WalletCompleteEmailLink
+            val attempt =
+                synchronized(runtime.lifecycleLock) {
+                    runtime.pendingEmailLink?.takeIf { it.sessionRevision == walletSession.revision() }
+                } ?: throw OMSWalletSessionException(operation = operation, message = "No email link in progress")
+            val activeSession = requireActiveWalletSession(operation)
+            if (activeSession.revision != attempt.sessionRevision) {
+                throw OMSWalletSessionException(operation = operation, message = "No email link in progress")
+            }
+            // The same hashed answer as email sign-in: WaaS checks sha256(challenge + code).
+            val answer = WalletAuthChallenge.hashAnswer(challenge = attempt.challenge, code = code)
+            try {
+                linkAccount(
+                    walletIds = attempt.walletIds,
+                    proof = AccountLinkProof(IdentityType.Email, AuthMode.OTP, attempt.verifier, answer),
+                    authOf = { OMSWalletEmailSessionAuth(email = it.email ?: attempt.email) },
+                    activeSession = activeSession,
+                    operation = operation,
+                )
+            } catch (throwable: Throwable) {
+                // A used commitment or an unverifiable answer cannot be retried with this code; a
+                // wrong code can.
+                if (throwable !is CancellationException) {
+                    val failure = throwable.toOMSWalletException(operation)
+                    if (failure.code == OMSWalletErrorCode.AuthCommitmentConsumed || failure is OMSWalletAttestationException) {
+                        synchronized(runtime.lifecycleLock) {
+                            if (runtime.pendingEmailLink === attempt) runtime.pendingEmailLink = null
+                        }
+                    }
+                }
+                throw throwable
+            }
+            synchronized(runtime.lifecycleLock) {
+                if (runtime.pendingEmailLink === attempt) runtime.pendingEmailLink = null
+            }
+        }
+
+    /**
+     * Links the identity of an app-provided OIDC ID token to the active wallet, like
+     * [signInWithOidcIdToken] verifies it for sign-in. A guest session switches to that account.
+     */
+    suspend fun linkOidcIdToken(
+        idToken: String,
+        issuer: String,
+        audience: String,
+    ): Unit =
+        runOMSWalletOperation(OMSWalletOperation.WalletLinkOidcIdToken) {
+            val operation = OMSWalletOperation.WalletLinkOidcIdToken
+            val activeSession = requireActiveWalletSession(operation)
+            val walletIds = linkWalletIds(activeSession)
+            val commitment =
+                gateway.commitOidcIdTokenVerifier(
+                    idToken = idToken,
+                    issuer = issuer,
+                    audience = audience,
+                    requiredSessionRevision = activeSession.revision,
+                    purpose = AuthPurpose.Link,
+                )
+            linkAccount(
+                walletIds = walletIds,
+                proof = AccountLinkProof(IdentityType.OIDC, AuthMode.IDToken, commitment.verifier, idToken),
+                authOf = { oidcIdTokenSessionAuth(issuer, null, null, it) },
+                activeSession = activeSession,
+                operation = operation,
+            )
+        }
+
+    /**
+     * Starts a redirect that links the provider account to the active wallet; pass the callback
+     * URL to [handleOidcRedirectLinkCallback].
+     *
+     * This overload uses an OMS relay provider. [handleOidcRedirectCallback] ignores the callback.
+     */
+    suspend fun startOidcRedirectLink(
+        provider: OmsRelayOidcProvider,
+        omsRelayReturnUri: String,
+        loginHint: String? = null,
+    ): StartOidcRedirectAuthResult =
+        runOMSWalletOperation(OMSWalletOperation.WalletStartOidcRedirectLink) {
+            startOidcRedirectLink(resolveOidcRedirect(provider, omsRelayReturnUri), loginHint, emptyMap())
+        }
+
+    /**
+     * Starts a redirect that links the provider account to the active wallet; pass the callback
+     * URL to [handleOidcRedirectLinkCallback].
+     *
+     * This overload uses a caller-configured provider, such as [CustomOidcProviderConfig.xOAuth].
+     */
+    suspend fun startOidcRedirectLink(
+        provider: CustomOidcProviderConfig,
+        loginHint: String? = null,
+        authorizeParams: Map<String, String> = emptyMap(),
+    ): StartOidcRedirectAuthResult =
+        runOMSWalletOperation(OMSWalletOperation.WalletStartOidcRedirectLink) {
+            startOidcRedirectLink(resolveOidcRedirect(provider), loginHint, authorizeParams)
+        }
+
+    private suspend fun startOidcRedirectLink(
+        redirect: ResolvedOidcRedirect,
+        loginHint: String?,
+        authorizeParams: Map<String, String>,
+    ): StartOidcRedirectAuthResult {
+        val operation = OMSWalletOperation.WalletStartOidcRedirectLink
+        val redirectAuthStore =
+            requireNotNull(oidcRedirectAuthStore) { "OIDC redirect link requires an OIDC redirect auth store" }
+        val activeSession = requireActiveWalletSession(operation)
+        val walletIds = linkWalletIds(activeSession)
+        val response =
+            gateway.commitOidcRedirectVerifier(
+                identityType = RedirectWaasTypes.identityType(redirect.identityType),
+                issuer = redirect.issuer,
+                clientId = redirect.clientId,
+                redirectUri = redirect.uris.oauthRedirectUri,
+                authMode = RedirectWaasTypes.authMode(redirect.authMode),
+                requiredSessionRevision = activeSession.revision,
+                purpose = AuthPurpose.Link,
+            )
+        val nonce = oidcNonceGenerator()
+        val state = OidcRedirectAuth.encodeState(nonce = nonce, scope = projectId, redirectUri = redirect.uris.stateRedirectUri)
+        val pending =
+            synchronized(runtime.lifecycleLock) {
+                walletSession.requireRevision(activeSession.revision)
+                PendingOidcRedirectAuth(
+                    verifier = response.verifier,
+                    challenge = response.challenge,
+                    nonce = nonce,
+                    authMode = redirect.authMode,
+                    identityType = redirect.identityType,
+                    redirectUri = redirect.uris.expectedCallbackUri,
+                    issuer = redirect.issuer,
+                    provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
+                    providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
+                    projectId = projectId,
+                    walletType = activeSession.wallet.type.wireValue,
+                    walletSelection = null,
+                    sessionLifetimeSeconds = null,
+                    signerAddress = checkNotNull(signer.existingCredentialId()),
+                    signerKeyType = signer.signingAlgorithm,
+                    linkWalletIds = walletIds,
+                )
+            }
+        try {
+            saveNewPendingOidcRedirectAuth(redirectAuthStore, pending, activeSession.revision)
+        } catch (throwable: SessionRevisionChangedException) {
+            throw throwable
+        } catch (throwable: Throwable) {
+            throw OMSWalletStorageException(
+                operation = operation,
+                message = "OIDC redirect link state persistence failed",
+                cause = throwable,
+            )
+        }
+        return StartOidcRedirectAuthResult(
+            authorizationUrl =
+                OidcRedirectAuth.buildAuthorizationUrl(
+                    authorizationUrl = redirect.authorizationUrl,
+                    clientId = redirect.clientId,
+                    scopes = redirect.scopes,
+                    redirectUri = redirect.uris.oauthRedirectUri,
+                    state = state,
+                    challenge = response.challenge,
+                    usePkce = redirect.authMode.usesPkce,
+                    loginHint = loginHintForProvider(redirect.issuer, loginHint),
+                    authorizeParams = redirect.providerAuthorizeParams + authorizeParams,
+                ),
+        )
+    }
+
+    /**
+     * Completes a redirect [startOidcRedirectLink] started. Returns false when [callbackUrl] is not
+     * that redirect's callback. A guest session switches to the linked account.
+     */
+    suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean =
+        runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) {
+            val operation = OMSWalletOperation.WalletHandleOidcRedirectLinkCallback
+            if (callbackUrl.isNullOrBlank()) return@runOMSWalletOperation false
+            val callback = OidcRedirectAuth.parseCallbackUrl(callbackUrl)
+            if (!callback.hasOidcResponse) return@runOMSWalletOperation false
+            val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation false
+            val pending = loadPendingOidcRedirectAuth(redirectAuthStore) ?: return@runOMSWalletOperation false
+            val walletIds = pending.linkWalletIds ?: return@runOMSWalletOperation false
+            if (!OidcRedirectAuth.matchesRedirectUri(callbackUrl, pending.redirectUri)) return@runOMSWalletOperation false
+            val state = callback.state ?: return@runOMSWalletOperation false
+            if (runCatching { OidcRedirectAuth.validateState(state, pending) }.isFailure) return@runOMSWalletOperation false
+            val consumed =
+                try {
+                    consumeOidcRedirectAuth(redirectAuthStore, pending)
+                } catch (throwable: Throwable) {
+                    throw OMSWalletStorageException(
+                        operation = operation,
+                        message = "OIDC redirect link state consumption failed",
+                        cause = throwable,
+                    )
+                }
+            if (!consumed) {
+                throw OMSWalletSessionException(operation = operation, message = "No pending OIDC redirect link")
+            }
+            try {
+                callback.error?.let { error ->
+                    throw OMSWalletValidationException(
+                        operation = operation,
+                        message = callback.errorDescription ?: "OIDC provider returned error: $error",
+                    )
+                }
+                val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
+                val activeSession = requireActiveWalletSession(operation)
+                val signerAddress = synchronized(runtime.lifecycleLock) { signer.existingCredentialId() }
+                if (activeSession.walletId !in walletIds || signerAddress != pending.signerAddress) {
+                    throw OMSWalletSessionException(
+                        operation = operation,
+                        message = "The active session changed since the link started",
+                    )
+                }
+                linkAccount(
+                    walletIds = walletIds,
+                    proof =
+                        AccountLinkProof(
+                            RedirectWaasTypes.identityType(pending.identityType),
+                            RedirectWaasTypes.authMode(pending.authMode),
+                            pending.verifier,
+                            code,
+                        ),
+                    authOf = { oidcRedirectSessionAuth(pending, it) },
+                    activeSession = activeSession,
+                    operation = operation,
+                )
+                true
+            } finally {
+                clearPendingOidcRedirectAuthBestEffort(redirectAuthStore, pending)
+            }
+        }
+
+    /**
+     * Removes [identity]'s access to the active wallet. The signed-in identity cannot unlink itself,
+     * and a guest cannot unlink anyone. Sessions of that identity already signed in keep their access
+     * until they end; revoke them with [listAccess] and [revokeAccess].
+     */
+    suspend fun unlinkAccount(identity: OMSWalletIdentity): Unit =
+        runOMSWalletOperation(OMSWalletOperation.WalletUnlinkAccount) {
+            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletUnlinkAccount)
+            gateway.unlinkAccount(activeSession.walletId, identity, activeSession.revision)
+        }
+
+    private fun requireDeviceIdentity(auth: WalletAuthCompletion) {
+        if (auth.identity.type != IdentityType.Device) {
+            throw OMSWalletResponseException(message = "Guest sign-in returned a non-device identity")
+        }
+    }
+
+    private fun loadGuestRecord(): GuestAccountRecord? =
+        runCatching { guestAccountStore?.load() }.getOrNull()?.takeIf {
+            it.version == GuestAccountRecord.VERSION &&
+                it.projectId == projectId &&
+                it.walletApiUrl == environment.walletApiUrl
+        }
+
+    private fun saveGuestRecord(
+        record: GuestAccountRecord?,
+        walletType: WalletType,
+        walletId: String,
+        operation: OMSWalletOperation,
+    ) {
+        try {
+            checkNotNull(guestAccountStore).save(
+                GuestAccountRecord(
+                    version = GuestAccountRecord.VERSION,
+                    projectId = projectId,
+                    walletApiUrl = environment.walletApiUrl,
+                    walletIds = record?.walletIds.orEmpty() + (walletType.wireValue to walletId),
+                ),
+            )
+        } catch (throwable: Throwable) {
+            throw OMSWalletStorageException(
+                operation = operation,
+                message = "Guest account persistence failed",
+                cause = throwable,
+            )
+        }
+    }
+
+    /**
+     * Signs the guest in again with its key and binds [walletIds] to the new sign-in, the active
+     * wallet last. Returns the IDs bound; a wallet the guest no longer reaches is left out. Runs
+     * outside the signed transport: its own requests take the credential's turns.
+     */
+    private suspend fun refreshGuestSession(
+        walletIds: List<String>,
+        requiredSessionRevision: Long,
+    ): List<String> {
+        val activeWalletId =
+            synchronized(runtime.lifecycleLock) {
+                checkNotNull(walletSession.requireSnapshot(requiredSessionRevision).walletId) { "No wallet selected" }
+            }
+        val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
+        val commitment = gateway.commitDeviceVerifier(requiredSessionRevision)
+        val sentAt = runtime.now()
+        val auth = gateway.completeDeviceAuth(commitment.verifier, lifetimeSeconds, requiredSessionRevision)
+        requireDeviceIdentity(auth)
+        val bound = mutableListOf<String>()
+        for (walletId in walletIds.distinct()) {
+            if (walletId == activeWalletId) continue
+            try {
+                requestUseWallet(walletId, requiredSessionRevision)
+                bound += walletId
+            } catch (throwable: CancellationException) {
+                throw throwable
+            } catch (_: Throwable) {
+                // Linked to another account since; only the active wallet must stay reachable.
+            }
+        }
+        requestUseWallet(activeWalletId, requiredSessionRevision)
+        applyRenewedCredential(
+            signIn = SignInCompletion(auth, sentAt, lifetimeSeconds),
+            sessionAuth = OMSWalletGuestSessionAuth,
+            requiredSessionRevision = requiredSessionRevision,
+            change = SessionChange.ExpiryUpdated,
+        )
+        return bound + activeWalletId
+    }
+
+    /** Stores the credential a sign-in of the session's own key returned, keeping the revision. */
+    private fun applyRenewedCredential(
+        signIn: SignInCompletion,
+        sessionAuth: OMSWalletSessionAuth,
+        requiredSessionRevision: Long,
+        change: SessionChange,
+    ) {
+        synchronized(runtime.lifecycleLock) {
+            val updated =
+                walletSession.replaceCredential(
+                    expiresAt = signIn.auth.credential.expiresAt,
+                    auth = sessionAuth,
+                    expiryBounds = signIn.expiryBounds(),
+                    requiredRevision = requiredSessionRevision,
+                ) ?: throw SessionRevisionChangedException()
+            markCredentialReadLocked(readAt = signIn.sentAt)
+            try {
+                sessionStore?.save(updated.copy(guestSigner = signer.usesGuest))
+            } catch (throwable: Throwable) {
+                throw OMSWalletStorageException(message = "Failed to persist wallet session", cause = throwable)
+            }
+            clearLatestSessionExpiredEventLocked()
+            scheduleSessionExpiryLocked(updated, requiredSessionRevision)
+            publishSessionChangeLocked(change)
+        }
+    }
+
+    /**
+     * Keeps a guest session going past its credential's end by signing in again with the guest key,
+     * in the background and once for everyone who needs it. Returns false when [snapshot] is not a
+     * guest session its key can continue, so it ends as usual.
+     */
+    private fun startGuestReauthLocked(
+        snapshot: OMSWalletSessionSnapshot,
+        requiredSessionRevision: Long,
+    ): Boolean {
+        val walletId = snapshot.walletId
+        if (snapshot.auth !is OMSWalletGuestSessionAuth || !signer.usesGuest || walletId == null) return false
+        // A key that is gone would sign in as a new guest, who cannot reach this wallet.
+        if (runCatching { signer.existingCredentialId() }.getOrNull() != snapshot.signerAddress) return false
+        if (runtime.guestReauth != null) return true
+        val attempt = CompletableDeferred<Boolean>()
+        runtime.guestReauth = attempt
+        try {
+            runtime.credentialRefreshLauncher.launch {
+                val continued =
+                    try {
+                        refreshGuestSession(listOf(walletId), requiredSessionRevision)
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                synchronized(runtime.lifecycleLock) {
+                    if (runtime.guestReauth === attempt) runtime.guestReauth = null
+                    if (!continued) endSessionAfterGuestReauthLocked(requiredSessionRevision)
+                }
+                attempt.complete(continued)
+            }
+        } catch (_: Throwable) {
+            runtime.guestReauth = null
+            attempt.complete(false)
+            return false
+        }
+        return true
+    }
+
+    private fun endSessionAfterGuestReauthLocked(requiredSessionRevision: Long) {
+        if (walletSession.revision() != requiredSessionRevision) return
+        val snapshot = walletSession.snapshot() ?: return
+        if (!expireSessionLocked(snapshot, requiredSessionRevision, reauthenticateGuest = false)) {
+            clearSessionUnlocked(
+                clearOidcRedirectAuth = false,
+                operation = null,
+                throwOnFailure = false,
+                requiredSessionRevision = requiredSessionRevision,
+            )
+        }
+    }
+
+    /** Waits for a guest re-auth in flight; true when the session continues. */
+    private suspend fun awaitGuestReauth(): Boolean {
+        val attempt = synchronized(runtime.lifecycleLock) { runtime.guestReauth } ?: return false
+        return attempt.await()
+    }
+
+    /**
+     * The wallets a link adds the account to: the active wallet, or for a guest every guest wallet,
+     * after signing in again so the link passes WaaS's recent-sign-in (step-up) check.
+     */
+    private suspend fun linkWalletIds(activeSession: ActiveWalletSession): List<String> {
+        val guest =
+            synchronized(runtime.lifecycleLock) {
+                walletSession.requireRevision(activeSession.revision)
+                walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+            }
+        if (!guest) return listOf(activeSession.walletId)
+        val guestWalletIds = loadGuestRecord()?.walletIds?.values.orEmpty()
+        return refreshGuestSession((guestWalletIds + activeSession.walletId).distinct(), activeSession.revision)
+    }
+
+    /**
+     * Links the verified account to [walletIds]. A guest's session switches to that account, which
+     * replaces the guest on its wallets; the guest key keeps signing the session.
+     */
+    private suspend fun linkAccount(
+        walletIds: List<String>,
+        proof: AccountLinkProof,
+        authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
+        activeSession: ActiveWalletSession,
+        operation: OMSWalletOperation,
+    ) {
+        val guest =
+            synchronized(runtime.lifecycleLock) {
+                walletSession.requireRevision(activeSession.revision)
+                walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+            }
+        if (!guest) {
+            gateway.linkAccount(proof, walletIds, activeSession.revision)
+            return
+        }
+        val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
+
+        suspend fun linkAndSwitch(ids: List<String>): SignInCompletion {
+            val sentAt = runtime.now()
+            val auth = gateway.linkAndSwitchAccount(proof, ids, lifetimeSeconds, activeSession.revision)
+            return SignInCompletion(auth, sentAt, lifetimeSeconds)
+        }
+        val signIn =
+            try {
+                linkAndSwitch(walletIds)
+            } catch (throwable: CancellationException) {
+                throw throwable
+            } catch (throwable: Throwable) {
+                if (throwable.toOMSWalletException(operation).code != OMSWalletErrorCode.StepUpRequired) throw throwable
+                linkAndSwitch(refreshGuestSession(walletIds, activeSession.revision))
+            }
+        applyRenewedCredential(signIn, authOf(signIn.auth), activeSession.revision, SessionChange.SignedIn)
+        try {
+            guestAccountStore?.clear()
+        } catch (_: Throwable) {
+            // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
+        }
+        // The switch leaves the session's wallet bindings dormant.
+        requestUseWallet(activeSession.walletId, activeSession.revision)
     }
 
     private fun loginHintForProvider(
@@ -3373,8 +4101,16 @@ class WalletClient private constructor(
     private fun oidcRedirectSessionAuth(
         pending: PendingOidcRedirectAuth,
         completeAuth: WalletAuthCompletion,
-    ): OMSWalletOidcSessionAuth {
+    ): OMSWalletSessionAuth {
         val resolvedIssuer = completeAuth.identity.iss?.takeIf { it.isNotBlank() } ?: pending.issuer
+        if (pending.identityType == OAuthIdentityType.OAuth2) {
+            return OMSWalletOAuth2SessionAuth(
+                issuer = resolvedIssuer,
+                provider = pending.provider,
+                providerLabel = pending.providerLabel,
+                email = completeAuth.email,
+            )
+        }
         return OMSWalletOidcSessionAuth(
             flow = OMSWalletOidcSessionAuthFlow.Redirect,
             issuer = resolvedIssuer,
@@ -3482,7 +4218,6 @@ class WalletClient private constructor(
         selectFeeOption: FeeOptionSelector?,
         waitForStatus: Boolean,
         statusPolling: TransactionStatusPollingOptions?,
-        refusedBeforeSubmission: Set<ErrorKind> = EXECUTE_REFUSED_BEFORE_SUBMISSION,
     ): SendTransactionResponse {
         if (waitForStatus) {
             requireValidTransactionStatusPollingOptions(
@@ -3513,44 +4248,7 @@ class WalletClient private constructor(
                     )
                 }
             }
-        val executed =
-            try {
-                gateway.execute(prepared.txnId, feeOption, requiredSessionRevision)
-            } catch (throwable: CancellationException) {
-                throw throwable
-            } catch (throwable: Throwable) {
-                val notSent = (throwable as? WebRpcTransportException)?.cause as? SignedRequestNotSentException
-                if (notSent != null) {
-                    // Execute failed before its request was sent, so nothing was submitted.
-                    throw (notSent.cause ?: notSent).toOMSWalletException(OMSWalletOperation.WalletExecute)
-                }
-                val sdkError = throwable.toOMSWalletException(OMSWalletOperation.WalletExecute)
-                if (sdkError.code == OMSWalletErrorCode.SessionExpired) {
-                    // WaaS rejected the credential before running Execute, so nothing was sent.
-                    throw sdkError
-                }
-                if (throwable is WebRpcError && throwable.errorKind == ErrorKind.TRANSACTION_SIMULATION_FAILED) {
-                    // The relayer refused to dispatch a reverting transaction; WaaS closed it as failed.
-                    throw sdkError
-                }
-                if (throwable is WebRpcError && throwable.errorKind in refusedBeforeSubmission) {
-                    // WaaS refused Execute before submitting anything: its credential middleware
-                    // rejected the signature (7201), usage (7205), or nonce (7206, still after the
-                    // resends), or it was not authorized (7207, which Execute only raises before
-                    // submission); for Tron, also its re-pricing (7200, 7310).
-                    throw sdkError
-                }
-                throw OMSWalletTransactionException(
-                    code = OMSWalletErrorCode.TransactionExecutionUnconfirmed,
-                    operation = OMSWalletOperation.WalletExecute,
-                    status = sdkError.status,
-                    txnId = prepared.txnId,
-                    retryable = false,
-                    upstreamError = sdkError.upstreamError,
-                    message = "Transaction execution failed before status could be confirmed",
-                    cause = sdkError,
-                )
-            }
+        val executed = executeWithResends(prepared.txnId, feeOption, requiredSessionRevision)
         if (!waitForStatus) {
             return SendTransactionResponse(
                 txnId = prepared.txnId,
@@ -3571,6 +4269,73 @@ class WalletClient private constructor(
             status = status.response.status,
             txnHash = status.response.txnHash,
             statusResolution = status.resolution,
+        )
+    }
+
+    /**
+     * Sends `Execute` for [txnId] and sends it again, with the same [txnId], while its outcome is
+     * unknown: no WaaS answer (transport failure or timeout), TransactionBroadcastFailed (7311), or a
+     * 5xx. WaaS never executes one [txnId] twice. A first answer that refuses the transaction before
+     * submission, or TransactionSimulationFailed (7314), fails as a request error; any other end is
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] with [txnId]. A resend runs only while the
+     * session that sent the first request is still current.
+     */
+    private suspend fun executeWithResends(
+        txnId: String,
+        feeOption: FeeOptionSelection?,
+        requiredSessionRevision: Long,
+    ): ExecutedWalletTransaction {
+        var lastUnconfirmed: OMSWalletException? = null
+        for (attempt in 0..EXECUTE_RESEND_BACKOFF_MILLIS.size) {
+            if (attempt > 0) {
+                transactionStatusDelay(EXECUTE_RESEND_BACKOFF_MILLIS[attempt - 1])
+                // A resend must not run under a session that ended, replaced, or switched the one that sent first.
+                if (synchronized(runtime.lifecycleLock) { walletSession.revision() } != requiredSessionRevision) break
+            }
+            try {
+                return gateway.execute(txnId, feeOption, requiredSessionRevision)
+            } catch (throwable: CancellationException) {
+                throw throwable
+            } catch (throwable: Throwable) {
+                val notSent = (throwable as? WebRpcTransportException)?.cause as? SignedRequestNotSentException
+                val sdkError = (notSent?.let { it.cause ?: it } ?: throwable).toOMSWalletException(OMSWalletOperation.WalletExecute)
+                if (attempt == 0) {
+                    // The first request never left this client, so nothing was submitted.
+                    if (notSent != null) throw sdkError
+                    // WaaS rejected the session credential before running Execute.
+                    if (sdkError.code == OMSWalletErrorCode.SessionExpired) throw sdkError
+                    // WaaS refused Execute before submitting anything; on 7314 it closed the transaction as failed.
+                    if (throwable is WebRpcError &&
+                        (
+                            throwable.errorKind == ErrorKind.TRANSACTION_SIMULATION_FAILED ||
+                                throwable.errorKind in EXECUTE_REFUSED_BEFORE_SUBMISSION
+                        )
+                    ) {
+                        throw sdkError
+                    }
+                }
+                lastUnconfirmed = sdkError
+                // Any other WaaS answer is final for this txnId, and after an earlier send it settles
+                // only this request, since that send may still land.
+                val waasAnswered = throwable is WebRpcError && throwable.code >= 0
+                if (waasAnswered &&
+                    (throwable as WebRpcError).errorKind != ErrorKind.TRANSACTION_BROADCAST_FAILED &&
+                    (sdkError.status ?: 0) < 500
+                ) {
+                    break
+                }
+            }
+        }
+        val sdkError = checkNotNull(lastUnconfirmed)
+        throw OMSWalletTransactionException(
+            code = OMSWalletErrorCode.TransactionExecutionUnconfirmed,
+            operation = OMSWalletOperation.WalletExecute,
+            status = sdkError.status,
+            txnId = txnId,
+            retryable = false,
+            upstreamError = sdkError.upstreamError,
+            message = "Transaction execution failed before status could be confirmed",
+            cause = sdkError,
         )
     }
 
@@ -3841,6 +4606,14 @@ private data class VerifierCommitment(
     val challenge: String,
 )
 
+/** A verified account proof for LinkAccount or LinkAndSwitchAccount. */
+private class AccountLinkProof(
+    val identityType: IdentityType,
+    val authMode: AuthMode,
+    val verifier: String,
+    val answer: String,
+)
+
 private data class WalletAuthCompletion(
     val wallets: List<Wallet>,
     val nextWalletsCursor: String?,
@@ -3879,7 +4652,47 @@ private data class PreparedWalletTransaction(
     val txnId: String,
     val sponsored: Boolean,
     val feeOptions: List<FeeOption>,
-)
+    /** The worst-case Tron burn WaaS fit the transaction under, in sun; present only when a cap was applied. */
+    val maxBurn: String? = null,
+) {
+    /**
+     * WaaS applied a requested cap only if the quote carries `maxBurn`; an enclave without the
+     * feature ignores the request field. Nothing has been sent yet, so a quote that does not prove the
+     * cap stops here.
+     */
+    fun requireTronMaxBurnFits(cap: BigInteger?) {
+        if (cap == null) return
+        val quoted =
+            maxBurn?.takeIf { UNSIGNED_DECIMAL_PATTERN.matches(it) }?.let(::BigInteger)
+                ?: throw OMSWalletResponseException(message = "WaaS did not confirm the maxBurn cap; nothing was sent")
+        if (quoted > cap) {
+            throw OMSWalletResponseException(
+                message = "WaaS quoted a worst-case burn of $quoted sun, above the maxBurn cap of $cap; nothing was sent",
+            )
+        }
+    }
+}
+
+/** Redirect auth types on the WaaS wire; an object, not top-level functions, so no public accessor exposes generated types. */
+private object RedirectWaasTypes {
+    fun identityType(type: OAuthIdentityType): IdentityType =
+        when (type) {
+            OAuthIdentityType.Oidc -> IdentityType.OIDC
+            OAuthIdentityType.OAuth2 -> IdentityType.OAuth2
+        }
+
+    fun authMode(mode: OidcAuthMode): AuthMode =
+        when (mode) {
+            OidcAuthMode.AuthCode -> AuthMode.AuthCode
+            OidcAuthMode.AuthCodePKCE -> AuthMode.AuthCodePKCE
+        }
+}
+
+private val UNSIGNED_DECIMAL_PATTERN = Regex("^(0|[1-9][0-9]*)$")
+
+private fun requireValidTronMaxBurn(maxBurn: BigInteger?) {
+    require(maxBurn == null || maxBurn.signum() > 0) { "maxBurn must be positive, in sun" }
+}
 
 private data class ActiveWalletSession(
     val wallet: Wallet,
@@ -3943,6 +4756,9 @@ private sealed interface SessionChange {
 
     data object ExpiryUpdated : SessionChange
 
+    /** The session switched to another identity with the same key: a guest upgraded by a link. */
+    data object SignedIn : SessionChange
+
     data object SignedOut : SessionChange
 
     data class Expired(
@@ -3976,6 +4792,20 @@ private class SignedResponse(
 
 private data class ExecutedWalletTransaction(
     val status: TransactionStatus,
+)
+
+/** A provider's redirect configuration, for a sign-in or a link. */
+private class ResolvedOidcRedirect(
+    val issuer: String,
+    val clientId: String,
+    val authorizationUrl: String,
+    val providerName: String?,
+    val providerLabel: String?,
+    val scopes: List<String>,
+    val providerAuthorizeParams: Map<String, String>,
+    val authMode: OidcAuthMode,
+    val identityType: OAuthIdentityType,
+    val uris: OidcRedirectUris,
 )
 
 private data class OidcRedirectUris(
@@ -4026,6 +4856,7 @@ private class WaasWalletGateway(
     suspend fun commitEmailVerifier(
         email: String,
         requiredSessionRevision: Long,
+        purpose: AuthPurpose? = null,
     ): VerifierCommitment =
         signedClient(requiredSessionRevision, allowCredentialCreation = true, minimumAttestationVersion = 2)
             .commitVerifier(
@@ -4034,6 +4865,7 @@ private class WaasWalletGateway(
                     authMode = AuthMode.OTP,
                     metadata = emptyMap(),
                     handle = email,
+                    purpose = purpose,
                 ),
             ).toVerifierCommitment()
 
@@ -4042,6 +4874,7 @@ private class WaasWalletGateway(
         issuer: String,
         audience: String,
         requiredSessionRevision: Long,
+        purpose: AuthPurpose? = null,
     ): VerifierCommitment =
         signedClient(requiredSessionRevision, allowCredentialCreation = true, minimumAttestationVersion = 2)
             .commitVerifier(
@@ -4055,20 +4888,23 @@ private class WaasWalletGateway(
                             "exp" to OidcIdToken.expiresAtEpochSeconds(idToken).toString(),
                         ),
                     handle = OidcIdToken.handleHash(idToken),
+                    purpose = purpose,
                 ),
             ).toVerifierCommitment()
 
     suspend fun commitOidcRedirectVerifier(
+        identityType: IdentityType,
         issuer: String,
         clientId: String,
         redirectUri: String,
         authMode: AuthMode,
         requiredSessionRevision: Long,
+        purpose: AuthPurpose? = null,
     ): VerifierCommitment =
         signedClient(requiredSessionRevision, allowCredentialCreation = true, minimumAttestationVersion = 2)
             .commitVerifier(
                 CommitVerifierRequest(
-                    identityType = IdentityType.OIDC,
+                    identityType = identityType,
                     authMode = authMode,
                     metadata =
                         mapOf(
@@ -4076,6 +4912,7 @@ private class WaasWalletGateway(
                             "aud" to clientId,
                             "redirect_uri" to redirectUri,
                         ),
+                    purpose = purpose,
                 ),
             ).toVerifierCommitment()
 
@@ -4119,6 +4956,7 @@ private class WaasWalletGateway(
             ).toWalletAuthCompletion()
 
     suspend fun completeOidcRedirectAuth(
+        identityType: IdentityType,
         verifier: String,
         code: String,
         authMode: AuthMode,
@@ -4128,13 +4966,102 @@ private class WaasWalletGateway(
         signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
             .completeAuth(
                 CompleteAuthRequest(
-                    identityType = IdentityType.OIDC,
+                    identityType = identityType,
                     authMode = authMode,
                     verifier = verifier,
                     answer = code,
                     lifetime = sessionLifetimeSeconds,
                 ),
             ).toWalletAuthCompletion()
+
+    /** Guest sign-in: the device identity is the signing key itself, so there is nothing to prove. */
+    suspend fun commitDeviceVerifier(requiredSessionRevision: Long): VerifierCommitment =
+        signedClient(requiredSessionRevision, allowCredentialCreation = true, minimumAttestationVersion = 2)
+            .commitVerifier(
+                CommitVerifierRequest(
+                    identityType = IdentityType.Device,
+                    authMode = AuthMode.Device,
+                    metadata = emptyMap(),
+                ),
+            ).toVerifierCommitment()
+
+    suspend fun completeDeviceAuth(
+        verifier: String,
+        sessionLifetimeSeconds: UInt,
+        requiredSessionRevision: Long,
+    ): WalletAuthCompletion =
+        signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
+            .completeAuth(
+                CompleteAuthRequest(
+                    identityType = IdentityType.Device,
+                    authMode = AuthMode.Device,
+                    verifier = verifier,
+                    answer = "",
+                    lifetime = sessionLifetimeSeconds,
+                ),
+            ).toWalletAuthCompletion()
+
+    suspend fun linkAccount(
+        link: AccountLinkProof,
+        walletIds: List<String>,
+        requiredSessionRevision: Long,
+    ) {
+        signedClient(requiredSessionRevision, minimumAttestationVersion = 2).linkAccount(
+            LinkAccountRequest(
+                walletIds = walletIds,
+                identityType = link.identityType,
+                authMode = link.authMode,
+                verifier = link.verifier,
+                answer = link.answer,
+            ),
+        )
+    }
+
+    suspend fun linkAndSwitchAccount(
+        link: AccountLinkProof,
+        walletIds: List<String>,
+        sessionLifetimeSeconds: UInt,
+        requiredSessionRevision: Long,
+    ): WalletAuthCompletion =
+        signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
+            .linkAndSwitchAccount(
+                LinkAndSwitchAccountRequest(
+                    walletIds = walletIds,
+                    identityType = link.identityType,
+                    authMode = link.authMode,
+                    verifier = link.verifier,
+                    answer = link.answer,
+                    lifetime = sessionLifetimeSeconds,
+                ),
+            ).toWalletAuthCompletion()
+
+    suspend fun unlinkAccount(
+        walletId: String,
+        identity: OMSWalletIdentity,
+        requiredSessionRevision: Long,
+    ) {
+        val identityType = IdentityType.fromWireValue(identity.type)
+        require(identityType != IdentityType.UNKNOWN_DEFAULT) { "identity.type is not a known identity type" }
+        require(identity.subject.isNotBlank()) { "identity.subject must not be blank" }
+        signedClient(requiredSessionRevision).unlinkAccount(
+            UnlinkAccountRequest(
+                walletId = walletId,
+                identity = Identity(type = identityType, iss = identity.issuer, sub = identity.subject),
+            ),
+        )
+    }
+
+    suspend fun listAccounts(
+        walletId: String,
+        cursor: String?,
+        requiredSessionRevision: Long,
+    ): Pair<List<LinkedAccount>, String?> {
+        val response =
+            signedClient(requiredSessionRevision).listAccounts(
+                ListAccountsRequest(walletId = walletId, page = cursor?.let { WaasPage(cursor = it) }),
+            )
+        return response.accounts.map { it.toModel() } to response.page?.cursor?.takeIf { it.isNotBlank() }
+    }
 
     suspend fun useWallet(
         walletId: String,
@@ -4152,12 +5079,9 @@ private class WaasWalletGateway(
         walletId: String,
         requiredSessionRevision: Long,
     ): Wallet =
-        signedClient(requiredSessionRevision)
-            .claimWallet(
-                ClaimWalletRequest(
-                    walletId = walletId,
-                ),
-            ).wallet
+        outcomeUnconfirmedOnPreconditionFailed("claimed") {
+            signedClient(requiredSessionRevision).claimWallet(ClaimWalletRequest(walletId = walletId))
+        }.wallet
             .toModel()
 
     suspend fun getWalletImportRecipientKey(
@@ -4189,8 +5113,8 @@ private class WaasWalletGateway(
         WalletImportBase64.decodeCanonical(keyMaterial.encapsulatedKey, "keyMaterial.encapsulatedKey")
         WalletImportBase64.decodeCanonical(keyMaterial.ciphertext, "keyMaterial.ciphertext")
         val wallet =
-            walletImportClient(requiredSessionRevision)
-                .importWallet(
+            outcomeUnconfirmedOnPreconditionFailed("imported") {
+                walletImportClient(requiredSessionRevision).importWallet(
                     ImportWalletRequest(
                         networkFamily = walletType.toNetworkFamily(),
                         format = KeyFormat.PrivateKey,
@@ -4203,7 +5127,8 @@ private class WaasWalletGateway(
                             ),
                         reference = reference,
                     ),
-                ).wallet
+                )
+            }.wallet
                 .toModel()
         if (wallet.type != walletType) {
             throw OMSWalletResponseException(message = "Imported wallet network family does not match the request")
@@ -4216,13 +5141,14 @@ private class WaasWalletGateway(
         reference: String?,
         requiredSessionRevision: Long,
     ): Wallet =
-        signedClient(requiredSessionRevision)
-            .createWallet(
+        outcomeUnconfirmedOnPreconditionFailed("created") {
+            signedClient(requiredSessionRevision).createWallet(
                 CreateWalletRequest(
                     networkFamily = walletType.toNetworkFamily(),
                     reference = reference,
                 ),
-            ).wallet
+            )
+        }.wallet
             .toModel()
 
     suspend fun listWallets(
@@ -4458,6 +5384,7 @@ private class WaasWalletGateway(
         to: String,
         value: BigInteger,
         data: String?,
+        maxBurn: BigInteger?,
         requiredSessionRevision: Long,
     ): PreparedWalletTransaction =
         signedClient(requiredSessionRevision)
@@ -4471,6 +5398,7 @@ private class WaasWalletGateway(
                     value = value.toString(),
                     data = data,
                     mode = WaasTransactionMode.Native,
+                    maxBurn = maxBurn?.toString(),
                 ),
             ).toPreparedWalletTransaction()
 
@@ -4480,6 +5408,7 @@ private class WaasWalletGateway(
         contract: String,
         method: String,
         args: List<AbiArg>?,
+        maxBurn: BigInteger?,
         requiredSessionRevision: Long,
     ): PreparedWalletTransaction =
         signedClient(requiredSessionRevision)
@@ -4491,6 +5420,7 @@ private class WaasWalletGateway(
                     method = method,
                     args = args?.map { it.toWaas() },
                     mode = WaasTransactionMode.Native,
+                    maxBurn = maxBurn?.toString(),
                 ),
             ).toPreparedWalletTransaction()
 
@@ -4658,7 +5588,7 @@ private class WaasWalletGateway(
 
     private fun walletImportClient(requiredSessionRevision: Long): WaasClient {
         require(walletImportTrustedPcr0s != null) { "Wallet import is unavailable for this WaaS environment" }
-        return signedClient(requiredSessionRevision, minimumAttestationVersion = 1)
+        return signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
     }
 
     private fun attestedSignedTransport(
@@ -4673,7 +5603,7 @@ private class WaasWalletGateway(
             val deadline = SignedRequestDeadline.current() ?: SignedRequestDeadline(signedRequestTimeoutMillis)
             gatedSignedRequest(requiredSessionRevision, endpoint, deadline) {
                 val signed =
-                    resendingRejectedNonce {
+                    resendingRejectedNonce(endpoint) {
                         val authorization =
                             beforeSend {
                                 withContext(Dispatchers.IO) {
@@ -4733,7 +5663,7 @@ private class WaasWalletGateway(
             val deadline = SignedRequestDeadline.current() ?: SignedRequestDeadline(signedRequestTimeoutMillis)
             gatedSignedRequest(requiredSessionRevision, endpoint, deadline) {
                 val signed =
-                    resendingRejectedNonce {
+                    resendingRejectedNonce(endpoint) {
                         val authorization =
                             beforeSend {
                                 withContext(Dispatchers.IO) {
@@ -4771,18 +5701,34 @@ private class WaasWalletGateway(
         }
 
     /**
-     * Sends a signed request, signing it again with a fresh nonce when WaaS rejects its nonce (412,
-     * 7206 PreconditionFailed) because a concurrent request with a later nonce reached WaaS first.
-     * WaaS rejects the nonce before running the method, so resending cannot repeat its effect.
-     * After [REJECTED_NONCE_MAX_RETRIES] resends the last rejection is returned as is.
+     * Sends a signed request, signing it again with a fresh nonce when WaaS answers 412, 7206
+     * PreconditionFailed: its nonce was not above the last one (a concurrent request with a later
+     * nonce reached WaaS first), or the account or wallet binding changed while it ran. Both end the
+     * request before it takes effect, except on [NOT_RESENT_ON_PRECONDITION_FAILED], which are sent
+     * once. After [REJECTED_NONCE_MAX_RETRIES] resends the last answer is returned as is.
      */
-    private suspend fun resendingRejectedNonce(send: suspend () -> SignedResponse): SignedResponse {
-        repeat(REJECTED_NONCE_MAX_RETRIES) {
+    private suspend fun resendingRejectedNonce(
+        endpoint: String,
+        send: suspend () -> SignedResponse,
+    ): SignedResponse {
+        if (endpoint in NOT_RESENT_ON_PRECONDITION_FAILED) return send()
+        repeat(REJECTED_NONCE_MAX_RETRIES) { retry ->
             val response = send()
             if (!response.isRejectedNonce()) return response
+            delay(REJECTED_NONCE_RESEND_BACKOFF_MILLIS shl retry)
         }
         return send()
     }
+
+    private suspend fun <T> outcomeUnconfirmedOnPreconditionFailed(
+        action: String,
+        request: suspend () -> T,
+    ): T =
+        try {
+            request()
+        } catch (throwable: WebRpcError) {
+            throw throwable.asWalletOutcomeUnconfirmed(action)
+        }
 
     /** Runs a step before the HTTP call starts, reporting its failure as [SignedRequestNotSentException]. */
     private suspend fun <T> beforeSend(step: suspend () -> T): T =
@@ -4920,6 +5866,8 @@ private class WaasWalletGateway(
             WalletImportCipherSuite.X25519Sha256ChaCha20Poly1305 -> Ciphersuite.X25519_SHA256_ChaCha20_Poly1305
             WalletImportCipherSuite.P256Sha256Aes256Gcm -> Ciphersuite.P256_SHA256_AES_256_GCM
             WalletImportCipherSuite.P256Sha256ChaCha20Poly1305 -> Ciphersuite.P256_SHA256_ChaCha20_Poly1305
+            WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm -> Ciphersuite.MLKEM768_X25519_SHA256_AES_256_GCM
+            WalletImportCipherSuite.MlKem768X25519Sha256ChaCha20Poly1305 -> Ciphersuite.MLKEM768_X25519_SHA256_ChaCha20_Poly1305
         }
 
     private fun WaasWalletType.toModel(): WalletType =
@@ -5038,7 +5986,7 @@ private class WaasWalletGateway(
     private fun WaasCredentialInfo.toModel(): AccessGrant =
         when (type) {
             WaasCredentialType.Direct -> {
-                AccessGrant.Direct(toWalletCredential())
+                AccessGrant.Direct(toWalletCredential(), identity?.toModel())
             }
 
             WaasCredentialType.Remote -> {
@@ -5053,6 +6001,7 @@ private class WaasWalletGateway(
                     grants =
                         grants?.entries?.map { it.toModel() }
                             ?: throw OMSWalletResponseException(message = "Remote access credential is missing grants"),
+                    identity = identity?.toModel(),
                 )
             }
 
@@ -5060,6 +6009,22 @@ private class WaasWalletGateway(
                 throw OMSWalletResponseException(message = "Access response has an invalid credential type")
             }
         }
+
+    private fun Account.toModel(): LinkedAccount =
+        LinkedAccount(
+            identity = identity.toModel(),
+            walletId = walletId,
+            email = email,
+            linkedAt = linkedAt,
+            isCaller = isCaller,
+        )
+
+    private fun Identity.toModel(): OMSWalletIdentity {
+        if (type == IdentityType.UNKNOWN_DEFAULT || sub.isBlank()) {
+            throw OMSWalletResponseException(message = "Identity is missing required fields")
+        }
+        return OMSWalletIdentity(type = type.wireValue, issuer = iss?.takeIf(String::isNotBlank), subject = sub)
+    }
 
     private fun WaasListAccessResponse.toModel(): AccessGrantPage =
         AccessGrantPage(
@@ -5090,7 +6055,7 @@ private class WaasWalletGateway(
     private fun SmartSessionGrant.toWaas(): Grant =
         when (this) {
             is SmartSessionGrant.NativeTransfer -> {
-                require(to.isEthereumHexAddress()) { "Invalid native transfer recipient" }
+                to?.forEach { require(it.isEthereumHexAddress()) { "Invalid native transfer recipient" } }
                 require(limit.signum() >= 0) { "Native transfer limit must be non-negative" }
                 Grant(
                     kind = GrantKind.NativeTransfer,
@@ -5113,15 +6078,93 @@ private class WaasWalletGateway(
                         ),
                 )
             }
+
+            is SmartSessionGrant.ContractCall -> {
+                require(to.isEthereumHexAddress()) { "Invalid contract address" }
+                Grant(
+                    kind = GrantKind.ContractCall,
+                    contractCall =
+                        ContractCallGrant(
+                            to = to,
+                            signature = signature,
+                            params =
+                                params?.map {
+                                    ParamConstraint(
+                                        name = it.name,
+                                        type = it.type,
+                                        operation = it.operation.toWaas(),
+                                        value = it.value,
+                                        cumulative = it.cumulative,
+                                    )
+                                },
+                        ),
+                )
+            }
+
+            is SmartSessionGrant.TypedDataSign -> {
+                Grant(
+                    kind = GrantKind.TypedDataSign,
+                    typedDataSign =
+                        TypedDataSignGrant(
+                            domain =
+                                TypedDataDomainPin(
+                                    name = domain.name,
+                                    version = domain.version,
+                                    chainId = domain.chainId.toString(),
+                                    verifyingContract = domain.verifyingContract,
+                                    salt = domain.salt,
+                                ),
+                            types = types,
+                            primaryType = primaryType,
+                            fields =
+                                fields?.map {
+                                    WaasTypedDataFieldConstraint(
+                                        path = it.path,
+                                        operation = it.operation.toWaas(),
+                                        value = it.value,
+                                        cumulative = it.cumulative,
+                                    )
+                                },
+                            maxUses = maxUses,
+                            window = window?.let { UsageWindow(start = it.start, duration = it.durationSeconds, maxUses = it.maxUses) },
+                        ),
+                )
+            }
+
+            SmartSessionGrant.Unknown -> {
+                throw IllegalArgumentException("A grant of a kind this SDK version does not know cannot be authorized")
+            }
         }
 
+    private fun SmartSessionRuleOperation.toWaas(): RuleOperation =
+        when (this) {
+            SmartSessionRuleOperation.Equal -> RuleOperation.Equal
+            SmartSessionRuleOperation.NotEqual -> RuleOperation.NotEqual
+            SmartSessionRuleOperation.Gte -> RuleOperation.Gte
+            SmartSessionRuleOperation.Lte -> RuleOperation.Lte
+        }
+
+    private fun RuleOperation.toModel(): SmartSessionRuleOperation =
+        when (this) {
+            RuleOperation.Equal -> SmartSessionRuleOperation.Equal
+            RuleOperation.NotEqual -> SmartSessionRuleOperation.NotEqual
+            RuleOperation.Gte -> SmartSessionRuleOperation.Gte
+            RuleOperation.Lte -> SmartSessionRuleOperation.Lte
+            RuleOperation.UNKNOWN_DEFAULT -> throw OMSWalletResponseException(message = "Session contains an invalid constraint operation")
+        }
+
+    /**
+     * Reads a grant WaaS returned. Shape only: WaaS validated it when it was authorized. A kind this
+     * SDK does not know is [SmartSessionGrant.Unknown], so one new grant does not make a whole
+     * session unreadable.
+     */
     private fun Grant.toModel(): SmartSessionGrant =
         when (kind) {
             GrantKind.NativeTransfer -> {
                 val entry =
                     nativeTransfer
                         ?: throw OMSWalletResponseException(message = "Session contains an invalid native transfer grant")
-                requireResponseAddress(entry.to, "native transfer recipient")
+                entry.to?.forEach { requireResponseAddress(it, "native transfer recipient") }
                 SmartSessionGrant.NativeTransfer(
                     to = entry.to,
                     limit = entry.limit.toUnsignedBigInteger("native transfer limit"),
@@ -5142,8 +6185,72 @@ private class WaasWalletGateway(
                 )
             }
 
+            GrantKind.ContractCall -> {
+                val entry =
+                    contractCall
+                        ?: throw OMSWalletResponseException(message = "Session contains an invalid contract call grant")
+                requireResponseAddress(entry.to, "contract")
+                SmartSessionGrant.ContractCall(
+                    to = entry.to,
+                    signature = entry.signature,
+                    params =
+                        entry.params?.map {
+                            ContractCallParamConstraint(
+                                name = it.name,
+                                type = it.type,
+                                operation = it.operation.toModel(),
+                                value = it.value,
+                                cumulative = it.cumulative,
+                            )
+                        },
+                )
+            }
+
+            GrantKind.TypedDataSign -> {
+                val entry =
+                    typedDataSign
+                        ?: throw OMSWalletResponseException(message = "Session contains an invalid typed-data grant")
+                val chainId = entry.domain.chainId.toLongOrNull()
+                if (chainId == null || chainId <= 0 || chainId.toString() != entry.domain.chainId) {
+                    throw OMSWalletResponseException(message = "Session contains an invalid typed-data chain ID")
+                }
+                entry.domain.verifyingContract?.let { requireResponseAddress(it, "typed-data verifying contract") }
+                if (entry.domain.salt?.matches(HEX32_PATTERN) == false) {
+                    throw OMSWalletResponseException(message = "Session contains an invalid typed-data salt")
+                }
+                if (entry.types !is JsonObject) {
+                    throw OMSWalletResponseException(message = "Session contains invalid typed-data types")
+                }
+                SmartSessionGrant.TypedDataSign(
+                    domain =
+                        technology.polygon.omswallet.models.TypedDataDomainPin(
+                            name = entry.domain.name,
+                            version = entry.domain.version,
+                            chainId = chainId,
+                            verifyingContract = entry.domain.verifyingContract,
+                            salt = entry.domain.salt,
+                        ),
+                    types = entry.types,
+                    primaryType = entry.primaryType,
+                    fields =
+                        entry.fields?.map {
+                            TypedDataFieldConstraint(
+                                path = it.path,
+                                operation = it.operation.toModel(),
+                                value = it.value,
+                                cumulative = it.cumulative,
+                            )
+                        },
+                    maxUses = entry.maxUses,
+                    window =
+                        entry.window?.let {
+                            SmartSessionUsageWindow(start = it.start, durationSeconds = it.duration, maxUses = it.maxUses)
+                        },
+                )
+            }
+
             GrantKind.UNKNOWN_DEFAULT -> {
-                throw OMSWalletResponseException(message = "Session contains an invalid grant")
+                SmartSessionGrant.Unknown
             }
         }
 
@@ -5170,6 +6277,15 @@ private class WaasWalletGateway(
         SmartSessionGrantUsage(
             grant = grant.toModel(),
             used = used?.toUnsignedBigInteger("grant usage"),
+            uses = uses,
+            window =
+                window?.let {
+                    SmartSessionWindowUsage(
+                        index = it.index,
+                        uses = it.uses,
+                        used = it.used?.toUnsignedBigInteger("grant usage window"),
+                    )
+                },
         )
 
     private fun String.toUnsignedBigInteger(field: String): BigInteger {
@@ -5200,6 +6316,7 @@ private class WaasWalletGateway(
             txnId = txnId,
             sponsored = sponsored,
             feeOptions = feeOptions.map { it.toModel() },
+            maxBurn = maxBurn,
         )
 
     companion object {
@@ -5328,33 +6445,49 @@ private const val CREDENTIAL_REFRESH_INTERVAL_MILLIS: Long = 6 * 60 * 60 * 1000L
 private const val CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS: Long = 60_000L
 private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
 
-/** How long after a WebrpcBadRoute answer to GetCredential the SDK skips refreshes before probing again. */
-private const val CREDENTIAL_REFRESH_UNSUPPORTED_COOLDOWN_MILLIS: Long = 15 * 60_000L
-
-/** Execute errors WaaS raises before it submits anything, so they are request errors. */
+/**
+ * WaaS codes with which an Execute is refused before anything is submitted, on every network: the
+ * credential middleware's refusals (7201, 7205, 7206, 7207), and InvalidRequest (7200),
+ * TransactionNotFound (7308), InvalidFeeOption (7310), GuardRejected (7315) and GuardUnavailable
+ * (7316), which WaaS raises only before it claims the transaction as pending. After the claim WaaS
+ * answers only TransactionBroadcastFailed (7311) or, for EVM, TransactionSimulationFailed (7314).
+ * TransactionExpired (7309) is left out: WaaS also returns it for a transaction an earlier Execute
+ * already claimed.
+ */
 private val EXECUTE_REFUSED_BEFORE_SUBMISSION =
     setOf(
+        ErrorKind.INVALID_REQUEST,
         ErrorKind.INVALID_SIGNATURE,
         ErrorKind.USAGE_LIMIT_EXCEEDED,
         ErrorKind.PRECONDITION_FAILED,
         ErrorKind.UNAUTHORIZED,
+        ErrorKind.TRANSACTION_NOT_FOUND,
+        ErrorKind.INVALID_FEE_OPTION,
+        ErrorKind.GUARD_REJECTED,
+        ErrorKind.GUARD_UNAVAILABLE,
     )
 
-/**
- * Tron Execute also refuses before submitting with InvalidRequest (7200) and InvalidFeeOption (7310):
- * WaaS v1.2.0 raises them only while re-pricing the transaction, before it marks it pending and
- * broadcasts (rpc/tron_transaction.go:220-262, after the checks in rpc/transaction.go:246-298).
- * TransactionExpired is not included: WaaS also returns it for a transaction an earlier Execute
- * already claimed, which may have been broadcast.
- */
-private val TRON_EXECUTE_REFUSED_BEFORE_SUBMISSION =
-    EXECUTE_REFUSED_BEFORE_SUBMISSION + setOf(ErrorKind.INVALID_REQUEST, ErrorKind.INVALID_FEE_OPTION)
+/** Waits before each resend of an unconfirmed Execute; all fit well inside WaaS's 30-minute resend window. */
+private val EXECUTE_RESEND_BACKOFF_MILLIS = longArrayOf(1_000L, 2_000L, 4_000L)
 
 /** One deadline per signed request, covering its gate wait, signing, nonce resends, and HTTP calls. */
 private const val SIGNED_REQUEST_TIMEOUT_MILLIS: Long = 30_000L
 
-/** How many times a signed request is re-signed after WaaS rejects its nonce (412, 7206 PreconditionFailed). */
+/** How many times a signed request is re-signed after WaaS answers 412, 7206 PreconditionFailed. */
 private const val REJECTED_NONCE_MAX_RETRIES: Int = 2
+
+/** Milliseconds before the first 7206 resend; each later one waits twice as long. */
+private const val REJECTED_NONCE_RESEND_BACKOFF_MILLIS: Long = 100L
+
+/**
+ * Methods whose 7206 can follow a committed effect: WaaS stores the new wallet before it grants the
+ * caller access, and that grant can fail with 7206. Resending would create a second wallet, or report
+ * an imported key as already imported.
+ */
+private val NOT_RESENT_ON_PRECONDITION_FAILED =
+    setOf(WaasApi.CreateWallet.path, WaasApi.ClaimWallet.path, WaasApi.ImportWallet.path)
+
+private val HEX32_PATTERN = Regex("^0x[0-9a-fA-F]{64}$")
 
 private const val GOOGLE_ISSUER: String = "https://accounts.google.com"
 private const val APPLE_ISSUER: String = "https://appleid.apple.com"

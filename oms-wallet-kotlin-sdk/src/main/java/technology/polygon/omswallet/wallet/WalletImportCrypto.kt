@@ -1,10 +1,9 @@
 package technology.polygon.omswallet.wallet
 
-import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
-import org.bouncycastle.crypto.hpke.HPKE
 import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.utils.OMSWalletHex
 import java.math.BigInteger
+import java.security.SecureRandom
 
 internal object WalletImportCrypto {
     private val secp256k1Order = BigInteger("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
@@ -55,20 +54,16 @@ internal object WalletImportCrypto {
         }
     }
 
-    fun sealP256Aes256Gcm(
+    /** X-Wing public keys are the raw ML-KEM-768 key followed by the X25519 key. */
+    private const val X_WING_PUBLIC_KEY_LENGTH = 1216
+
+    /** Seals with HPKE X-Wing, HKDF-SHA256 and AES-256-GCM (`mlkem768-x25519-sha256-aes256gcm`); returns enc to ciphertext. */
+    fun sealXWingAes256Gcm(
         recipientPublicKey: ByteArray,
         plaintext: ByteArray,
     ): Pair<ByteArray, ByteArray> {
-        val subjectPublicKey = SubjectPublicKeyInfo.getInstance(recipientPublicKey).publicKeyData.bytes
-        val hpke =
-            HPKE(
-                HPKE.mode_base,
-                HPKE.kem_P256_SHA256,
-                HPKE.kdf_HKDF_SHA256,
-                HPKE.aead_AES_GCM256,
-            )
-        val sealed = hpke.seal(hpke.deserializePublicKey(subjectPublicKey), byteArrayOf(), byteArrayOf(), plaintext, null, null, null)
-        return sealed[1] to sealed[0]
+        require(recipientPublicKey.size == X_WING_PUBLIC_KEY_LENGTH) { "recipient publicKey is not an X-Wing public key" }
+        return XWingHpke.seal(recipientPublicKey, plaintext, XWingHpke.Aead.Aes256Gcm, SecureRandom())
     }
 
     private fun secp256k1HexPlaintext(

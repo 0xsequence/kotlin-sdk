@@ -110,12 +110,73 @@ data class RemoteCredentialMetadata(
     val custom: Map<String, String>,
 )
 
+/** How a smart-session constraint compares a value with the one it pins. */
+enum class SmartSessionRuleOperation(
+    val wireValue: String,
+) {
+    Equal("equal"),
+    NotEqual("notEqual"),
+    Gte("gte"),
+    Lte("lte"),
+}
+
+/** A constraint on one ABI parameter of a [SmartSessionGrant.ContractCall] grant. */
+data class ContractCallParamConstraint(
+    /** The parameter's name in the grant's signature. */
+    val name: String,
+    /** Its ABI type: `address`, `bool`, `bytes32` or `uintN`. */
+    val type: String,
+    val operation: SmartSessionRuleOperation,
+    /** Decimal for `uintN`, `0x` hex for `address` and `bytes32`, `true` or `false` for `bool`. */
+    val value: String,
+    /** Sums the parameter over the session's calls instead of checking each call; [SmartSessionRuleOperation.Lte] only. */
+    val cumulative: Boolean? = null,
+)
+
+/** A constraint on one field of an EIP-712 message signed under a [SmartSessionGrant.TypedDataSign] grant. */
+data class TypedDataFieldConstraint(
+    /** Dotted path into the message. */
+    val path: String,
+    val operation: SmartSessionRuleOperation,
+    val value: String,
+    /** Sums the field over the grant's signatures (per window, with one); [SmartSessionRuleOperation.Lte] only. */
+    val cumulative: Boolean? = null,
+)
+
+/**
+ * The EIP-712 domain a [SmartSessionGrant.TypedDataSign] grant pins. A null field means the domain
+ * has no such field; it is not a wildcard.
+ */
+data class TypedDataDomainPin(
+    val name: String? = null,
+    val version: String? = null,
+    val chainId: Long,
+    val verifyingContract: String? = null,
+    /** 32 bytes as `0x` hex. */
+    val salt: String? = null,
+)
+
+/** Anchored windows of [durationSeconds] from [start], each allowing [maxUses] signatures. */
+data class SmartSessionUsageWindow(
+    /** ISO-8601 start of the first window, which is also the earliest signing time. */
+    val start: String,
+    val durationSeconds: UInt,
+    val maxUses: UInt,
+)
+
 /** Owner-approved EVM operation allowed during a bounded smart session. */
 sealed interface SmartSessionGrant {
+    /**
+     * Native value transfers to [to], which share one native budget of [limit]. A null [to] allows
+     * any recipient. A session has at most one native transfer grant.
+     */
     data class NativeTransfer(
-        val to: String,
+        val to: List<String>? = null,
         val limit: BigInteger,
-    ) : SmartSessionGrant
+    ) : SmartSessionGrant {
+        /** Native value transfers to the single recipient [to]. */
+        constructor(to: String, limit: BigInteger) : this(listOf(to), limit)
+    }
 
     data class Erc20Transfer(
         val token: String,
@@ -123,7 +184,53 @@ sealed interface SmartSessionGrant {
         val limit: BigInteger,
         val cumulative: Boolean? = null,
     ) : SmartSessionGrant
+
+    /** Calls of one method on contract [to], pinned by its ABI [signature], with optional parameter constraints. */
+    data class ContractCall(
+        val to: String,
+        /** The method as an ABI signature, for example `transfer(address to,uint256 amount)`. */
+        val signature: String,
+        val params: List<ContractCallParamConstraint>? = null,
+    ) : SmartSessionGrant
+
+    /** EIP-712 signatures of [primaryType] messages in [domain]. */
+    data class TypedDataSign(
+        val domain: TypedDataDomainPin,
+        /** The EIP-712 `types` object, without `EIP712Domain`. */
+        val types: JsonElement,
+        val primaryType: String,
+        val fields: List<TypedDataFieldConstraint>? = null,
+        /** Lifetime signature count. */
+        val maxUses: UInt? = null,
+        val window: SmartSessionUsageWindow? = null,
+    ) : SmartSessionGrant
+
+    /**
+     * A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
+     * `authorizeRemoteAccess`.
+     */
+    data object Unknown : SmartSessionGrant
 }
+
+/** An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key. */
+data class OMSWalletIdentity(
+    /** `email`, `oidc`, `oauth2` or `device`. */
+    val type: String,
+    /** The issuer of an `oidc` or `oauth2` identity. */
+    val issuer: String? = null,
+    val subject: String,
+)
+
+/** An identity linked to a wallet. Every linked identity has full owner rights on it. */
+data class LinkedAccount(
+    val identity: OMSWalletIdentity,
+    val walletId: String,
+    val email: String? = null,
+    /** ISO-8601 time the identity was linked; WaaS reports the zero time for accounts older than the field. */
+    val linkedAt: String,
+    /** Whether this is the signed-in identity. */
+    val isCaller: Boolean,
+)
 
 /** Filter for direct or remotely authorized wallet access. */
 enum class AccessGrantType {
@@ -135,8 +242,15 @@ enum class AccessGrantType {
 sealed interface AccessGrant {
     val credential: WalletCredential
 
+    /**
+     * The identity accountable for the entry: for a direct credential the identity that obtained
+     * the binding, for a session the owner that authorized it. Null on older entries.
+     */
+    val identity: OMSWalletIdentity?
+
     data class Direct(
         override val credential: WalletCredential,
+        override val identity: OMSWalletIdentity? = null,
     ) : AccessGrant
 
     data class Remote(
@@ -144,6 +258,7 @@ sealed interface AccessGrant {
         val sessionId: String,
         val metadata: RemoteCredentialMetadata,
         val grants: List<SmartSessionGrant>,
+        override val identity: OMSWalletIdentity? = null,
     ) : AccessGrant
 }
 
@@ -173,6 +288,18 @@ data class RemoteAccessSession(
 /** Current usage for one bounded smart-session grant. */
 data class SmartSessionGrantUsage(
     val grant: SmartSessionGrant,
+    /** The cumulative amount used, for a grant with a cumulative limit or constraint. */
+    val used: BigInteger? = null,
+    /** Signatures made under a [SmartSessionGrant.TypedDataSign] grant. */
+    val uses: UInt? = null,
+    /** The current window of a [SmartSessionGrant.TypedDataSign] grant with one. */
+    val window: SmartSessionWindowUsage? = null,
+)
+
+/** Usage in the current window of a windowed [SmartSessionGrant.TypedDataSign] grant. */
+data class SmartSessionWindowUsage(
+    val index: ULong,
+    val uses: UInt,
     val used: BigInteger? = null,
 )
 
