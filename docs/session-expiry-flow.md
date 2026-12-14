@@ -120,8 +120,9 @@ A guest session ends on the same triggers, but the SDK does not publish
 publishes `ExpiryUpdated`. One re-auth runs at a time, in the background; an
 operation that found the session locally expired waits for it and continues.
 When the re-auth fails, the session expires as any other. A request that WaaS
-rejects with 7202 or 7203 still fails with `OMS_SESSION_EXPIRED` while the
-re-auth keeps the session.
+rejects with 7202 or 7203 fails as a request error (`OMS_REQUEST_FAILED` with
+the WaaS status) instead of `OMS_SESSION_EXPIRED`: the session is kept, and the
+call can be retried once the re-auth completes.
 
 ## Flow
 

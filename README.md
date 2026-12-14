@@ -495,7 +495,8 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
   reaches the stored wallet, it fails with `OMS_GUEST_WALLET_UNREACHABLE` instead of creating
   another one.
 - When the guest credential ends, the SDK signs in again with the same key without publishing
-  `Expired` or `SignedOut`; listeners see only `ExpiryUpdated`.
+  `Expired` or `SignedOut`; listeners see only `ExpiryUpdated`. A call that WaaS rejected because
+  the credential had ended fails with `OMS_REQUEST_FAILED`, not `OMS_SESSION_EXPIRED`; retry it.
 - `deleteGuestAccount` deletes the guest key and forgets the guest's wallets. Nobody can reach them
   afterwards unless an account was linked to them.
 - `revokeAccess` without a `sessionId` is refused for a guest: the guest key's own binding is the
