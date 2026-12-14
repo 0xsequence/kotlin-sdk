@@ -13,6 +13,15 @@ Against an older WaaS release they fail with `OMS_ATTESTATION_VERIFICATION_FAILE
 v1.3.0 runs in the environment you use. Support for WaaS releases without `GetCredential` was
 removed.
 
+### Attestation policy
+
+`OMSWallet` takes an optional `attestationPolicy: OMSWalletAttestationPolicy`. `Pinned`, the
+default, keeps the current behaviour: the enclave PCR0 must be one of the measurements the SDK
+ships. `Council` instead requires an `X-Attestation-Endorsement` signed by enough trusted third
+parties (two in Production, one in Staging), and `Both` requires each. This SDK version ships no
+trusted third party keys, so the constructor rejects `Council` and `Both` with
+`OMSWalletValidationException`; keep the default.
+
 ### Session auth has `OAuth2` and `Guest` variants
 
 `OMSWalletSessionAuth` gains `OMSWalletOAuth2SessionAuth` (`issuer`, `provider`, `providerLabel`,

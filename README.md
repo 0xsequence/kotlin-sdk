@@ -137,9 +137,9 @@ Sign-in (`CommitVerifier` and `CompleteAuth`) and wallet import verify the AWS N
 attestation that the wallet API attaches to each response (`X-Attestation-Document`). Its user data is
 `Sequence/<version>:<base64 SHA-256>` over the method, path, request body, and response body; version 2
 also covers the exact `OMS-Wallet-Signature` header the SDK sent (or an empty line when there is none),
-so a relay cannot re-sign a sign-in with its own credential unnoticed. Sign-in requires version 2 and
-fails with `OMSWalletAttestationException` before the SDK submits any OTP or token; wallet import
-accepts version 1 or 2.
+so a relay cannot re-sign a sign-in with its own credential unnoticed. Sign-in and wallet import
+require version 2; sign-in fails with `OMSWalletAttestationException` before the SDK submits any OTP
+or token.
 
 Completed wallet-session metadata is restored automatically when `OMSWallet` is
 created. Session restore does not store private signing material. Pending email
@@ -184,7 +184,9 @@ receives it, so keep one listener in a `ViewModel` and keep the prompt as state.
 Every `OMSWallet` created for the same project and environment in the process shares one
 session: the active wallet, sign-out, expiry, and listeners. A rotated publishable key for the
 same project keeps the session, and requests switch to the newest key. Another project or
-environment is a separate session that needs its own sign-in. Requests signed with the session's
+environment is a separate session that needs its own sign-in. A second `OMSWallet` for the same
+project and environment with a different `attestationPolicy` throws `OMSWalletValidationException`,
+because the shared session has one. Requests signed with the session's
 credential go one at a time, in order, so WaaS does not reject the nonces of requests this app
 sends through this SDK version; requests from another process, device, or SDK version with the
 same credential are not ordered with them, and a rejected nonce is still signed again and resent.
@@ -594,6 +596,22 @@ Wallet import, like sign-in, verifies AWS Nitro enclave attestations against mea
 environment. Development uses Nitro debug mode, whose all-zero PCR0 does not identify a specific
 enclave image; use only disposable test keys there. Staging and Production accept only the release
 measurements shipped by the SDK.
+
+The `attestationPolicy` constructor parameter of `OMSWallet` selects what must accept the enclave's
+measurement (PCR0), for sign-in and wallet import alike:
+
+| `attestationPolicy` | Accepts the enclave when |
+|---|---|
+| `OMSWalletAttestationPolicy.Pinned` (default) | its PCR0 is one of the measurements shipped by the SDK |
+| `OMSWalletAttestationPolicy.Council` | enough of the trusted third parties whose public keys ship with the SDK signed that PCR0 for a release: two in Production, one in Staging. WaaS returns their signatures in the `X-Attestation-Endorsement` response header |
+| `OMSWalletAttestationPolicy.Both` | both of the above hold |
+
+Development has no trusted third parties, and this SDK version ships no trusted third party keys
+for Production or Staging either, so the `OMSWallet` constructor rejects `Council` and `Both` with
+`OMSWalletValidationException`. They never fall back to `Pinned`. `Pinned` does not read the
+endorsement header. A missing, malformed or insufficiently signed endorsement under `Council` or
+`Both` fails sign-in and wallet import with `OMSWalletAttestationException`
+(`OMS_ATTESTATION_VERIFICATION_FAILED`).
 
 ```kotlin
 val omsWallet =

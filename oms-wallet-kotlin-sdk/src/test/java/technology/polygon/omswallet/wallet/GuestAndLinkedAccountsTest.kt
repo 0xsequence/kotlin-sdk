@@ -241,6 +241,25 @@ class GuestAndLinkedAccountsTest {
         }
 
     @Test
+    fun signInAndImportHandTheEndorsementHeaderToTheAttestationCheck() =
+        runBlocking {
+            val header = "release=\"v1.4.0\", signatures=()"
+            waas.responseHeaders["X-Attestation-Endorsement"] = header
+            val checked = mutableListOf<Pair<String, String?>>()
+            val client = client(attestationCheck = { _, endorsement, path, _, _, _, _, _ -> checked += path to endorsement })
+
+            client.startEmailAuth("user@example.com")
+            client.completeEmailAuth(checkNotNull(waas.sentCodes["user@example.com"]))
+            client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32)))
+
+            assertEquals(
+                listOf("CommitVerifier", "CompleteAuth", "GetRecipientKey", "ImportWallet"),
+                checked.map { it.first.substringAfterLast('/') },
+            )
+            assertTrue(checked.toString(), checked.all { it.second == header })
+        }
+
+    @Test
     fun aRejectedGuestCredentialFailsTheRequestWhileTheSessionSignsInAgain() =
         runBlocking {
             val client = client()

@@ -32,8 +32,8 @@ public final class technology/polygon/omswallet/Network$Companion {
 
 public final class technology/polygon/omswallet/OMSWallet {
 	public static final field Companion Ltechnology/polygon/omswallet/OMSWallet$Companion;
-	public fun <init> (Landroid/content/Context;Ljava/lang/String;Lokhttp3/OkHttpClient;)V
-	public synthetic fun <init> (Landroid/content/Context;Ljava/lang/String;Lokhttp3/OkHttpClient;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Landroid/content/Context;Ljava/lang/String;Lokhttp3/OkHttpClient;Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;)V
+	public synthetic fun <init> (Landroid/content/Context;Ljava/lang/String;Lokhttp3/OkHttpClient;Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getIndexer ()Ltechnology/polygon/omswallet/indexer/IndexerClient;
 	public final fun getWallet ()Ltechnology/polygon/omswallet/wallet/WalletClient;
 }
@@ -44,6 +44,15 @@ public final class technology/polygon/omswallet/OMSWallet$Companion {
 public final class technology/polygon/omswallet/OMSWalletAttestationException : technology/polygon/omswallet/OMSWalletException {
 	public fun <init> (Ltechnology/polygon/omswallet/OMSWalletOperation;Ljava/lang/String;Ljava/lang/Throwable;)V
 	public synthetic fun <init> (Ltechnology/polygon/omswallet/OMSWalletOperation;Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class technology/polygon/omswallet/OMSWalletAttestationPolicy : java/lang/Enum {
+	public static final field Both Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;
+	public static final field Council Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;
+	public static final field Pinned Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;
+	public static fun values ()[Ltechnology/polygon/omswallet/OMSWalletAttestationPolicy;
 }
 
 public final class technology/polygon/omswallet/OMSWalletEmailSessionAuth : technology/polygon/omswallet/OMSWalletSessionAuth {

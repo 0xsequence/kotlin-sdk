@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
+import technology.polygon.omswallet.OMSWalletAttestationPolicy
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
@@ -212,6 +213,8 @@ private class WalletScopeRuntime(
     val sessionChangeDispatcher: SessionChangeDispatcher,
     val credentialRefreshLauncher: CredentialRefreshLauncher,
     val now: () -> Long,
+    /** The policy of the client that created the scope; every client sharing it must use the same one. */
+    val attestationPolicy: OMSWalletAttestationPolicy,
 ) {
     val lifecycleLock = Any()
 
@@ -540,6 +543,8 @@ class WalletClient private constructor(
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
             signedRequestTimeoutMillis: Long = SIGNED_REQUEST_TIMEOUT_MILLIS,
         ): WalletClient {
+            val attestation = attestationCheck ?: walletImportTrustedPcr0s?.let(::EnclaveAttestationCheck)
+            val attestationPolicy = (attestation as? EnclaveAttestationCheck)?.policy ?: OMSWalletAttestationPolicy.Pinned
             val createRuntime = {
                 WalletScopeRuntime(
                     publishableKey = publishableKey,
@@ -552,12 +557,22 @@ class WalletClient private constructor(
                     sessionChangeDispatcher = sessionChangeDispatcher,
                     credentialRefreshLauncher = credentialRefreshLauncher,
                     now = now,
+                    attestationPolicy = attestationPolicy,
                 )
             }
             val runtime =
                 projectScopeKey?.let { scopeKey ->
                     WalletScopeRuntimeRegistry.runtimeFor(scopeKey, createRuntime)
                 } ?: createRuntime()
+            // The scope has one session, so a client with another policy could sign it in under rules
+            // the first client does not accept.
+            if (runtime.attestationPolicy != attestationPolicy) {
+                throw OMSWalletValidationException(
+                    message =
+                        "Another OMSWallet for this project already holds the wallet session with " +
+                            "attestationPolicy ${runtime.attestationPolicy}. Pass the same attestationPolicy to use that wallet.",
+                )
+            }
             runtime.publishableKey = publishableKey
             return WalletClient(
                 projectId = projectId,
@@ -567,7 +582,7 @@ class WalletClient private constructor(
                 oidcNonceGenerator = oidcNonceGenerator,
                 defaultStatusPolling = defaultStatusPolling,
                 transactionStatusDelay = transactionStatusDelay,
-                attestation = attestationCheck ?: walletImportTrustedPcr0s?.let(::PinnedAttestationCheck),
+                attestation = attestation,
                 foregroundRunner = foregroundRunner,
                 signedRequestTimeoutMillis = signedRequestTimeoutMillis,
             )
@@ -5634,6 +5649,7 @@ private class WaasWalletGateway(
                             )
                         attestation.verify(
                             document = response.headers["x-attestation-document"],
+                            endorsementHeader = response.headers[AttestationEndorsement.HEADER],
                             path = requestPath,
                             signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
                             requestBody = body,

@@ -1,15 +1,17 @@
 package technology.polygon.omswallet.wallet
 
 import technology.polygon.omswallet.OMSWalletAttestationException
+import technology.polygon.omswallet.OMSWalletAttestationPolicy
 
 /**
  * Checks the attestation document WaaS returns for an attested request: sign-in, account linking
- * and wallet import. Production clients use [PinnedAttestationCheck]; a client without one refuses
+ * and wallet import. Production clients use [EnclaveAttestationCheck]; a client without one refuses
  * attested requests instead of sending them unattested.
  */
 internal fun interface WaasAttestationCheck {
     fun verify(
         document: String?,
+        endorsementHeader: String?,
         path: String,
         signatureHeader: String?,
         requestBody: String,
@@ -19,12 +21,18 @@ internal fun interface WaasAttestationCheck {
     )
 }
 
-/** Verifies AWS Nitro attestation documents against the enclave measurements [trustedPcr0s]. */
-internal class PinnedAttestationCheck(
+/**
+ * Verifies AWS Nitro attestation documents. [policy] decides what trusts the enclave's PCR0: the
+ * measurements [trustedPcr0s], an endorsement checked against [endorsement], or both.
+ */
+internal class EnclaveAttestationCheck(
     private val trustedPcr0s: Set<String>,
+    val policy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
+    private val endorsement: EndorsementConfig? = null,
 ) : WaasAttestationCheck {
     override fun verify(
         document: String?,
+        endorsementHeader: String?,
         path: String,
         signatureHeader: String?,
         requestBody: String,
@@ -43,6 +51,9 @@ internal class PinnedAttestationCheck(
             nonce = nonce,
             trustedPcr0s = trustedPcr0s,
             minimumVersion = minimumVersion,
+            policy = policy,
+            endorsementHeader = endorsementHeader,
+            endorsement = endorsement,
         )
     }
 }

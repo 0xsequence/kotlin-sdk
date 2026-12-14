@@ -438,4 +438,4 @@ internal fun syntheticAttestationDocument(
 }
 
 /** Accepts every WaaS attestation, for tests whose mock servers send no Nitro documents. */
-internal val AcceptingAttestationCheck = WaasAttestationCheck { _, _, _, _, _, _, _ -> }
+internal val AcceptingAttestationCheck = WaasAttestationCheck { _, _, _, _, _, _, _, _ -> }

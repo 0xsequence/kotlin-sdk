@@ -12,6 +12,7 @@ import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
+import technology.polygon.omswallet.wallet.EndorsementConfig
 import technology.polygon.omswallet.wallet.TEST_CREDENTIAL_ID
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
 import technology.polygon.omswallet.wallet.TrackingCredentialSigner
@@ -58,8 +59,18 @@ class OMSWalletTest {
                     tronIndexerGatewayUrl = "$apiUrl/v1/TronIndexerGateway/",
                     walletImportTrustedPcr0s = walletImportPcr0s,
                 ),
-                parsePublishableKey(publishableKey),
+                parsePublishableKey(publishableKey).copy(endorsement = null),
             )
+        }
+        // Endorsement thresholds and release suffixes are constants; no trusted third party keys ship yet.
+        listOf("pk_dev_sdbx_project_key", "pk_dev_live_project_key").forEach { key ->
+            assertEquals(null, parsePublishableKey(key).endorsement)
+        }
+        listOf("pk_stg_sdbx_project_key", "pk_stg_live_project_key").forEach { key ->
+            assertEquals(EndorsementConfig(emptyList(), threshold = 1, releaseSuffix = "+next"), parsePublishableKey(key).endorsement)
+        }
+        listOf("pk_sdbx_project_key", "pk_live_project_key").forEach { key ->
+            assertEquals(EndorsementConfig(emptyList(), threshold = 2, releaseSuffix = ""), parsePublishableKey(key).endorsement)
         }
     }
 

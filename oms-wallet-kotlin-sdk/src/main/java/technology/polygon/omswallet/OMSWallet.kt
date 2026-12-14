@@ -13,6 +13,7 @@ import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.wallet.AndroidForegroundRunner
 import technology.polygon.omswallet.wallet.AndroidKeystoreP256CredentialSigner
 import technology.polygon.omswallet.wallet.CredentialSigner
+import technology.polygon.omswallet.wallet.EnclaveAttestationCheck
 import technology.polygon.omswallet.wallet.ForegroundRunner
 import technology.polygon.omswallet.wallet.GuestAccountStore
 import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
@@ -86,11 +87,21 @@ class OMSWallet private constructor(
      * The metadata store can restore completed wallet/session state, but it
      * cannot authorize wallet API requests. Request authorization uses a
      * separate non-extractable Android Keystore P-256 credential.
+     *
+     * [attestationPolicy] selects what must accept the enclave's measurement (PCR0) during sign-in
+     * and wallet import; see [OMSWalletAttestationPolicy]. This SDK version ships no trusted third
+     * party keys, so [OMSWalletAttestationPolicy.Council] and [OMSWalletAttestationPolicy.Both]
+     * throw [OMSWalletValidationException] in every environment; they never fall back to
+     * [OMSWalletAttestationPolicy.Pinned].
+     *
+     * @throws OMSWalletValidationException when [publishableKey] is invalid or the environment has
+     * too few trusted third parties for [attestationPolicy].
      */
     constructor(
         context: Context,
         publishableKey: String,
         okHttpClient: OkHttpClient = OkHttpClient(),
+        attestationPolicy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
     ) : this(
         publishableKey = publishableKey,
         projectId = projectIdFromPublishableKey(publishableKey),
@@ -126,8 +137,8 @@ class OMSWallet private constructor(
                 fileName = scopedGuestAccountFileName(publishableKey),
             ),
         projectScopeKey = scopedSessionSuffix(publishableKey),
-        walletImportTrustedPcr0s = parsePublishableKey(publishableKey).walletImportTrustedPcr0s,
-        attestationCheck = null,
+        walletImportTrustedPcr0s = null,
+        attestationCheck = attestationCheckFor(publishableKey, attestationPolicy),
         foregroundRunner = AndroidForegroundRunner(),
     )
 
@@ -147,6 +158,7 @@ class OMSWallet private constructor(
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
             attestationCheck: WaasAttestationCheck? = null,
+            attestationPolicy: OMSWalletAttestationPolicy? = null,
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
         ): OMSWallet =
             OMSWallet(
@@ -162,9 +174,30 @@ class OMSWallet private constructor(
                 guestAccountStore = guestAccountStore,
                 projectScopeKey = projectScopeKey,
                 walletImportTrustedPcr0s = walletImportTrustedPcr0s,
-                attestationCheck = attestationCheck,
+                attestationCheck = attestationCheck ?: attestationPolicy?.let { attestationCheckFor(publishableKey, it) },
                 foregroundRunner = foregroundRunner,
             )
+
+        /**
+         * The attestation check sign-in and wallet import share for [publishableKey]'s environment.
+         * A council policy needs as many shipped trusted third parties as the environment's
+         * threshold; with fewer it is refused here rather than at the first sign-in.
+         */
+        @JvmSynthetic
+        internal fun attestationCheckFor(
+            publishableKey: String,
+            policy: OMSWalletAttestationPolicy,
+        ): WaasAttestationCheck {
+            val parsed = parsePublishableKey(publishableKey)
+            val endorsement = parsed.endorsement
+            if (policy != OMSWalletAttestationPolicy.Pinned && (endorsement == null || endorsement.ttps.size < endorsement.threshold)) {
+                throw OMSWalletValidationException(
+                    message =
+                        "attestationPolicy $policy needs trusted third parties this SDK version does not ship for this environment.",
+                )
+            }
+            return EnclaveAttestationCheck(parsed.walletImportTrustedPcr0s, policy, endorsement)
+        }
 
         private fun projectIdFromPublishableKey(publishableKey: String): String = parsePublishableKey(publishableKey).projectId
 

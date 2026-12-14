@@ -81,6 +81,9 @@ internal class FakeWaas(
     /** Answers a method ahead of the fake's rules while it returns non-null. */
     val overrides = mutableMapOf<String, (Request) -> MockResponse?>()
 
+    /** Headers added to every response, as the host proxy adds `X-Attestation-Endorsement`. */
+    val responseHeaders = mutableMapOf<String, String>()
+
     private val stepUpRequired = mutableSetOf<String>()
     private val wallets = linkedMapOf<String, JsonObject>()
     private val owners = mutableMapOf<String, MutableList<Owner>>()
@@ -143,8 +146,9 @@ internal class FakeWaas(
                 ?.let { Regex("cred=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
         val recorded = Request(method, body, credentialId)
         requests += recorded
-        overrides[method]?.invoke(recorded)?.let { return it }
-        return synchronized(this) { answer(recorded) }
+        val response = overrides[method]?.invoke(recorded) ?: synchronized(this) { answer(recorded) }
+        if (responseHeaders.isEmpty()) return response
+        return response.newBuilder().apply { responseHeaders.forEach { (name, value) -> addHeader(name, value) } }.build()
     }
 
     private fun answer(request: Request): MockResponse {

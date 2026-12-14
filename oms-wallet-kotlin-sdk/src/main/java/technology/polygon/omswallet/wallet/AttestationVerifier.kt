@@ -3,6 +3,7 @@ package technology.polygon.omswallet.wallet
 import com.upokecenter.cbor.CBORObject
 import com.upokecenter.cbor.CBORType
 import technology.polygon.omswallet.OMSWalletAttestationException
+import technology.polygon.omswallet.OMSWalletAttestationPolicy
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.security.Signature
@@ -17,7 +18,13 @@ internal object AttestationVerifier {
     private const val awsNitroRootSha256 = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
     private const val maxAgeMillis = 5 * 60 * 1_000L
 
-    /** Verifies [encodedDocument] and returns the user-data version (1 or 2) it was bound with. */
+    /**
+     * Verifies [encodedDocument] and returns the user-data version (1 or 2) it was bound with.
+     *
+     * [policy] decides what trusts the PCR0. `Pinned` requires it in [trustedPcr0s] and reads no
+     * endorsement. `Council` instead requires [endorsementHeader] to carry the signatures
+     * [endorsement] asks for over it, and `Both` requires each.
+     */
     fun verify(
         encodedDocument: String,
         method: String,
@@ -28,6 +35,9 @@ internal object AttestationVerifier {
         nonce: String,
         trustedPcr0s: Set<String>,
         minimumVersion: Int = 1,
+        policy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
+        endorsementHeader: String? = null,
+        endorsement: EndorsementConfig? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): Int {
         try {
@@ -86,8 +96,10 @@ internal object AttestationVerifier {
                     "WaaS attestation contains an invalid PCR measurement"
                 }
             }
-            val pcr0 = pcrs[CBORObject.FromObject(0)]?.requiredBytes("WaaS attestation PCR0 is not trusted")
-            require(pcr0 != null && pcr0.toHex() in trustedPcr0s) { "WaaS attestation PCR0 is not trusted" }
+            val pcr0 =
+                pcrs[CBORObject.FromObject(0)]?.requiredBytes("WaaS attestation PCR0 is not trusted")?.toHex()
+                    ?: error("WaaS attestation PCR0 is not trusted")
+            require(policy == OMSWalletAttestationPolicy.Council || pcr0 in trustedPcr0s) { "WaaS attestation PCR0 is not trusted" }
             require(documentNonce.contentEquals(nonce.toByteArray(Charsets.UTF_8))) {
                 "WaaS attestation nonce does not match the request"
             }
@@ -130,6 +142,11 @@ internal object AttestationVerifier {
             verifier.initVerify(leaf.publicKey)
             verifier.update(signatureInput)
             require(verifier.verify(rawEcdsaSignatureToDer(signature))) { "WaaS attestation signature is invalid" }
+
+            // Last, so the PCR0 an endorsement is checked against comes from a document that verified.
+            if (policy != OMSWalletAttestationPolicy.Pinned) {
+                AttestationEndorsement.verify(header = endorsementHeader, pcr0 = pcr0, config = endorsement)
+            }
             return version
         } catch (exception: OMSWalletAttestationException) {
             throw exception
