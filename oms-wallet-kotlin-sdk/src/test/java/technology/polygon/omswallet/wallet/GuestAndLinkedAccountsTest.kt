@@ -28,6 +28,9 @@ import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
+import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.storage.PersistedSessionRecord
 import java.math.BigInteger
 import java.util.Collections
 import kotlin.concurrent.thread
@@ -56,7 +59,10 @@ class GuestAndLinkedAccountsTest {
         server.close()
     }
 
-    private fun client(attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck): WalletClient =
+    private fun client(
+        attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck,
+        store: OMSWalletSessionMetadataStore = sessionStore,
+    ): WalletClient =
         WalletClient
             .create(
                 publishableKey = "test-publishable-key",
@@ -67,7 +73,7 @@ class GuestAndLinkedAccountsTest {
                         indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
                     ),
                 transport = OMSWalletHttpClient(),
-                sessionStore = sessionStore,
+                sessionStore = store,
                 oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                 credentialSigner = mainKey,
                 guestCredentialSigner = guestKey,
@@ -330,6 +336,64 @@ class GuestAndLinkedAccountsTest {
             assertFalse(guestKey.hasCredential())
             assertNull(guestStore.record)
         }
+
+    @Test
+    fun aGuestSessionRestoredFromStorageSignsWithTheGuestKey() =
+        runBlocking {
+            val store = RecordSessionStore()
+            val wallet = client(store = store).signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            // A main key left from an earlier account sign-in must not sign the restored guest session.
+            val mainId = mainKey.credentialId()
+            assertTrue(checkNotNull(store.record).contains("\"signerSlot\":\"guest\""))
+
+            val relaunched = client(store = store)
+            assertTrue(relaunched.restorePersistedSession())
+            val before = waas.requests.size
+            relaunched.signMessage(network = Network.AMOY, message = "hello")
+
+            assertEquals(OMSWalletGuestSessionAuth, relaunched.session?.auth)
+            assertEquals(wallet.id, relaunched.activeWallet?.id)
+            // A background credential read after restore may also be signed; every request must use the guest key.
+            val signed = synchronized(waas.requests) { waas.requests.drop(before) }
+            assertTrue(signed.toString(), signed.any { it.method == "SignMessage" })
+            assertEquals(listOf(guestId), signed.map { it.credentialId }.distinct())
+            assertNotEquals(guestId, mainId)
+        }
+
+    @Test
+    fun aStoredGuestSessionForAnotherKeyIsClearedWithoutARequest() =
+        runBlocking {
+            val store = RecordSessionStore()
+            client(store = store).signInAsGuest()
+            val storedSigner = checkNotNull(store.load()).signerAddress
+            // The guest key was replaced, for example after the Keystore entry was lost.
+            guestKey.clear()
+            assertNotEquals(storedSigner, guestKey.credentialId())
+            val before = waas.requests.size
+
+            val relaunched = client(store = store)
+
+            assertFalse(relaunched.restorePersistedSession())
+            assertNull(store.record)
+            assertNull(relaunched.session)
+            assertEquals(before, waas.requests.size)
+        }
+}
+
+/** Keeps the session as the encoded record, as the Android store does, so a restore decodes it. */
+private class RecordSessionStore : OMSWalletSessionMetadataStore {
+    var record: String? = null
+
+    override fun load(): OMSWalletSessionSnapshot? = record?.let(PersistedSessionRecord::decode)
+
+    override fun save(snapshot: OMSWalletSessionSnapshot) {
+        record = PersistedSessionRecord.encode(snapshot)
+    }
+
+    override fun clear() {
+        record = null
+    }
 }
 
 /** A key per sign-in: [clear] drops it and the next [credentialId] makes a new one. */
