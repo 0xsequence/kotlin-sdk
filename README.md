@@ -363,8 +363,7 @@ browser-only provider.
 
 X is an OAuth 2.0 provider without ID tokens. `CustomOidcProviderConfig.xOAuth` configures it for
 your X app's client ID and registered redirect URI. Configure the X app's client ID and secret
-on the project as well; WaaS verifies the user through X's user
-endpoint, and the session auth is `OMSWalletOAuth2SessionAuth`:
+on the project as well. The session auth is `OMSWalletOAuth2SessionAuth`:
 
 ```kotlin
 val started =
@@ -1073,8 +1072,8 @@ revert (WaaS `TransactionSimulationFailed`, code `7314`) throws
 `upstreamError` instead; it was never sent. The same applies when the wallet API
 refuses the execute request before submitting it, or when the SDK never sent it.
 An execute request that fails without such an answer (WaaS `TransactionBroadcastFailed`, code
-`7311`, a 5xx, or a network failure) is resent with the same `txnId` up to 3 times, 1, 2 and 4
-seconds apart; WaaS runs a `txnId` at most once. Wallets co-signed by a WaaS guard can fail with
+`7311`, a 5xx, or a network failure) is resent with the same `txnId` up to 3 times;
+WaaS runs a `txnId` at most once. Wallets co-signed by a WaaS guard can fail with
 `OMS_GUARD_REJECTED` or `OMS_GUARD_UNAVAILABLE` (retryable). `createWallet`, `claimWallet` and
 wallet import answered with WaaS `PreconditionFailed` (7206) fail with
 `OMS_WALLET_OUTCOME_UNCONFIRMED`: the wallet may exist, so call `listWallets` before trying again.
