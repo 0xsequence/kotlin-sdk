@@ -15,6 +15,7 @@ import android.text.TextUtils
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
@@ -48,6 +49,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWallet
 import technology.polygon.omswallet.OMSWalletEmailSessionAuth
+import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletExpiredSession
 import technology.polygon.omswallet.OMSWalletGuestSessionAuth
@@ -61,6 +63,7 @@ import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.models.AbiArg
 import technology.polygon.omswallet.models.FeeOptionSelection
 import technology.polygon.omswallet.models.FeeOptionWithBalance
+import technology.polygon.omswallet.models.LinkedAccount
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
@@ -119,6 +122,15 @@ class AuthDemoActivity : AppCompatActivity() {
     private lateinit var startGoogleRedirectSignInButton: MaterialButton
     private lateinit var startAppleRedirectSignInButton: MaterialButton
     private lateinit var manualWalletSelectionCheckbox: MaterialCheckBox
+    private lateinit var accountsStatusView: TextView
+    private lateinit var linkedAccountsList: LinearLayout
+    private lateinit var linkEmailStepContainer: View
+    private lateinit var linkCodeStepContainer: View
+    private lateinit var linkEmailInput: TextInputEditText
+    private lateinit var linkCodeInput: TextInputEditText
+    private lateinit var startEmailLinkButton: MaterialButton
+    private lateinit var startGoogleLinkButton: MaterialButton
+    private lateinit var deleteGuestAccountButton: MaterialButton
     private lateinit var sessionLifetimeInput: TextInputEditText
     private lateinit var walletTypeInput: AutoCompleteTextView
     private lateinit var networkInputLayout: View
@@ -228,6 +240,15 @@ class AuthDemoActivity : AppCompatActivity() {
         codeStepContainer = findViewById(R.id.codeStepContainer)
         walletActionsContainer = findViewById(R.id.walletActionsContainer)
         logoutButton = findViewById(R.id.resetSessionButton)
+        accountsStatusView = findViewById(R.id.accountsStatusView)
+        linkedAccountsList = findViewById(R.id.linkedAccountsList)
+        linkEmailStepContainer = findViewById(R.id.linkEmailStepContainer)
+        linkCodeStepContainer = findViewById(R.id.linkCodeStepContainer)
+        linkEmailInput = findViewById(R.id.linkEmailInput)
+        linkCodeInput = findViewById(R.id.linkCodeInput)
+        startEmailLinkButton = findViewById(R.id.startEmailLinkButton)
+        startGoogleLinkButton = findViewById(R.id.startGoogleLinkButton)
+        deleteGuestAccountButton = findViewById(R.id.deleteGuestAccountButton)
         openExplorerButton = findViewById(R.id.openExplorerButton)
         copyWalletAddressButton = findViewById(R.id.copyWalletAddressButton)
         cancelCodeStepButton = findViewById(R.id.cancelCodeStepButton)
@@ -508,7 +529,149 @@ class AuthDemoActivity : AppCompatActivity() {
 
         bindTronActions()
         bindSolanaActions()
+        bindAccountActions()
     }
+
+    private fun bindAccountActions() {
+        findViewById<MaterialButton>(R.id.signInAsGuestButton).setOnClickListener {
+            launchAction(
+                label = "Sign in as guest",
+                onStart = { authStatusView.text = "Signing in as guest..." },
+                onFailure = { authStatusView.text = "Guest sign-in failed: ${it.message ?: "Unknown error"}" },
+            ) {
+                val result = sdk.wallet.signInAsGuest()
+                renderSignedInWallet(result.wallet, "Guest sign-in complete")
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.listAccountsButton).setOnClickListener {
+            launchAccountAction("List linked accounts") { loadLinkedAccounts() }
+        }
+
+        startEmailLinkButton.setOnClickListener {
+            launchAccountAction("Send link code") {
+                val email = requireText(linkEmailInput, "Email to link")
+                sdk.wallet.startEmailLink(email)
+                linkEmailStepContainer.visibility = View.GONE
+                linkCodeStepContainer.visibility = View.VISIBLE
+                accountsStatusView.text = "Link code sent to $email."
+                appendLog("Email link started for $email")
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.cancelEmailLinkButton).setOnClickListener {
+            renderAccountsCard()
+        }
+
+        findViewById<MaterialButton>(R.id.completeEmailLinkButton).setOnClickListener {
+            launchAccountAction("Link email") {
+                val code = requireText(linkCodeInput, "Link code")
+                sdk.wallet.completeEmailLink(code)
+                linkEmailInput.text?.clear()
+                renderSessionState()
+                appendLog("Email linked")
+                loadLinkedAccounts("Email linked.")
+            }
+        }
+
+        startGoogleLinkButton.setOnClickListener {
+            launchAccountAction("Link Google") {
+                val started =
+                    sdk.wallet.startOidcRedirectLink(
+                        provider = OmsRelayOidcProviders.google,
+                        omsRelayReturnUri = DemoConfig.oidcRedirectUri,
+                    )
+                accountsStatusView.text = "Waiting for the Google redirect..."
+                appendLog("Google redirect link started")
+                openInAppBrowser(started.authorizationUrl)
+            }
+        }
+
+        deleteGuestAccountButton.setOnClickListener {
+            launchAccountAction("Delete guest account") {
+                sdk.wallet.deleteGuestAccount()
+                renderSessionState()
+                authStatusView.text = "Guest account deleted."
+                appendLog("Guest account deleted")
+            }
+        }
+    }
+
+    /** Runs an Accounts card action and reports a failure, step-up included, in the card. */
+    private fun launchAccountAction(
+        label: String,
+        action: suspend () -> Unit,
+    ) {
+        launchAction(
+            label = label,
+            onStart = { accountsStatusView.text = "$label..." },
+            onFailure = { accountsStatusView.text = accountFailureMessage(label, it) },
+            action = action,
+        )
+    }
+
+    private fun accountFailureMessage(
+        label: String,
+        throwable: Throwable,
+    ): String =
+        if ((throwable as? OMSWalletException)?.code == OMSWalletErrorCode.StepUpRequired) {
+            "Step-up required: $label needs a sign-in less than 10 minutes old. Sign out, sign in again, then retry."
+        } else {
+            "$label failed: ${throwable.message ?: "Unknown error"}"
+        }
+
+    /** Resets the Accounts card for the current session: guests see upgrade labels and the delete control. */
+    private fun renderAccountsCard() {
+        val isGuest = sdk.wallet.session?.auth is OMSWalletGuestSessionAuth
+        accountsStatusView.text =
+            if (isGuest) {
+                "Guest session. Link an email or Google to upgrade and keep this wallet."
+            } else {
+                "Link another email or Google identity to this wallet."
+            }
+        linkedAccountsList.removeAllViews()
+        linkEmailStepContainer.visibility = View.VISIBLE
+        linkCodeStepContainer.visibility = View.GONE
+        linkCodeInput.text?.clear()
+        startEmailLinkButton.text = if (isGuest) "Upgrade: send email code" else "Send link code"
+        startGoogleLinkButton.text = if (isGuest) "Upgrade with Google" else "Link Google"
+        deleteGuestAccountButton.visibility = if (isGuest) View.VISIBLE else View.GONE
+    }
+
+    private suspend fun loadLinkedAccounts(status: String? = null) {
+        val accounts = sdk.wallet.listAccounts()
+        renderLinkedAccounts(accounts)
+        accountsStatusView.text = listOfNotNull(status, "${accounts.size} linked account(s).").joinToString(" ")
+        appendLog("Linked accounts: ${accounts.joinToString { linkedAccountLabel(it) }}")
+    }
+
+    private fun renderLinkedAccounts(accounts: List<LinkedAccount>) {
+        linkedAccountsList.removeAllViews()
+        val inflater = LayoutInflater.from(this)
+        accounts.forEach { account ->
+            val row = inflater.inflate(R.layout.item_linked_account, linkedAccountsList, false)
+            row.findViewById<TextView>(R.id.linkedAccountLabel).text = linkedAccountLabel(account)
+            row.findViewById<MaterialButton>(R.id.unlinkAccountButton).apply {
+                visibility = if (account.isCaller) View.GONE else View.VISIBLE
+                setOnClickListener {
+                    launchAccountAction("Unlink ${account.identity.type}") {
+                        sdk.wallet.unlinkAccount(account.identity)
+                        appendLog("Unlinked ${linkedAccountLabel(account)}")
+                        loadLinkedAccounts("Unlinked ${account.identity.type}.")
+                    }
+                }
+            }
+            linkedAccountsList.addView(row)
+        }
+    }
+
+    private fun linkedAccountLabel(account: LinkedAccount): String =
+        buildString {
+            append(account.identity.type)
+            append(": ")
+            append(account.email ?: account.identity.subject)
+            if (account.isCaller) append(" (you)")
+        }
 
     private fun bindTronActions() {
         tronRefreshBalancesButton.setOnClickListener {
@@ -1119,6 +1282,27 @@ class AuthDemoActivity : AppCompatActivity() {
 
     private fun handleOidcRedirectCallback(intent: Intent?) {
         val callbackUrl = intent?.data?.toString() ?: return
+        uiScope.launch {
+            val linked = runCatching { sdk.wallet.handleOidcRedirectLinkCallback(callbackUrl) }
+            if (linked.getOrNull() == false) {
+                handleOidcRedirectSignInCallback(callbackUrl)
+                return@launch
+            }
+            consumeIntentData()
+            renderSessionState()
+            linked
+                .onSuccess {
+                    appendLog("Google linked")
+                    runCatching { loadLinkedAccounts("Google linked.") }
+                        .onFailure { accountsStatusView.text = accountFailureMessage("List linked accounts", it) }
+                }.onFailure {
+                    accountsStatusView.text = accountFailureMessage("Link Google", it)
+                    appendLog("!! ${describeThrowable(it)}")
+                }
+        }
+    }
+
+    private fun handleOidcRedirectSignInCallback(callbackUrl: String) {
         launchAction(
             label = "Handle OIDC redirect sign-in callback",
             onStart = {
@@ -1760,6 +1944,7 @@ class AuthDemoActivity : AppCompatActivity() {
         signatureStatusView.text = "Signature status: ready to sign."
         transactionStatusView.text = "Transaction status: ready to send."
         renderWalletPanels(wallet)
+        renderAccountsCard()
         appendLog("Wallet ready: ${wallet.type.wireValue} ${wallet.address}")
     }
 
@@ -1789,6 +1974,7 @@ class AuthDemoActivity : AppCompatActivity() {
         walletActionsContainer.visibility = View.VISIBLE
         copyWalletAddressButton.visibility = View.VISIBLE
         renderWalletPanels(activeWallet)
+        renderAccountsCard()
     }
 
     private fun renderExpiredSession(event: OMSWalletExpiredSession) {

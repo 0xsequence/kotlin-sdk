@@ -1179,6 +1179,27 @@ This repository includes an Android sample app in [`app/`](app/) that demonstrat
 - Solana balances, message signing, and transfers on Devnet (default) or mainnet
 - Tron balances, message signing, and TRX/TRC-20 transfers on Nile (default) or
   mainnet
+- guest sign-in and linked accounts (below)
+
+The sign-in card's **Continue as guest** calls `signInAsGuest`. Once a wallet is
+active, the **Accounts** card offers:
+
+- **List linked accounts**: `listAccounts`; the signed-in identity is marked
+  "(you)" and has no Unlink control.
+- **Unlink** on another account's row: `unlinkAccount` for that identity, then
+  the list reloads.
+- **Send link code** and **Link email**: `startEmailLink` with the email
+  entered, then `completeEmailLink` with the code from that email. For a guest
+  the controls read **Upgrade: send email code**, and linking moves the
+  session to the email account on the same wallet.
+- **Link Google** (**Upgrade with Google** for a guest):
+  `startOidcRedirectLink` with the app's `omsclientkotlindemo://auth/callback`
+  return URI; the callback goes to `handleOidcRedirectLinkCallback` before the
+  sign-in redirect handler.
+- **Delete guest account** (guest sessions only): `deleteGuestAccount`.
+
+A link or unlink refused with `OMS_STEP_UP_REQUIRED` shows a step-up message:
+the sign-in is more than 10 minutes old, so sign out, sign in again and retry.
 
 The repository also includes a [`trails-actions/`](trails-actions/) sample
 module, a separate Android app for Trails swap and Earn flows built on the SDK.
