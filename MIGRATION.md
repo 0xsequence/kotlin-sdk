@@ -89,6 +89,13 @@ unchanged; code that constructs or destructures these data classes positionally 
 `WalletOutcomeUnconfirmed`, `StepUpRequired`, `GuardRejected`, `GuardUnavailable` and
 `GuestWalletUnreachable`. Exhaustive `when` expressions over `OMSWalletErrorCode` need them.
 
+### New `OMSWalletOperation` values
+
+`WalletSignInAsGuest`, `WalletDeleteGuestAccount`, `WalletListAccounts`, `WalletStartEmailLink`,
+`WalletCompleteEmailLink`, `WalletLinkOidcIdToken`, `WalletStartOidcRedirectLink`,
+`WalletHandleOidcRedirectLinkCallback` and `WalletUnlinkAccount`. Exhaustive `when` expressions
+over `OMSWalletOperation` need them.
+
 ## 0.4.0
 
 ### Active wallet replaces `walletAddress`
