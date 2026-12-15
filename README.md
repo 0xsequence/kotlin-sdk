@@ -990,8 +990,11 @@ even `"0x"`, makes the transaction a contract call: `"0x"` calls the recipient
 contract's payable fallback.
 
 Pass `maxBurn` (in sun) to `sendTronTransaction` or `callTronContract` to cap the TRX the
-transaction may burn. WaaS quotes the worst case; when it is above the cap, or WaaS does not
-confirm it, the SDK throws `OMSWalletResponseException` and sends nothing.
+transaction may burn. WaaS quotes the worst case and refuses a cap below it when preparing the
+transaction (HTTP 400, upstream `7200` `InvalidRequest`): the call throws
+`OMSWalletRequestException` with `OMS_REQUEST_FAILED`, and nothing is sent. The SDK also checks
+the quote itself: a quote without `maxBurn`, or with one above the cap, throws
+`OMSWalletResponseException` and nothing is sent.
 
 Every Tron account gets a daily free bandwidth allowance (600 points, about two TRX
 transfers), so prepared Tron transactions are often sponsored even without a relayer.
