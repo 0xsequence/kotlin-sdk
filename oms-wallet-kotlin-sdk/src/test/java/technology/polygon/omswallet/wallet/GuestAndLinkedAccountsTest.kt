@@ -293,6 +293,34 @@ class GuestAndLinkedAccountsTest {
         }
 
     @Test
+    fun aRevokedGuestCredentialSignsInAgainWithTheGuestKey() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val signIns = waas.requestsOf("CompleteAuth").size
+            events.clear()
+            // WaaS revoked the credential: the background expiry read after the next call gets 7207.
+            waas.overrides["GetCredential"] = { FakeWaas.error("Unauthorized", 7207, 401) }
+            clock += 7L * 60 * 60 * 1000
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+
+            val deadline = System.currentTimeMillis() + 5_000
+            while (waas.requestsOf("CompleteAuth").size == signIns && events.none { it is OMSWalletSessionChangeEvent.Expired }) {
+                check(System.currentTimeMillis() < deadline) { "the revoked credential was not handled" }
+                Thread.sleep(20)
+            }
+            waas.overrides.remove("GetCredential")
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            client.signMessage(network = Network.AMOY, message = "hello")
+            assertEquals(wallet.id, client.activeWallet?.id)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertTrue(waas.requestsOf("CompleteAuth").size > signIns)
+            assertTrue(events.toString(), events.none { it is OMSWalletSessionChangeEvent.Expired })
+        }
+
+    @Test
     fun aGuestExecuteRejectedForItsCredentialIsARequestErrorWithoutTxnId() =
         runBlocking {
             val client = client()

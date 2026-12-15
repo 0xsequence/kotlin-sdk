@@ -123,9 +123,8 @@ When the re-auth fails, the session expires as any other. A request that WaaS
 rejects with 7202 or 7203 fails as a request error (`OMS_REQUEST_FAILED` with
 the WaaS status) instead of `OMS_SESSION_EXPIRED`: the session is kept, and the
 call can be retried once the re-auth completes. A `GetCredential` that WaaS
-answers with 7207 `Unauthorized` (the credential was revoked) is the exception:
-the guest session ends as any other, without a re-auth, and the guest key and
-guest record are kept for the next `signInAsGuest`.
+answers with 7207 `Unauthorized` (the credential was revoked) also starts the
+re-auth instead of ending the session.
 
 ## Flow
 

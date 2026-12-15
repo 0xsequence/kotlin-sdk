@@ -3267,8 +3267,8 @@ class WalletClient private constructor(
             } catch (throwable: WebRpcError) {
                 if (throwable.errorKind == ErrorKind.UNAUTHORIZED) {
                     // GetCredential involves no wallet, so 7207 means WaaS revoked this credential: a guest
-                    // does not sign in again, and keeps its key.
-                    endSessionRejectedByServer(requiredSessionRevision, reauthenticateGuest = false)
+                    // signs in again with its key, and the session ends only if that fails.
+                    endSessionRejectedByServer(requiredSessionRevision)
                     return CredentialRefreshOutcome.Ended
                 }
                 return CredentialRefreshOutcome.Unavailable(throwable)
@@ -3345,16 +3345,13 @@ class WalletClient private constructor(
 
     /**
      * Ends the session when WaaS rejects its credential (7202 KeyNotFound, 7203 KeyExpired, or 7207
-     * Unauthorized from GetCredential).
+     * Unauthorized from GetCredential). A guest session signs in again with its key instead.
      */
-    private fun endSessionRejectedByServer(
-        requiredSessionRevision: Long,
-        reauthenticateGuest: Boolean = true,
-    ) {
+    private fun endSessionRejectedByServer(requiredSessionRevision: Long) {
         synchronized(runtime.lifecycleLock) {
             if (walletSession.revision() != requiredSessionRevision) return
             val snapshot = walletSession.snapshot() ?: return
-            if (!expireSessionLocked(snapshot, requiredSessionRevision, reauthenticateGuest = reauthenticateGuest)) {
+            if (!expireSessionLocked(snapshot, requiredSessionRevision)) {
                 // Without a parseable expiry there is no expiry to report; still end the session.
                 clearSessionUnlocked(
                     clearOidcRedirectAuth = true,
