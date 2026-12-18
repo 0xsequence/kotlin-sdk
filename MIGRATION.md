@@ -3,6 +3,99 @@
 This document records breaking changes and the steps to migrate between published
 versions of `io.github.0xsequence:oms-wallet-kotlin-sdk`.
 
+## Unreleased (WaaS v1.3.0)
+
+### Requires WaaS v1.3.0
+
+The SDK trusts only the WaaS v1.3.0 enclave measurements (PCR0) for Staging and Production, and
+sign-in and wallet import require `Sequence/2` attestations, which earlier releases do not emit.
+Against an older WaaS release they fail with `OMS_ATTESTATION_VERIFICATION_FAILED`. Upgrade once
+v1.3.0 runs in the environment you use. Support for WaaS releases without `GetCredential` was
+removed.
+
+### Attestation policy
+
+`OMSWallet` takes an optional `attestationPolicy: OMSWalletAttestationPolicy`. `Pinned`, the
+default, keeps the current behaviour: the enclave PCR0 must be one of the measurements the SDK
+ships. `Council` instead requires an `X-Attestation-Endorsement` signed by enough trusted third
+parties (two in Production, one in Staging), and `Both` requires each. This SDK version ships no
+trusted third party keys, so the constructor rejects `Council` and `Both` with
+`OMSWalletValidationException`; keep the default.
+
+### Session auth has `OAuth2` and `Guest` variants
+
+`OMSWalletSessionAuth` gains `OMSWalletOAuth2SessionAuth` (`issuer`, `provider`, `providerLabel`,
+`email`) for X and `OMSWalletGuestSessionAuth` for guest sessions. Exhaustive `when` expressions
+over the session auth need the new branches:
+
+```kotlin
+val label =
+    when (auth) {
+        is OMSWalletEmailSessionAuth -> "Email"
+        is OMSWalletOidcSessionAuth -> auth.providerLabel ?: "OIDC"
+        is OMSWalletOAuth2SessionAuth -> auth.providerLabel ?: "OAuth 2.0"
+        OMSWalletGuestSessionAuth -> "Guest"
+    }
+```
+
+### Smart session grants
+
+- `SmartSessionGrant.NativeTransfer.to` is a `List<String>?`: recipients that share one native
+  budget, or null for any recipient. The `NativeTransfer(to: String, limit)` constructor still
+  builds a single-recipient grant; code that reads `to` as a `String` must change.
+- `SmartSessionGrant` gains `ContractCall`, `TypedDataSign` and `Unknown`. Grants of a kind this
+  SDK version does not know are read as `Unknown` instead of failing the whole read, and cannot be
+  passed to `authorizeRemoteAccess`. Exhaustive `when` expressions need the new branches.
+
+### Wallet creation is not resent on `PreconditionFailed`
+
+`createWallet`, `claimWallet` and wallet import are no longer resent when WaaS answers
+`PreconditionFailed` (7206), because WaaS may already have stored the wallet. They fail with the new
+`OMS_WALLET_OUTCOME_UNCONFIRMED`; call `listWallets` before trying again. A 7206 on any other
+request that remains after the SDK's resends is now `retryable = true`, and resends wait 100 and
+200 ms.
+
+### Execute is resent with the same `txnId`
+
+An Execute that fails without a WaaS answer that settles it (`TransactionBroadcastFailed` 7311, a
+5xx, or a network failure) is resent with the same `txnId` up to 3 times, 1, 2 and 4 seconds apart,
+while the session is unchanged; WaaS runs a `txnId` at most once. Only when every attempt fails is
+it `OMS_TRANSACTION_EXECUTION_UNCONFIRMED`. A first Execute refused with 7200 `InvalidRequest`,
+7206, 7308 `TransactionNotFound`, 7310 `InvalidFeeOption` or a guard error is now
+`OMS_REQUEST_FAILED` without `txnId` on every chain, not only Tron.
+
+### Guard errors
+
+On wallets co-signed by a WaaS guard, preparing, signing and Execute can fail with the new
+`OMS_GUARD_REJECTED` (7315) or `OMS_GUARD_UNAVAILABLE` (7316, retryable).
+
+### Wallet import seals with X-Wing
+
+`importWallet` seals the private key with HPKE X-Wing (ML-KEM-768 with X25519,
+`WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm`) instead of P-256. Code that calls
+`getWalletImportRecipientKey` and `importEncryptedWallet` itself passes its own cipher suite and
+is unchanged.
+
+### Recompile against this version
+
+New parameters and properties change the JVM signatures of `sendTronTransaction` and
+`callTronContract` (`maxBurn`), `CustomOidcProviderConfig` (`identityType`), `AccessGrant.Direct`
+and `AccessGrant.Remote` (`identity`, the identity bound to the access entry), and
+`SmartSessionGrantUsage` (`uses`, `window`). Kotlin call sites with named arguments compile
+unchanged; code that constructs or destructures these data classes positionally must be updated.
+
+### New `OMSWalletErrorCode` values
+
+`WalletOutcomeUnconfirmed`, `StepUpRequired`, `GuardRejected`, `GuardUnavailable` and
+`GuestWalletUnreachable`. Exhaustive `when` expressions over `OMSWalletErrorCode` need them.
+
+### New `OMSWalletOperation` values
+
+`WalletSignInAsGuest`, `WalletDeleteGuestAccount`, `WalletListAccounts`, `WalletStartEmailLink`,
+`WalletCompleteEmailLink`, `WalletLinkOidcIdToken`, `WalletStartOidcRedirectLink`,
+`WalletHandleOidcRedirectLinkCallback` and `WalletUnlinkAccount`. Exhaustive `when` expressions
+over `OMSWalletOperation` need them.
+
 ## 0.4.0
 
 ### Active wallet replaces `walletAddress`

@@ -20,6 +20,7 @@ import technology.polygon.omswallet.internal.generated.waas.Page
 import technology.polygon.omswallet.internal.generated.waas.RevokeAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.SmartSessionGrant
+import technology.polygon.omswallet.models.SmartSessionRuleOperation
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -92,6 +93,7 @@ class WalletAccessTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -204,6 +206,7 @@ class WalletAccessTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -281,7 +284,7 @@ class WalletAccessTest {
                     .Builder()
                     .code(200)
                     .body(
-                        """{"session":{"sessionId":"session-1","walletId":"wallet-main","signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[{"kind":"nativeTransfer","nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}}]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                        """{"session":{"sessionId":"session-1","walletId":"wallet-main","signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[{"kind":"nativeTransfer","nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}}]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
                     ).build(),
             )
             server.enqueue(
@@ -289,7 +292,7 @@ class WalletAccessTest {
                     .Builder()
                     .code(200)
                     .body(
-                        """{"entries":[{"grant":{"kind":"nativeTransfer","nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}},"used":"25"}]}""",
+                        """{"entries":[{"grant":{"kind":"nativeTransfer","nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}},"used":"25"}]}""",
                     ).build(),
             )
             val client = restoredWalletClient("1710000114")
@@ -324,7 +327,7 @@ class WalletAccessTest {
             assertEquals(
                 """{"credentialId":"remote-credential","walletId":"wallet-main",""" +
                     """"grants":{"entries":[{"kind":"nativeTransfer",""" +
-                    """"nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}}]},""" +
+                    """"nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}}]},""" +
                     """"expiry":"2099-01-01T00:00:00Z","chainId":"137"}""",
                 requireNotNull(authorize.body).utf8(),
             )
@@ -352,6 +355,7 @@ class WalletAccessTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -410,6 +414,7 @@ class WalletAccessTest {
         runBlocking {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -430,6 +435,42 @@ class WalletAccessTest {
             assertTrue(error is OMSWalletException)
             assertEquals(OMSWalletErrorCode.SessionMissing, (error as OMSWalletException).code)
             assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun remoteAccessSessionReadsContractCallTypedDataAndUnknownGrants() =
+        runBlocking {
+            server.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(200)
+                    .body(
+                        """{"session":{"sessionId":"session-1","walletId":"wallet-main",""" +
+                            """"signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[""" +
+                            """{"kind":"contractCall","contractCall":{"to":"0x4444444444444444444444444444444444444444",""" +
+                            """"signature":"transfer(address to,uint256 amount)",""" +
+                            """"params":[{"name":"amount","type":"uint256","operation":"lte","value":"10"}]}},""" +
+                            """{"kind":"typedDataSign","typedDataSign":{"domain":{"name":"Permit","chainId":"137"},""" +
+                            """"types":{"Order":[{"name":"amount","type":"uint256"}]},"primaryType":"Order",""" +
+                            """"maxUses":3,"window":{"start":"2099-01-01T00:00:00Z","duration":3600,"maxUses":1}}},""" +
+                            """{"kind":"futureGrant","futureGrant":{"x":1}}""" +
+                            """]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                    ).build(),
+            )
+            val client = restoredWalletClient("1710000115")
+
+            val grants = client.getRemoteAccessSession("session-1").grants
+
+            assertEquals(3, grants.size)
+            val call = grants[0] as SmartSessionGrant.ContractCall
+            assertEquals("transfer(address to,uint256 amount)", call.signature)
+            assertEquals(SmartSessionRuleOperation.Lte, call.params?.single()?.operation)
+            val typed = grants[1] as SmartSessionGrant.TypedDataSign
+            assertEquals(137L, typed.domain.chainId)
+            assertEquals("Order", typed.primaryType)
+            assertEquals(3u, typed.maxUses)
+            assertEquals(3600u, typed.window?.durationSeconds)
+            assertEquals(SmartSessionGrant.Unknown, grants[2])
         }
 
     private fun restoredWalletClient(nonce: String): WalletClient =

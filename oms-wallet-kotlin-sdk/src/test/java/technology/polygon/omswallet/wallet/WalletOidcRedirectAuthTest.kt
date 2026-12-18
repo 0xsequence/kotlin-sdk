@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -18,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
+import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuthFlow
 import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.OMSWalletStorageException
@@ -90,6 +92,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -179,6 +182,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -239,6 +243,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -292,6 +297,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -342,6 +348,7 @@ class WalletOidcRedirectAuthTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -388,6 +395,7 @@ class WalletOidcRedirectAuthTest {
             val sessionStore = InMemorySessionStore(activeSession)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -426,6 +434,7 @@ class WalletOidcRedirectAuthTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -498,6 +507,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore(pendingOidcRedirectAuthFixture())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -575,6 +585,7 @@ class WalletOidcRedirectAuthTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -653,6 +664,61 @@ class WalletOidcRedirectAuthTest {
         }
 
     @Test
+    fun xSignInCommitsAndCompletesAsOAuth2() =
+        runBlocking {
+            val waas = FakeWaas { System.currentTimeMillis() }
+            server.dispatcher = waas
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment =
+                        OMSWalletEnvironment(
+                            walletApiUrl = server.url("/v1/Waas/").toString(),
+                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
+                        ),
+                    transport = OMSWalletHttpClient(),
+                    sessionStore = InMemorySessionStore(),
+                    oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
+                    credentialSigner = TrackingCredentialSigner(),
+                )
+
+            val started =
+                client.startOidcRedirectAuth(
+                    provider = CustomOidcProviderConfig.xOAuth("x-client", "omsclientkotlindemo://auth/callback"),
+                )
+            val result = client.handleOidcRedirectCallback("omsclientkotlindemo://auth/callback?code=x-user&state=${started.state}")
+
+            assertTrue(result is OidcRedirectAuthResult.Completed)
+            assertEquals(
+                "oauth2",
+                waas
+                    .requestsOf("CommitVerifier")
+                    .single()
+                    .body["identityType"]
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            assertEquals(
+                "oauth2",
+                waas
+                    .requestsOf("CompleteAuth")
+                    .single()
+                    .body["identityType"]
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            val auth = client.session?.auth as OMSWalletOAuth2SessionAuth
+            assertEquals("https://x.com", auth.issuer)
+            assertEquals("x", auth.provider)
+            assertEquals(
+                listOf(FakeWaas.Identity("oauth2", "https://x.com", "x-user")),
+                waas.ownersOf(checkNotNull(client.activeWallet).id),
+            )
+        }
+
+    @Test
     fun handleOidcRedirectCallbackValidatesCallbackCompletesAuthResolvesWalletAndClearsPendingAuth() =
         runBlocking {
             server.enqueue(
@@ -701,6 +767,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -808,6 +875,7 @@ class WalletOidcRedirectAuthTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -884,6 +952,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -978,6 +1047,7 @@ class WalletOidcRedirectAuthTest {
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1042,6 +1112,7 @@ class WalletOidcRedirectAuthTest {
             )
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1119,6 +1190,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
@@ -1168,6 +1240,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1199,6 +1272,7 @@ class WalletOidcRedirectAuthTest {
         runBlocking {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
@@ -1252,6 +1326,7 @@ class WalletOidcRedirectAuthTest {
                 val redirectStore = InMemoryOidcRedirectAuthStore()
                 val client =
                     WalletClient.create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
                         environment =
@@ -1301,6 +1376,7 @@ class WalletOidcRedirectAuthTest {
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =

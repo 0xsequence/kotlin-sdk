@@ -1,0 +1,583 @@
+package technology.polygon.omswallet.wallet
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import technology.polygon.omswallet.Network
+import technology.polygon.omswallet.OMSWalletAttestationException
+import technology.polygon.omswallet.OMSWalletEmailSessionAuth
+import technology.polygon.omswallet.OMSWalletErrorCode
+import technology.polygon.omswallet.OMSWalletException
+import technology.polygon.omswallet.OMSWalletGuestSessionAuth
+import technology.polygon.omswallet.OMSWalletRequestException
+import technology.polygon.omswallet.OMSWalletSessionChangeEvent
+import technology.polygon.omswallet.OMSWalletValidationException
+import technology.polygon.omswallet.models.OMSWalletIdentity
+import technology.polygon.omswallet.models.SendTransactionRequest
+import technology.polygon.omswallet.models.WalletImportPrivateKey
+import technology.polygon.omswallet.models.WalletType
+import technology.polygon.omswallet.network.OMSWalletEnvironment
+import technology.polygon.omswallet.network.OMSWalletHttpClient
+import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.storage.PersistedSessionRecord
+import java.math.BigInteger
+import java.util.Collections
+import kotlin.concurrent.thread
+
+/** Guest sign-in, re-auth, upgrade and linked accounts against [FakeWaas]. */
+class GuestAndLinkedAccountsTest {
+    private lateinit var server: MockWebServer
+    private lateinit var waas: FakeWaas
+    private var clock = 1_800_000_000_000L
+    private val mainKey = FakeKeySigner(0x11)
+    private val guestKey = FakeKeySigner(0x22)
+    private val sessionStore = InMemorySessionStore()
+    private val guestStore = InMemoryGuestAccountStore()
+    private val events: MutableList<OMSWalletSessionChangeEvent> = Collections.synchronizedList(mutableListOf())
+
+    @Before
+    fun setUp() {
+        waas = FakeWaas { clock }
+        server = MockWebServer()
+        server.dispatcher = waas
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.close()
+    }
+
+    private fun client(
+        attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck,
+        store: OMSWalletSessionMetadataStore = sessionStore,
+    ): WalletClient =
+        WalletClient
+            .create(
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment =
+                    OMSWalletEnvironment(
+                        walletApiUrl = server.url("/v1/Waas/").toString(),
+                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
+                    ),
+                transport = OMSWalletHttpClient(),
+                sessionStore = store,
+                oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
+                credentialSigner = mainKey,
+                guestCredentialSigner = guestKey,
+                guestAccountStore = guestStore,
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                sessionChangeDispatcher = { it() },
+                credentialRefreshLauncher = { block -> thread { runBlocking { block() } } },
+                now = { clock },
+                attestationCheck = attestationCheck,
+            ).also { it.onSessionChange { event -> events += event } }
+
+    private fun unavailable(): MockResponse = FakeWaas.error("WebrpcServerPanic", -6, 503)
+
+    private val FakeWaas.Request.walletId: String?
+        get() = (body["walletId"] as? JsonPrimitive)?.contentOrNull
+
+    private val FakeWaas.Request.walletIds: List<String>
+        get() = body["walletIds"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+
+    private suspend fun WalletClient.signInWithEmail(email: String) {
+        startEmailAuth(email)
+        completeEmailAuth(checkNotNull(waas.sentCodes[email]))
+    }
+
+    @Test
+    fun guestKeepsItsWalletAcrossSignOutAndAnEmailSignInLeavesTheGuestKeyAlone() =
+        runBlocking {
+            val client = client()
+            val first = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(first.id))
+
+            client.signOut()
+            client.signInWithEmail("user@example.com")
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertNotEquals(guestId, mainKey.existingCredentialId())
+
+            client.signOut()
+            val creates = waas.requestsOf("CreateWallet").size
+            val again = client.signInAsGuest().wallet
+            assertEquals(first.id, again.id)
+            assertEquals(creates, waas.requestsOf("CreateWallet").size)
+        }
+
+    @Test
+    fun aLapsedGuestCredentialSignsInAgainWithoutEndingTheSession() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            events.clear()
+
+            waas.expireCredential(guestId)
+            clock += 181L * 24 * 60 * 60 * 1000
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+            assertEquals(wallet.id, client.activeWallet?.id)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertTrue(events.isNotEmpty())
+            assertTrue(events.toString(), events.all { it is OMSWalletSessionChangeEvent.ExpiryUpdated })
+        }
+
+    @Test
+    fun upgradingAGuestMovesEveryGuestWalletToTheEmailAndSwitchesTheSession() =
+        runBlocking {
+            val client = client()
+            val solana = client.signInAsGuest(WalletType.Solana).wallet
+            client.signOut()
+            val evm = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+
+            client.startEmailLink("User@Example.com")
+            waas.requireStepUp(guestId)
+            client.completeEmailLink(checkNotNull(waas.sentCodes["user@example.com"]))
+
+            val email = waas.emailIdentity("user@example.com")
+            assertEquals(listOf(email), waas.ownersOf(evm.id))
+            assertEquals(listOf(email), waas.ownersOf(solana.id))
+            assertEquals(evm.id, client.activeWallet?.id)
+            assertTrue(client.session?.auth is OMSWalletEmailSessionAuth)
+            assertNull(guestStore.record)
+            // The step-up was answered with a fresh device sign-in before the retry.
+            assertEquals(2, waas.requestsOf("LinkAndSwitchAccount").size)
+
+            // The upgraded session is signed by the guest key, which goes with it.
+            client.signOut()
+            assertNull(guestKey.existingCredentialId())
+        }
+
+    @Test
+    fun linkingAnEmailKeepsTheSignedInAccountAndUnlinkRemovesIt() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("first@example.com")
+            val walletId = checkNotNull(client.activeWallet).id
+
+            client.startEmailLink("second@example.com")
+            try {
+                client.completeEmailLink("000000")
+                fail("a wrong code is refused")
+            } catch (expected: OMSWalletException) {
+            }
+            client.completeEmailLink(checkNotNull(waas.sentCodes["second@example.com"]))
+
+            val accounts = client.listAccounts()
+            assertEquals(setOf("first@example.com", "second@example.com"), accounts.map { it.identity.subject }.toSet())
+            assertTrue(accounts.single { it.isCaller }.identity.subject == "first@example.com")
+            assertTrue(client.session?.auth is OMSWalletEmailSessionAuth)
+
+            client.unlinkAccount(OMSWalletIdentity(type = "email", subject = "second@example.com"))
+            assertEquals(listOf(waas.emailIdentity("first@example.com")), waas.ownersOf(walletId))
+        }
+
+    @Test
+    fun aGuestCannotRevokeItsOwnAccess() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            try {
+                client.revokeAccess(guestId)
+                fail("guest self-revoke is refused")
+            } catch (expected: OMSWalletValidationException) {
+            }
+            assertTrue(waas.requestsOf("RevokeAccess").isEmpty())
+            assertEquals(wallet.id, client.activeWallet?.id)
+        }
+
+    @Test
+    fun deletingTheGuestForgetsItsWalletAndKey() =
+        runBlocking {
+            val client = client()
+            val first = client.signInAsGuest().wallet
+            client.deleteGuestAccount()
+            assertNull(client.activeWallet)
+            assertNull(guestStore.record)
+            assertNull(guestKey.existingCredentialId())
+
+            val next = client.signInAsGuest().wallet
+            assertNotEquals(first.id, next.id)
+        }
+
+    @Test
+    fun anUnreachableGuestWalletIsReportedNotReplaced() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            client.signOut()
+            waas.reassignWallet(wallet.id, waas.emailIdentity("someone@example.com"))
+            val creates = waas.requestsOf("CreateWallet").size
+
+            try {
+                client.signInAsGuest()
+                fail("an unreachable guest wallet is an error")
+            } catch (expected: OMSWalletException) {
+                assertEquals(OMSWalletErrorCode.GuestWalletUnreachable, expected.code)
+            }
+            assertEquals(creates, waas.requestsOf("CreateWallet").size)
+            assertNull(client.activeWallet)
+            assertNotNull(guestStore.record)
+        }
+
+    @Test
+    fun aStoredGuestWalletThatWaasReportsGoneIsUnreachable() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            client.signOut()
+            waas.removeWallet(wallet.id)
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.GuestWalletUnreachable, (failure as OMSWalletException).code)
+            assertNotNull(guestStore.record)
+        }
+
+    @Test
+    fun aStoredGuestWalletThatCannotBeReadNowIsARequestErrorAndKeepsTheGuest() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            client.signOut()
+            val record = guestStore.record
+            waas.overrides["UseWallet"] = { unavailable() }
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(503, (failure as OMSWalletException).status)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertEquals(record, guestStore.record)
+            waas.overrides.remove("UseWallet")
+            assertEquals(wallet.id, client.signInAsGuest().wallet.id)
+        }
+
+    @Test
+    fun aGuestLinkFailsAndKeepsTheGuestWhenAnotherWalletCannotBeBound() =
+        runBlocking {
+            val client = client()
+            val solana = client.signInAsGuest(WalletType.Solana).wallet
+            client.signOut()
+            val evm = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val record = guestStore.record
+            waas.overrides["UseWallet"] = { request -> if (request.walletId == solana.id) unavailable() else null }
+
+            val failure = runCatching { client.startEmailLink("user@example.com") }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(503, (failure as OMSWalletException).status)
+            assertTrue(waas.requestsOf("LinkAndSwitchAccount").isEmpty())
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            assertEquals(evm.id, client.activeWallet?.id)
+            assertEquals(record, guestStore.record)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(solana.id))
+        }
+
+    @Test
+    fun aGuestLinkLeavesOutAWalletTheGuestNoLongerOwns() =
+        runBlocking {
+            val client = client()
+            val solana = client.signInAsGuest(WalletType.Solana).wallet
+            client.signOut()
+            val evm = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            // Listed at sign-in, but no longer the guest's by the time it is bound.
+            waas.overrides["UseWallet"] = { request ->
+                if (request.walletId == solana.id) FakeWaas.error("AccountNotFound", 7301, 404) else null
+            }
+
+            client.startEmailLink("user@example.com")
+            client.completeEmailLink(checkNotNull(waas.sentCodes["user@example.com"]))
+
+            assertTrue(waas.requestsOf("UseWallet").any { it.walletId == solana.id })
+            assertEquals(listOf(listOf(evm.id)), waas.requestsOf("LinkAndSwitchAccount").map { it.walletIds })
+            assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(evm.id))
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(solana.id))
+        }
+
+    @Test
+    fun aGuestLinkCoversEveryWalletTheGuestOwns() =
+        runBlocking {
+            val client = client()
+            val evm = client.signInAsGuest().wallet
+            val created = client.createWallet(WalletType.Solana).wallet
+            val imported = client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet
+            client.useWallet(evm.id)
+            assertEquals(mapOf(WalletType.Ethereum.wireValue to evm.id), guestStore.record?.walletIds)
+
+            client.startEmailLink("user@example.com")
+            client.completeEmailLink(checkNotNull(waas.sentCodes["user@example.com"]))
+
+            val linked = waas.requestsOf("LinkAndSwitchAccount").single().walletIds
+            assertEquals(setOf(evm.id, created.id, imported.id), linked.toSet())
+            val email = waas.emailIdentity("user@example.com")
+            listOf(evm, created, imported).forEach { assertEquals(listOf(email), waas.ownersOf(it.id)) }
+            assertEquals(evm.id, client.activeWallet?.id)
+        }
+
+    @Test
+    fun aGuestImportsWithTheGuestKeyAfterAnEarlierAccountSignIn() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("user@example.com")
+            client.signOut()
+            client.signInAsGuest()
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+
+            val imported = client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet
+
+            assertEquals(listOf(guestId), waas.requestsOf("GetRecipientKey").map { it.credentialId })
+            assertEquals(listOf(guestId), waas.requestsOf("ImportWallet").map { it.credentialId })
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(imported.id))
+            assertEquals(imported.id, client.activeWallet?.id)
+        }
+
+    @Test
+    fun signInAndImportHandTheEndorsementHeaderToTheAttestationCheck() =
+        runBlocking {
+            val header = "release=\"v1.4.0\", signatures=()"
+            waas.responseHeaders["X-Attestation-Endorsement"] = header
+            val checked = mutableListOf<Pair<String, String?>>()
+            val client = client(attestationCheck = { _, endorsement, path, _, _, _, _, _ -> checked += path to endorsement })
+
+            client.startEmailAuth("user@example.com")
+            client.completeEmailAuth(checkNotNull(waas.sentCodes["user@example.com"]))
+            client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32)))
+
+            assertEquals(
+                listOf("CommitVerifier", "CompleteAuth", "GetRecipientKey", "ImportWallet"),
+                checked.map { it.first.substringAfterLast('/') },
+            )
+            assertTrue(checked.toString(), checked.all { it.second == header })
+        }
+
+    @Test
+    fun aRejectedGuestCredentialFailsTheRequestWhileTheSessionSignsInAgain() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val signIns = waas.requestsOf("CompleteAuth").size
+            events.clear()
+            // WaaS ended the credential before the SDK's local expiry; a minute later, so the renewal moves the expiry.
+            waas.expireCredential(guestId)
+            clock += 60_000
+
+            val failure = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(400, (failure as OMSWalletException).status)
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            val deadline = System.currentTimeMillis() + 5_000
+            while (waas.requestsOf("CompleteAuth").size == signIns || events.isEmpty()) {
+                check(System.currentTimeMillis() < deadline) { "the guest did not sign in again" }
+                Thread.sleep(20)
+            }
+            client.signMessage(network = Network.AMOY, message = "hello")
+            assertEquals(wallet.id, client.activeWallet?.id)
+            assertTrue(events.toString(), events.all { it is OMSWalletSessionChangeEvent.ExpiryUpdated })
+        }
+
+    @Test
+    fun aRevokedGuestCredentialSignsInAgainWithTheGuestKey() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val signIns = waas.requestsOf("CompleteAuth").size
+            events.clear()
+            // WaaS revoked the credential: the background expiry read after the next call gets 7207.
+            waas.overrides["GetCredential"] = { FakeWaas.error("Unauthorized", 7207, 401) }
+            clock += 7L * 60 * 60 * 1000
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+
+            val deadline = System.currentTimeMillis() + 5_000
+            while (waas.requestsOf("CompleteAuth").size == signIns && events.none { it is OMSWalletSessionChangeEvent.Expired }) {
+                check(System.currentTimeMillis() < deadline) { "the revoked credential was not handled" }
+                Thread.sleep(20)
+            }
+            waas.overrides.remove("GetCredential")
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            client.signMessage(network = Network.AMOY, message = "hello")
+            assertEquals(wallet.id, client.activeWallet?.id)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertTrue(waas.requestsOf("CompleteAuth").size > signIns)
+            assertTrue(events.toString(), events.none { it is OMSWalletSessionChangeEvent.Expired })
+        }
+
+    @Test
+    fun aGuestExecuteRejectedForItsCredentialIsARequestErrorWithoutTxnId() =
+        runBlocking {
+            val client = client()
+            client.signInAsGuest()
+            waas.overrides["PrepareEthereumTransaction"] = {
+                MockResponse
+                    .Builder()
+                    .code(200)
+                    .body("""{"txnId":"txn-1","status":"quoted","feeOptions":[],"sponsored":true,"expiresAt":"2099-01-01T00:00:00Z"}""")
+                    .build()
+            }
+            waas.expireCredential(checkNotNull(guestKey.existingCredentialId()))
+
+            val failure =
+                runCatching {
+                    client.sendTransaction(Network.AMOY, SendTransactionRequest(to = "0x" + "ab".repeat(20), value = BigInteger.ONE))
+                }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertNull((failure as OMSWalletException).txnId)
+            assertEquals(1, waas.requestsOf("Execute").size)
+        }
+
+    @Test
+    fun aClientWithoutAnAttestationCheckRefusesToSignIn() =
+        runBlocking {
+            val client = client(attestationCheck = null)
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletAttestationException)
+            assertTrue(waas.requests.isEmpty())
+            assertNull(client.activeWallet)
+        }
+
+    @Test
+    fun anEmailSignInWithoutAGuestDoesNotNeedGuestStorage() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("user@example.com")
+            assertFalse(guestKey.hasCredential())
+            assertNull(guestStore.record)
+        }
+
+    @Test
+    fun aGuestSessionRestoredFromStorageSignsWithTheGuestKey() =
+        runBlocking {
+            val store = RecordSessionStore()
+            val wallet = client(store = store).signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            // A main key left from an earlier account sign-in must not sign the restored guest session.
+            val mainId = mainKey.credentialId()
+            assertTrue(checkNotNull(store.record).contains("\"signerSlot\":\"guest\""))
+
+            val relaunched = client(store = store)
+            assertTrue(relaunched.restorePersistedSession())
+            val before = waas.requests.size
+            relaunched.signMessage(network = Network.AMOY, message = "hello")
+
+            assertEquals(OMSWalletGuestSessionAuth, relaunched.session?.auth)
+            assertEquals(wallet.id, relaunched.activeWallet?.id)
+            // A background credential read after restore may also be signed; every request must use the guest key.
+            val signed = synchronized(waas.requests) { waas.requests.drop(before) }
+            assertTrue(signed.toString(), signed.any { it.method == "SignMessage" })
+            assertEquals(listOf(guestId), signed.map { it.credentialId }.distinct())
+            assertNotEquals(guestId, mainId)
+        }
+
+    @Test
+    fun aStoredGuestSessionForAnotherKeyIsClearedWithoutARequest() =
+        runBlocking {
+            val store = RecordSessionStore()
+            client(store = store).signInAsGuest()
+            val storedSigner = checkNotNull(store.load()).signerAddress
+            // The guest key was replaced, for example after the Keystore entry was lost.
+            guestKey.clear()
+            assertNotEquals(storedSigner, guestKey.credentialId())
+            val before = waas.requests.size
+
+            val relaunched = client(store = store)
+
+            assertFalse(relaunched.restorePersistedSession())
+            assertNull(store.record)
+            assertNull(relaunched.session)
+            assertEquals(before, waas.requests.size)
+        }
+}
+
+/** Keeps the session as the encoded record, as the Android store does, so a restore decodes it. */
+private class RecordSessionStore : OMSWalletSessionMetadataStore {
+    var record: String? = null
+
+    override fun load(): OMSWalletSessionSnapshot? = record?.let(PersistedSessionRecord::decode)
+
+    override fun save(snapshot: OMSWalletSessionSnapshot) {
+        record = PersistedSessionRecord.encode(snapshot)
+    }
+
+    override fun clear() {
+        record = null
+    }
+}
+
+/** A key per sign-in: [clear] drops it and the next [credentialId] makes a new one. */
+internal class FakeKeySigner(
+    private val tag: Int,
+) : CredentialSigner {
+    override val signingAlgorithm: WalletSigningAlgorithm = WalletSigningAlgorithm.ECDSA_P256_SHA256
+    private var current: String? = null
+    private var generation = 0
+    private var nonce = 1_700_000_000L
+
+    @Synchronized
+    override fun credentialId(): String =
+        current ?: run {
+            generation += 1
+            ("0x04" + "%02x".format(tag).repeat(63) + "%02x".format(generation)).also { current = it }
+        }
+
+    @Synchronized
+    override fun existingCredentialId(): String? = current
+
+    @Synchronized
+    override fun nextNonce(): String = (++nonce).toString()
+
+    override fun sign(preimage: String): String = TEST_SIGNATURE
+
+    @Synchronized
+    override fun hasCredential(): Boolean = current != null
+
+    @Synchronized
+    override fun clear() {
+        current = null
+    }
+}
+
+internal class InMemoryGuestAccountStore(
+    var record: GuestAccountRecord? = null,
+) : GuestAccountStore {
+    override fun load(): GuestAccountRecord? = record
+
+    override fun save(record: GuestAccountRecord) {
+        this.record = record
+    }
+
+    override fun clear() {
+        record = null
+    }
+}

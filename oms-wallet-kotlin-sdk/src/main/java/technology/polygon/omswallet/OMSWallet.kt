@@ -6,15 +6,19 @@ import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
+import technology.polygon.omswallet.storage.AndroidGuestAccountStore
 import technology.polygon.omswallet.storage.AndroidOidcRedirectAuthStore
 import technology.polygon.omswallet.storage.AndroidSessionMetadataStore
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.wallet.AndroidForegroundRunner
 import technology.polygon.omswallet.wallet.AndroidKeystoreP256CredentialSigner
 import technology.polygon.omswallet.wallet.CredentialSigner
+import technology.polygon.omswallet.wallet.EnclaveAttestationCheck
 import technology.polygon.omswallet.wallet.ForegroundRunner
+import technology.polygon.omswallet.wallet.GuestAccountStore
 import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
+import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletClient
 import java.net.URI
 import java.security.MessageDigest
@@ -34,8 +38,11 @@ class OMSWallet private constructor(
     sessionStore: OMSWalletSessionMetadataStore?,
     oidcRedirectAuthStore: OidcRedirectAuthStore?,
     credentialSigner: CredentialSigner?,
+    guestCredentialSigner: CredentialSigner?,
+    guestAccountStore: GuestAccountStore?,
     projectScopeKey: String?,
     walletImportTrustedPcr0s: Set<String>?,
+    attestationCheck: WaasAttestationCheck?,
     foregroundRunner: ForegroundRunner,
 ) {
     private val resolvedProjectId: String = projectId ?: parsePublishableKey(publishableKey).projectId
@@ -54,8 +61,11 @@ class OMSWallet private constructor(
             sessionStore = sessionStore,
             oidcRedirectAuthStore = oidcRedirectAuthStore,
             credentialSigner = credentialSigner,
+            guestCredentialSigner = guestCredentialSigner,
+            guestAccountStore = guestAccountStore,
             projectScopeKey = projectScopeKey,
             walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+            attestationCheck = attestationCheck,
             foregroundRunner = foregroundRunner,
         )
 
@@ -77,11 +87,21 @@ class OMSWallet private constructor(
      * The metadata store can restore completed wallet/session state, but it
      * cannot authorize wallet API requests. Request authorization uses a
      * separate non-extractable Android Keystore P-256 credential.
+     *
+     * [attestationPolicy] selects what must accept the enclave's measurement (PCR0) during sign-in
+     * and wallet import; see [OMSWalletAttestationPolicy]. This SDK version ships no trusted third
+     * party keys, so [OMSWalletAttestationPolicy.Council] and [OMSWalletAttestationPolicy.Both]
+     * throw [OMSWalletValidationException] in every environment; they never fall back to
+     * [OMSWalletAttestationPolicy.Pinned].
+     *
+     * @throws OMSWalletValidationException when [publishableKey] is invalid or the environment has
+     * too few trusted third parties for [attestationPolicy].
      */
     constructor(
         context: Context,
         publishableKey: String,
         okHttpClient: OkHttpClient = OkHttpClient(),
+        attestationPolicy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
     ) : this(
         publishableKey = publishableKey,
         projectId = projectIdFromPublishableKey(publishableKey),
@@ -104,8 +124,21 @@ class OMSWallet private constructor(
                 alias = scopedCredentialKeyAlias(publishableKey),
                 nonceStoreName = scopedCredentialNonceStoreName(publishableKey),
             ),
+        // The guest key has its own alias and nonces: signing in or out never replaces it.
+        guestCredentialSigner =
+            AndroidKeystoreP256CredentialSigner(
+                context = context.applicationContext,
+                alias = scopedCredentialKeyAlias(publishableKey) + GUEST_KEY_SUFFIX,
+                nonceStoreName = scopedCredentialNonceStoreName(publishableKey) + GUEST_KEY_SUFFIX,
+            ),
+        guestAccountStore =
+            AndroidGuestAccountStore(
+                context = context.applicationContext,
+                fileName = scopedGuestAccountFileName(publishableKey),
+            ),
         projectScopeKey = scopedSessionSuffix(publishableKey),
-        walletImportTrustedPcr0s = parsePublishableKey(publishableKey).walletImportTrustedPcr0s,
+        walletImportTrustedPcr0s = null,
+        attestationCheck = attestationCheckFor(publishableKey, attestationPolicy),
         foregroundRunner = AndroidForegroundRunner(),
     )
 
@@ -120,8 +153,12 @@ class OMSWallet private constructor(
             sessionStore: OMSWalletSessionMetadataStore? = null,
             oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
             credentialSigner: CredentialSigner? = null,
+            guestCredentialSigner: CredentialSigner? = null,
+            guestAccountStore: GuestAccountStore? = null,
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
+            attestationCheck: WaasAttestationCheck? = null,
+            attestationPolicy: OMSWalletAttestationPolicy? = null,
             foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
         ): OMSWallet =
             OMSWallet(
@@ -133,10 +170,34 @@ class OMSWallet private constructor(
                 sessionStore = sessionStore,
                 oidcRedirectAuthStore = oidcRedirectAuthStore,
                 credentialSigner = credentialSigner,
+                guestCredentialSigner = guestCredentialSigner,
+                guestAccountStore = guestAccountStore,
                 projectScopeKey = projectScopeKey,
                 walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+                attestationCheck = attestationCheck ?: attestationPolicy?.let { attestationCheckFor(publishableKey, it) },
                 foregroundRunner = foregroundRunner,
             )
+
+        /**
+         * The attestation check sign-in and wallet import share for [publishableKey]'s environment.
+         * A council policy needs as many shipped trusted third parties as the environment's
+         * threshold; with fewer it is refused here rather than at the first sign-in.
+         */
+        @JvmSynthetic
+        internal fun attestationCheckFor(
+            publishableKey: String,
+            policy: OMSWalletAttestationPolicy,
+        ): WaasAttestationCheck {
+            val parsed = parsePublishableKey(publishableKey)
+            val endorsement = parsed.endorsement
+            if (policy != OMSWalletAttestationPolicy.Pinned && (endorsement == null || endorsement.ttps.size < endorsement.threshold)) {
+                throw OMSWalletValidationException(
+                    message =
+                        "attestationPolicy $policy needs trusted third parties this SDK version does not ship for this environment.",
+                )
+            }
+            return EnclaveAttestationCheck(parsed.walletImportTrustedPcr0s, policy, endorsement)
+        }
 
         private fun projectIdFromPublishableKey(publishableKey: String): String = parsePublishableKey(publishableKey).projectId
 
@@ -151,6 +212,14 @@ class OMSWallet private constructor(
 
         private fun scopedCredentialNonceStoreName(publishableKey: String): String =
             scopedCredentialNonceStoreName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
+
+        private const val GUEST_KEY_SUFFIX = "-guest"
+
+        private fun scopedGuestAccountFileName(publishableKey: String): String =
+            "oms-wallet-guest-${scopedSessionSuffix(
+                projectIdFromPublishableKey(publishableKey),
+                environmentFromPublishableKey(publishableKey),
+            )}.json"
 
         private fun scopedOidcRedirectAuthFileName(publishableKey: String): String =
             scopedOidcRedirectAuthFileName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))

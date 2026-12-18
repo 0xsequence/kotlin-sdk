@@ -11,6 +11,8 @@ import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
+import technology.polygon.omswallet.wallet.EndorsementConfig
 import technology.polygon.omswallet.wallet.TEST_CREDENTIAL_ID
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
 import technology.polygon.omswallet.wallet.TrackingCredentialSigner
@@ -28,34 +30,22 @@ class OMSWalletTest {
                 Triple(
                     "pk_stg_sdbx_project_key",
                     "https://sandbox-api.stg.polygon-dev.technology",
-                    setOf(
-                        "3d21c70519a0ea3d5e6af43c5323234d90755d1ca08431064bd9687ddde4a4788a0a4736701513eee6008f1ec17e0d23",
-                        "67fe2a7e9254ad246dc504510279b7bfdc15b1e20ad0fc2ae0634059e60cf03db6d09415fb40a6cab5404ddecdf1b521",
-                    ),
+                    setOf("982d091f57a360e79219dfdd5fcb469318766702127cc546eee8bd7b5e275c99ab12ebc3dba91d01e8de6bc862761485"),
                 ),
                 Triple(
                     "pk_stg_live_project_key",
                     "https://api.stg.polygon-dev.technology",
-                    setOf(
-                        "3d21c70519a0ea3d5e6af43c5323234d90755d1ca08431064bd9687ddde4a4788a0a4736701513eee6008f1ec17e0d23",
-                        "67fe2a7e9254ad246dc504510279b7bfdc15b1e20ad0fc2ae0634059e60cf03db6d09415fb40a6cab5404ddecdf1b521",
-                    ),
+                    setOf("982d091f57a360e79219dfdd5fcb469318766702127cc546eee8bd7b5e275c99ab12ebc3dba91d01e8de6bc862761485"),
                 ),
                 Triple(
                     "pk_sdbx_project_key",
                     "https://sandbox-api.polygon.technology",
-                    setOf(
-                        "66d0d20073ec8549b6eb1cd3cd53311495225ec79d68f168ab734b24a69a8ed0f890f85ff31d5f0a79486a4e3a303b3c",
-                        "3b5bd9130a7f27fa7ad17aecfe9d622cfc4e853c2488adaabb6ee9f31bcab218d25337d7d269b00967465bd5cae97f9e",
-                    ),
+                    setOf("c2f51e0dfe9032b98e6d8ce242aeafde599bb10b3814a1b399c50c30700cd09632da5f9f097f2c4626f8a1a2f66905a9"),
                 ),
                 Triple(
                     "pk_live_project_key",
                     "https://api.polygon.technology",
-                    setOf(
-                        "66d0d20073ec8549b6eb1cd3cd53311495225ec79d68f168ab734b24a69a8ed0f890f85ff31d5f0a79486a4e3a303b3c",
-                        "3b5bd9130a7f27fa7ad17aecfe9d622cfc4e853c2488adaabb6ee9f31bcab218d25337d7d269b00967465bd5cae97f9e",
-                    ),
+                    setOf("c2f51e0dfe9032b98e6d8ce242aeafde599bb10b3814a1b399c50c30700cd09632da5f9f097f2c4626f8a1a2f66905a9"),
                 ),
             )
 
@@ -69,8 +59,18 @@ class OMSWalletTest {
                     tronIndexerGatewayUrl = "$apiUrl/v1/TronIndexerGateway/",
                     walletImportTrustedPcr0s = walletImportPcr0s,
                 ),
-                parsePublishableKey(publishableKey),
+                parsePublishableKey(publishableKey).copy(endorsement = null),
             )
+        }
+        // Endorsement thresholds and release suffixes are constants; no trusted third party keys ship yet.
+        listOf("pk_dev_sdbx_project_key", "pk_dev_live_project_key").forEach { key ->
+            assertEquals(null, parsePublishableKey(key).endorsement)
+        }
+        listOf("pk_stg_sdbx_project_key", "pk_stg_live_project_key").forEach { key ->
+            assertEquals(EndorsementConfig(emptyList(), threshold = 1, releaseSuffix = "+next"), parsePublishableKey(key).endorsement)
+        }
+        listOf("pk_sdbx_project_key", "pk_live_project_key").forEach { key ->
+            assertEquals(EndorsementConfig(emptyList(), threshold = 2, releaseSuffix = ""), parsePublishableKey(key).endorsement)
         }
     }
 
@@ -84,6 +84,7 @@ class OMSWalletTest {
                 )
                 val sdk =
                     OMSWallet.createForTesting(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_live_project_key",
                         environment =
                             OMSWalletEnvironment(
@@ -124,6 +125,7 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -151,6 +153,7 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),

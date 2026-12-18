@@ -22,6 +22,7 @@ class OMSWallet {
         context: Context,
         publishableKey: String,
         okHttpClient: OkHttpClient = OkHttpClient(),
+        attestationPolicy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
     )
 }
 ```
@@ -63,6 +64,31 @@ data class OMSWalletOidcSessionAuth(
     val providerLabel: String?,
     override val email: String?,
 ) : OMSWalletSessionAuth
+```
+
+### `OMSWalletOAuth2SessionAuth`
+
+Signed in through an OAuth 2.0 provider that issues no ID token, such as X.
+
+```kotlin
+data class OMSWalletOAuth2SessionAuth(
+    val issuer: String,
+    val provider: String?,
+    val providerLabel: String?,
+    /** The provider's confirmed email; X has none for accounts without one. */
+    override val email: String?,
+) : OMSWalletSessionAuth
+```
+
+### `OMSWalletGuestSessionAuth`
+
+A guest signed in with this device's guest key (see `WalletClient.signInAsGuest`). It has no
+email.
+
+```kotlin
+data object OMSWalletGuestSessionAuth : OMSWalletSessionAuth {
+    override val email: String?
+}
 ```
 
 ### `OMSWalletSession`
@@ -242,6 +268,14 @@ enum class WalletImportCipherSuite(
     X25519Sha256ChaCha20Poly1305("x25519-sha256-chacha20poly1305"),
     P256Sha256Aes256Gcm("p256-sha256-aes256gcm"),
     P256Sha256ChaCha20Poly1305("p256-sha256-chacha20poly1305"),
+    /**
+     * HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: the suite `importWallet` seals with.
+     */
+    MlKem768X25519Sha256Aes256Gcm("mlkem768-x25519-sha256-aes256gcm"),
+    /**
+     * HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305.
+     */
+    MlKem768X25519Sha256ChaCha20Poly1305("mlkem768-x25519-sha256-chacha20poly1305"),
 }
 ```
 
@@ -407,11 +441,19 @@ sealed interface SmartSessionGrant
 
 ### `SmartSessionGrant.NativeTransfer`
 
+Native value transfers to `to`, which share one native budget of `limit`. A null `to` allows
+any recipient. A session has at most one native transfer grant.
+
 ```kotlin
 data class NativeTransfer(
-    val to: String,
+    val to: List<String>? = null,
     val limit: BigInteger,
-) : SmartSessionGrant
+) : SmartSessionGrant {
+    /**
+     * Native value transfers to the single recipient `to`.
+     */
+    constructor(to: String, limit: BigInteger)
+}
 ```
 
 ### `SmartSessionGrant.Erc20Transfer`
@@ -423,6 +465,134 @@ data class Erc20Transfer(
     val limit: BigInteger,
     val cumulative: Boolean? = null,
 ) : SmartSessionGrant
+```
+
+### `SmartSessionGrant.ContractCall`
+
+Calls of one method on contract `to`, pinned by its ABI `signature`, with optional parameter constraints.
+
+```kotlin
+data class ContractCall(
+    val to: String,
+    /** The method as an ABI signature, for example `transfer(address to,uint256 amount)`. */
+    val signature: String,
+    val params: List<ContractCallParamConstraint>? = null,
+) : SmartSessionGrant
+```
+
+### `SmartSessionGrant.TypedDataSign`
+
+EIP-712 signatures of `primaryType` messages in `domain`.
+
+```kotlin
+data class TypedDataSign(
+    val domain: TypedDataDomainPin,
+    /** The EIP-712 `types` object, without `EIP712Domain`. */
+    val types: JsonElement,
+    val primaryType: String,
+    val fields: List<TypedDataFieldConstraint>? = null,
+    /** Lifetime signature count. */
+    val maxUses: UInt? = null,
+    val window: SmartSessionUsageWindow? = null,
+) : SmartSessionGrant
+```
+
+### `SmartSessionGrant.Unknown`
+
+A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
+`authorizeRemoteAccess`.
+
+```kotlin
+data object Unknown : SmartSessionGrant
+```
+
+### `SmartSessionRuleOperation`
+
+How a smart-session constraint compares a value with the one it pins.
+
+```kotlin
+enum class SmartSessionRuleOperation(
+    val wireValue: String,
+) {
+    Equal("equal"),
+    NotEqual("notEqual"),
+    Gte("gte"),
+    Lte("lte"),
+}
+```
+
+### `ContractCallParamConstraint`
+
+A constraint on one ABI parameter of a `SmartSessionGrant.ContractCall` grant.
+
+```kotlin
+data class ContractCallParamConstraint(
+    /** The parameter's name in the grant's signature. */
+    val name: String,
+    /** Its ABI type: `address`, `bool`, `bytes32` or `uintN`. */
+    val type: String,
+    val operation: SmartSessionRuleOperation,
+    /** Decimal for `uintN`, `0x` hex for `address` and `bytes32`, `true` or `false` for `bool`. */
+    val value: String,
+    /** Sums the parameter over the session's calls instead of checking each call; `SmartSessionRuleOperation.Lte` only. */
+    val cumulative: Boolean? = null,
+)
+```
+
+### `TypedDataFieldConstraint`
+
+A constraint on one field of an EIP-712 message signed under a `SmartSessionGrant.TypedDataSign` grant.
+
+```kotlin
+data class TypedDataFieldConstraint(
+    /** Dotted path into the message. */
+    val path: String,
+    val operation: SmartSessionRuleOperation,
+    val value: String,
+    /** Sums the field over the grant's signatures (per window, with one); `SmartSessionRuleOperation.Lte` only. */
+    val cumulative: Boolean? = null,
+)
+```
+
+### `TypedDataDomainPin`
+
+The EIP-712 domain a `SmartSessionGrant.TypedDataSign` grant pins. A null field means the domain
+has no such field; it is not a wildcard.
+
+```kotlin
+data class TypedDataDomainPin(
+    val name: String? = null,
+    val version: String? = null,
+    val chainId: Long,
+    val verifyingContract: String? = null,
+    /** 32 bytes as `0x` hex. */
+    val salt: String? = null,
+)
+```
+
+### `SmartSessionUsageWindow`
+
+Anchored windows of `durationSeconds` from `start`, each allowing `maxUses` signatures.
+
+```kotlin
+data class SmartSessionUsageWindow(
+    /** ISO-8601 start of the first window, which is also the earliest signing time. */
+    val start: String,
+    val durationSeconds: UInt,
+    val maxUses: UInt,
+)
+```
+
+### `SmartSessionWindowUsage`
+
+Usage in the current window of a windowed `SmartSessionGrant.TypedDataSign` grant.
+
+```kotlin
+data class SmartSessionWindowUsage(
+    val index: ULong,
+    val uses: UInt,
+    val used: BigInteger? = null,
+)
 ```
 
 ### `AccessGrantType`
@@ -443,6 +613,12 @@ Direct or remote credential access associated with a wallet.
 ```kotlin
 sealed interface AccessGrant {
     val credential: WalletCredential
+
+    /**
+     * The identity accountable for the entry: for a direct credential the identity that obtained
+     * the binding, for a session the owner that authorized it. Null on older entries.
+     */
+    val identity: OMSWalletIdentity?
 }
 ```
 
@@ -451,6 +627,7 @@ sealed interface AccessGrant {
 ```kotlin
 data class Direct(
     override val credential: WalletCredential,
+    override val identity: OMSWalletIdentity? = null,
 ) : AccessGrant
 ```
 
@@ -462,6 +639,7 @@ data class Remote(
     val sessionId: String,
     val metadata: RemoteCredentialMetadata,
     val grants: List<SmartSessionGrant>,
+    override val identity: OMSWalletIdentity? = null,
 ) : AccessGrant
 ```
 
@@ -510,7 +688,12 @@ Current usage for one bounded smart-session grant.
 ```kotlin
 data class SmartSessionGrantUsage(
     val grant: SmartSessionGrant,
+    /** The cumulative amount used, for a grant with a cumulative limit or constraint. */
     val used: BigInteger? = null,
+    /** Signatures made under a `SmartSessionGrant.TypedDataSign` grant. */
+    val uses: UInt? = null,
+    /** The current window of a `SmartSessionGrant.TypedDataSign` grant with one. */
+    val window: SmartSessionWindowUsage? = null,
 )
 ```
 
@@ -529,7 +712,30 @@ data class CustomOidcProviderConfig(
     val scopes: List<String> = emptyList(),
     val authorizeParams: Map<String, String> = emptyMap(),
     val authMode: OidcAuthMode = OidcAuthMode.AuthCodePKCE,
-)
+    /**
+     * `OAuthIdentityType.OAuth2` for a provider that issues no ID token, such as X: WaaS reads the
+     * identity from the provider's user endpoint. Defaults to `OAuthIdentityType.Oidc`.
+     */
+    val identityType: OAuthIdentityType = OAuthIdentityType.Oidc,
+) {
+    companion object {
+        /**
+         * Issuer of the `xOAuth` provider.
+         */
+        const val X_ISSUER: String = "https://x.com"
+
+        /**
+         * Sign in with X through your own X app. Register `providerRedirectUri` as the app's callback
+         * URL, and configure the app's client ID and secret for the project. X expires the
+         * authorization code 30 seconds after the redirect, so complete the sign-in as soon as the
+         * callback arrives. X reports an email only for accounts with a confirmed one.
+         */
+        fun xOAuth(
+            clientId: String,
+            providerRedirectUri: String,
+        ): CustomOidcProviderConfig
+    }
+}
 ```
 
 ### `OmsRelayOidcProvider`
@@ -563,6 +769,20 @@ enum class OidcAuthMode {
     AuthCode,
     @SerialName("auth-code-pkce")
     AuthCodePKCE,
+}
+```
+
+### `OAuthIdentityType`
+
+How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
+
+```kotlin
+@Serializable
+enum class OAuthIdentityType {
+    @SerialName("oidc")
+    Oidc,
+    @SerialName("oauth2")
+    OAuth2,
 }
 ```
 
@@ -1018,6 +1238,136 @@ suspend fun revokeAccess(
 ): Unit
 ```
 
+### `OMSWalletIdentity`
+
+An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
+
+```kotlin
+data class OMSWalletIdentity(
+    /** `email`, `oidc`, `oauth2` or `device`. */
+    val type: String,
+    /** The issuer of an `oidc` or `oauth2` identity. */
+    val issuer: String? = null,
+    val subject: String,
+)
+```
+
+### `LinkedAccount`
+
+An identity linked to a wallet. Every linked identity has full owner rights on it.
+
+```kotlin
+data class LinkedAccount(
+    val identity: OMSWalletIdentity,
+    val walletId: String,
+    val email: String? = null,
+    /** ISO-8601 time the identity was linked; WaaS reports the zero time for accounts older than the field. */
+    val linkedAt: String,
+    /** Whether this is the signed-in identity. */
+    val isCaller: Boolean,
+)
+```
+
+### `WalletClient.signInAsGuest`
+
+Signs in as a guest, with no account: WaaS identifies the guest by a key kept on this device
+in its own Android Keystore slot, apart from the session key. The guest's wallet of
+`walletType` is used again on later guest sign-ins on this device; a new one is created the
+first time.
+
+```kotlin
+suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult
+```
+
+### `WalletClient.deleteGuestAccount`
+
+Discards the guest: ends a guest session, deletes the guest key and forgets the guest's
+wallets, which nobody can reach afterwards unless an account was linked to them. After an
+upgrade the guest key signs the linked account's session and is deleted when that session
+ends instead.
+
+```kotlin
+suspend fun deleteGuestAccount(): Unit
+```
+
+### `WalletClient.listAccounts`
+
+The identities linked to the active wallet, the signed-in one marked `LinkedAccount.isCaller`.
+
+```kotlin
+suspend fun listAccounts(): List<LinkedAccount>
+```
+
+### `WalletClient.startEmailLink`
+
+Sends a one-time code to `email` to link it to the active wallet; pass the code to
+`completeEmailLink`. Linking needs a sign-in less than 10 minutes old: `OMS_STEP_UP_REQUIRED`
+otherwise, after which the user signs in again. A guest signs in again by itself.
+
+```kotlin
+suspend fun startEmailLink(email: String): Unit
+```
+
+### `WalletClient.completeEmailLink`
+
+Links the email `startEmailLink` sent `code` to. The signed-in identity stays signed in; a
+guest session switches to the email account.
+
+```kotlin
+suspend fun completeEmailLink(code: String): Unit
+```
+
+### `WalletClient.linkOidcIdToken`
+
+Links the identity of an app-provided OIDC ID token to the active wallet, like
+`signInWithOidcIdToken` verifies it for sign-in. A guest session switches to that account.
+
+```kotlin
+suspend fun linkOidcIdToken(
+    idToken: String,
+    issuer: String,
+    audience: String,
+): Unit
+```
+
+### `WalletClient.startOidcRedirectLink`
+
+Starts a redirect that links the provider account to the active wallet; pass the callback
+URL to `handleOidcRedirectLinkCallback`.
+
+```kotlin
+suspend fun startOidcRedirectLink(
+    provider: OmsRelayOidcProvider,
+    omsRelayReturnUri: String,
+    loginHint: String? = null,
+): StartOidcRedirectAuthResult
+
+suspend fun startOidcRedirectLink(
+    provider: CustomOidcProviderConfig,
+    loginHint: String? = null,
+    authorizeParams: Map<String, String> = emptyMap(),
+): StartOidcRedirectAuthResult
+```
+
+### `WalletClient.handleOidcRedirectLinkCallback`
+
+Completes a redirect `startOidcRedirectLink` started. Returns false when `callbackUrl` is not
+that redirect's callback. A guest session switches to the linked account.
+
+```kotlin
+suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean
+```
+
+### `WalletClient.unlinkAccount`
+
+Removes `identity`'s access to the active wallet. The signed-in identity cannot unlink itself,
+and a guest cannot unlink anyone. Sessions of that identity already signed in keep their access
+until they end; revoke them with `listAccess` and `revokeAccess`.
+
+```kotlin
+suspend fun unlinkAccount(identity: OMSWalletIdentity): Unit
+```
+
 ## Transactions and signing
 
 ### `TransactionMode`
@@ -1361,6 +1711,7 @@ suspend fun sendTronTransaction(
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
+    maxBurn: BigInteger? = null,
 ): SendTransactionResponse
 ```
 
@@ -1397,6 +1748,7 @@ suspend fun callTronContract(
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
+    maxBurn: BigInteger? = null,
 ): SendTransactionResponse
 ```
 
@@ -2183,6 +2535,29 @@ enum class OMSWalletErrorCode(
     StorageError("OMS_STORAGE_ERROR"),
     AttestationVerificationFailed("OMS_ATTESTATION_VERIFICATION_FAILED"),
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
+    /**
+     * WaaS answered `PreconditionFailed` (7206) to a wallet create, claim or import. WaaS stores the
+     * wallet before it grants the session access to it, so the wallet may exist: list the wallets
+     * before trying again.
+     */
+    WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
+    /**
+     * Linking and unlinking need a sign-in less than 10 minutes old (WaaS `StepUpRequired`, 7209).
+     */
+    StepUpRequired("OMS_STEP_UP_REQUIRED"),
+    /**
+     * The wallet's guard co-signer refused the request (WaaS `GuardRejected`, 7315).
+     */
+    GuardRejected("OMS_GUARD_REJECTED"),
+    /**
+     * The wallet's guard co-signer could not be reached (WaaS `GuardUnavailable`, 7316); retry later.
+     */
+    GuardUnavailable("OMS_GUARD_UNAVAILABLE"),
+    /**
+     * WaaS reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
+     * longer the guest's (`AccountNotFound`, 7301).
+     */
+    GuestWalletUnreachable("OMS_GUEST_WALLET_UNREACHABLE"),
 }
 ```
 
@@ -2207,7 +2582,9 @@ enum class OMSWalletOperation(
     WalletClaimWallet("wallet.claimWallet"),
     WalletAuthorizeRemoteAccess("wallet.authorizeRemoteAccess"),
     WalletCompleteEmailAuth("wallet.completeEmailAuth"),
+    WalletCompleteEmailLink("wallet.completeEmailLink"),
     WalletCreateWallet("wallet.createWallet"),
+    WalletDeleteGuestAccount("wallet.deleteGuestAccount"),
     WalletImportWallet("wallet.importWallet"),
     WalletGetImportRecipientKey("wallet.getWalletImportRecipientKey"),
     WalletImportEncryptedWallet("wallet.importEncryptedWallet"),
@@ -2216,6 +2593,7 @@ enum class OMSWalletOperation(
     WalletGetRemoteAccessSession("wallet.getRemoteAccessSession"),
     WalletGetRemoteAccessSessionUsage("wallet.getRemoteAccessSessionUsage"),
     WalletHandleOidcRedirectCallback("wallet.handleOidcRedirectCallback"),
+    WalletHandleOidcRedirectLinkCallback("wallet.handleOidcRedirectLinkCallback"),
     WalletGetTransactionStatus("wallet.getTransactionStatus"),
     WalletIsValidMessageSignature("wallet.isValidMessageSignature"),
     WalletIsValidSolanaMessageSignature("wallet.isValidSolanaMessageSignature"),
@@ -2223,14 +2601,17 @@ enum class OMSWalletOperation(
     WalletIsValidTronMessageSignature("wallet.isValidTronMessageSignature"),
     WalletIsValidTronTypedDataSignature("wallet.isValidTronTypedDataSignature"),
     WalletInspectRemoteCredential("wallet.inspectRemoteCredential"),
+    WalletLinkOidcIdToken("wallet.linkOidcIdToken"),
     WalletListAccess("wallet.listAccess"),
     WalletListAccessPage("wallet.listAccessPage"),
     WalletListAccessPages("wallet.listAccessPages"),
+    WalletListAccounts("wallet.listAccounts"),
     WalletListWallets("wallet.listWallets"),
     WalletRevokeAccess("wallet.revokeAccess"),
     WalletSendTransaction("wallet.sendTransaction"),
     WalletSendSolanaTransfer("wallet.sendSolanaTransfer"),
     WalletSendTronTransaction("wallet.sendTronTransaction"),
+    WalletSignInAsGuest("wallet.signInAsGuest"),
     WalletSignInWithOidcIdToken("wallet.signInWithOidcIdToken"),
     WalletSignMessage("wallet.signMessage"),
     WalletSignSolanaMessage("wallet.signSolanaMessage"),
@@ -2239,8 +2620,11 @@ enum class OMSWalletOperation(
     WalletSignTronMessage("wallet.signTronMessage"),
     WalletSignTronTypedData("wallet.signTronTypedData"),
     WalletStartEmailAuth("wallet.startEmailAuth"),
+    WalletStartEmailLink("wallet.startEmailLink"),
     WalletStartOidcRedirectAuth("wallet.startOidcRedirectAuth"),
+    WalletStartOidcRedirectLink("wallet.startOidcRedirectLink"),
     WalletTransactionStatus("wallet.transactionStatus"),
+    WalletUnlinkAccount("wallet.unlinkAccount"),
     WalletUseWallet("wallet.useWallet"),
 }
 ```
@@ -2385,6 +2769,28 @@ class OMSWalletAttestationException(
     message: String,
     cause: Throwable? = null,
 ) : OMSWalletException
+```
+
+### `OMSWalletAttestationPolicy`
+
+What must accept the measurement (PCR0) of the enclave that answers sign-in and wallet import.
+
+```kotlin
+enum class OMSWalletAttestationPolicy {
+    /**
+     * The PCR0 is one of the measurements this SDK version ships. The default.
+     */
+    Pinned,
+    /**
+     * The response carries signatures over that PCR0 by enough of the trusted third parties whose
+     * keys this SDK version ships: two in Production, one in Staging. Development has none.
+     */
+    Council,
+    /**
+     * Each of `Pinned` and `Council`.
+     */
+    Both,
+}
 ```
 
 ### `formatUnits`

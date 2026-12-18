@@ -18,6 +18,11 @@ internal data class OMSWalletSessionSnapshot(
     val pendingWalletType: WalletType? = null,
     /** WaaS's idle window and lifetime ceiling for this credential; null when unknown. */
     val expiryBounds: OMSWalletSessionExpiryBounds? = null,
+    /**
+     * Whether the guest key signs this session (persisted as `signerSlot: "guest"`). Only the
+     * persisted record carries it; the live signer slot is the source of truth in memory.
+     */
+    val guestSigner: Boolean = false,
 ) {
     val walletId: String? get() = wallet?.id
 
@@ -263,6 +268,25 @@ internal class OMSWalletSessionStateMachine {
                     is SessionState.AwaitingWalletSelection -> current.copy(expiresAt = expiresAt)
                     else -> return@synchronized null
                 }
+            state.snapshot()
+        }
+
+    /**
+     * Replaces the active session's credential details after the same key signed in again (a guest
+     * re-auth, or a guest switched to a linked account) without bumping the revision: the key and
+     * wallet are unchanged, so in-flight operations keep their session ownership. Returns null when
+     * [requiredRevision] is stale or no wallet is active.
+     */
+    fun replaceCredential(
+        expiresAt: String,
+        auth: OMSWalletSessionAuth,
+        expiryBounds: OMSWalletSessionExpiryBounds?,
+        requiredRevision: Long,
+    ): OMSWalletSessionSnapshot? =
+        synchronized(lock) {
+            if (revision != requiredRevision) return@synchronized null
+            val current = state as? SessionState.ActiveSession ?: return@synchronized null
+            state = current.copy(expiresAt = expiresAt, auth = auth, expiryBounds = expiryBounds)
             state.snapshot()
         }
 

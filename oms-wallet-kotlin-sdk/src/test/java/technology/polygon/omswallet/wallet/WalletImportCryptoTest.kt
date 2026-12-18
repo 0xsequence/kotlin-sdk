@@ -4,8 +4,6 @@ import com.upokecenter.cbor.CBORObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.bouncycastle.crypto.hpke.HPKE
-import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -281,19 +279,6 @@ class WalletImportCryptoTest {
                 nowMillis = Instant.parse(field("now")).toEpochMilli(),
             )
         }
-    }
-
-    @Test
-    fun p256HpkeCiphertextOpensWithStandardBouncyCastleReceiver() {
-        val hpke = HPKE(HPKE.mode_base, HPKE.kem_P256_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
-        val recipient = hpke.generatePrivateKey()
-        val spki = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(recipient.public).encoded
-        val plaintext = ("0x" + "11".repeat(32)).toByteArray()
-
-        val (encapsulation, ciphertext) = WalletImportCrypto.sealP256Aes256Gcm(spki, plaintext)
-        val opened = hpke.open(encapsulation, recipient, byteArrayOf(), byteArrayOf(), ciphertext, null, null, null)
-
-        assertArrayEquals(plaintext, opened)
     }
 
     private fun verifySyntheticAttestation(

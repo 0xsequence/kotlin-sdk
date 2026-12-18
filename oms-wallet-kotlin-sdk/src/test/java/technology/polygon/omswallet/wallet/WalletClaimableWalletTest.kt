@@ -379,6 +379,7 @@ class WalletClaimableWalletTest {
 
     private fun createClient(store: InMemorySessionStore): WalletClient =
         WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment =

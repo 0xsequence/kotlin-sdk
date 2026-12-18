@@ -79,6 +79,7 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey)
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment(),
@@ -119,6 +120,7 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey, now = { clock.get() })
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment(),
@@ -161,6 +163,7 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey, now = { clock.get() })
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment(),
@@ -201,6 +204,7 @@ class SignedRequestOrderingTest {
     ): WalletClient =
         WalletClient
             .create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = environment(),

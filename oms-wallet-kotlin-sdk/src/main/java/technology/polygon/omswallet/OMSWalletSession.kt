@@ -25,6 +25,23 @@ data class OMSWalletOidcSessionAuth(
     override val email: String?,
 ) : OMSWalletSessionAuth
 
+/** Signed in through an OAuth 2.0 provider that issues no ID token, such as X. */
+data class OMSWalletOAuth2SessionAuth(
+    val issuer: String,
+    val provider: String?,
+    val providerLabel: String?,
+    /** The provider's confirmed email; X has none for accounts without one. */
+    override val email: String?,
+) : OMSWalletSessionAuth
+
+/**
+ * A guest signed in with this device's guest key (see `WalletClient.signInAsGuest`). It has no
+ * email.
+ */
+data object OMSWalletGuestSessionAuth : OMSWalletSessionAuth {
+    override val email: String? get() = null
+}
+
 /**
  * Expiry and auth metadata for the active wallet session of a [WalletClient].
  *

@@ -70,14 +70,17 @@ class SignedRequestDeadlineTest {
     fun executeThatOutlivesTheDeadlineAfterSendingStaysUnconfirmed() =
         runBlocking {
             server.enqueueJson(SPONSORED_PREPARE)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .headersDelay(TIMEOUT_MILLIS + 2_000, TimeUnit.MILLISECONDS)
-                    .build(),
-            )
+            // No answer to the Execute or to any of its three resends.
+            repeat(4) {
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(200)
+                        .body("""{"status":"pending"}""")
+                        .headersDelay(TIMEOUT_MILLIS + 2_000, TimeUnit.MILLISECONDS)
+                        .build(),
+                )
+            }
             val client = walletClient(SigningAtCallSigner { }, signedRequestTimeoutMillis = TIMEOUT_MILLIS)
             val startedAt = System.nanoTime()
 
@@ -88,8 +91,9 @@ class SignedRequestDeadlineTest {
             error as OMSWalletTransactionException
             assertEquals(OMSWalletErrorCode.TransactionExecutionUnconfirmed, error.code)
             assertEquals("txn-deadline", error.txnId)
-            assertTrue("took $elapsedMillis ms", elapsedMillis < TIMEOUT_MILLIS + 1_500)
-            assertEquals(2, server.requestCount)
+            // Each send is bounded by the deadline; the backoff between resends is not waited here.
+            assertTrue("took $elapsedMillis ms", elapsedMillis < 4 * TIMEOUT_MILLIS + 1_500)
+            assertEquals(5, server.requestCount)
         }
 
     @Test
@@ -106,6 +110,7 @@ class SignedRequestDeadlineTest {
             val client =
                 WalletClient
                     .create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
                         environment = environment(),
