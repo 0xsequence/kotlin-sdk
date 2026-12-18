@@ -121,6 +121,14 @@ internal class FakeWaas(
         synchronized(this) { credentials[credentialId]?.expiresAt = now() - 1_000 }
     }
 
+    /** Removes [walletId], as WaaS reports a wallet that is gone or in another scope. */
+    fun removeWallet(walletId: String) {
+        synchronized(this) {
+            wallets.remove(walletId)
+            owners.remove(walletId)
+        }
+    }
+
     /** Moves [walletId] from its owners to [identity] alone, as a link elsewhere and an unlink would. */
     fun reassignWallet(
         walletId: String,
@@ -185,7 +193,22 @@ internal class FakeWaas(
                 )
             }
 
-            "UseWallet", "ClaimWallet" -> {
+            "UseWallet" -> {
+                // As WaaS: a wallet that is gone is WalletNotFound, one the caller does not own AccountNotFound.
+                val walletId = body.string("walletId")
+                when {
+                    walletId !in wallets -> {
+                        error("WalletNotFound", 7300, 404)
+                    }
+
+                    else -> {
+                        reachable(caller, walletId)?.let { ok(buildJsonObject { put("wallet", it) }) }
+                            ?: error("AccountNotFound", 7301, 404)
+                    }
+                }
+            }
+
+            "ClaimWallet" -> {
                 reachable(caller, body.string("walletId"))?.let { ok(buildJsonObject { put("wallet", it) }) }
                     ?: error("Unauthorized", 7207, 401)
             }

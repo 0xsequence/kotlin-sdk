@@ -3458,9 +3458,10 @@ class WalletClient private constructor(
      * [startOidcRedirectLink]) to keep the wallets beyond this device: the session switches to that
      * account.
      *
-     * Fails with `OMS_GUEST_WALLET_UNREACHABLE` when the guest key no longer reaches the guest's
-     * wallet (an upgraded guest whose account was linked elsewhere): sign in with the linked account
-     * instead, or [deleteGuestAccount] to start a new guest.
+     * Fails with `OMS_GUEST_WALLET_UNREACHABLE` only when WaaS reports the stored guest wallet gone
+     * (7300) or no longer the guest's (7301), as after an upgrade elsewhere: sign in with the linked
+     * account instead, or [deleteGuestAccount] to start a new guest. Any other failure to reach it
+     * is the usual request error and keeps the guest key and record; retry it.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) {
@@ -3522,9 +3523,9 @@ class WalletClient private constructor(
                         // Never a new wallet in its place: the guest's funds are in this one.
                         try {
                             requestUseWallet(storedWalletId, ownedSessionRevision)
-                        } catch (throwable: CancellationException) {
-                            throw throwable
-                        } catch (throwable: Throwable) {
+                        } catch (throwable: WebRpcError) {
+                            // Only WaaS saying the wallet is gone or not the guest's; other failures stay request errors.
+                            if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
                             throw OMSWalletSessionException(
                                 code = OMSWalletErrorCode.GuestWalletUnreachable,
                                 operation = operation,
@@ -3911,13 +3912,16 @@ class WalletClient private constructor(
     }
 
     /**
-     * Signs the guest in again with its key and binds [walletIds] to the new sign-in, the active
-     * wallet last. Returns the IDs bound; a wallet the guest no longer reaches is left out. Runs
-     * outside the signed transport: its own requests take the credential's turns.
+     * Signs the guest in again with its key and binds the active wallet to the new sign-in. With
+     * [bindEveryWallet], for a link, it first binds every other wallet the guest owns, as the
+     * sign-in lists them, and returns them all, the active wallet last. A wallet WaaS reports gone or
+     * no longer the guest's (7300, 7301) is left out; any other failure fails the call, so a link
+     * never leaves a guest wallet behind. Runs outside the signed transport: its own requests take
+     * the credential's turns.
      */
     private suspend fun refreshGuestSession(
-        walletIds: List<String>,
         requiredSessionRevision: Long,
+        bindEveryWallet: Boolean = false,
     ): List<String> {
         val activeWalletId =
             synchronized(runtime.lifecycleLock) {
@@ -3929,15 +3933,15 @@ class WalletClient private constructor(
         val auth = gateway.completeDeviceAuth(commitment.verifier, lifetimeSeconds, requiredSessionRevision)
         requireDeviceIdentity(auth)
         val bound = mutableListOf<String>()
-        for (walletId in walletIds.distinct()) {
-            if (walletId == activeWalletId) continue
-            try {
-                requestUseWallet(walletId, requiredSessionRevision)
-                bound += walletId
-            } catch (throwable: CancellationException) {
-                throw throwable
-            } catch (_: Throwable) {
-                // Linked to another account since; only the active wallet must stay reachable.
+        if (bindEveryWallet) {
+            for (walletId in walletsFromAuthResponse(auth, requiredSessionRevision).map { it.id }.distinct()) {
+                if (walletId == activeWalletId) continue
+                try {
+                    requestUseWallet(walletId, requiredSessionRevision)
+                    bound += walletId
+                } catch (throwable: WebRpcError) {
+                    if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
+                }
             }
         }
         requestUseWallet(activeWalletId, requiredSessionRevision)
@@ -3997,7 +4001,7 @@ class WalletClient private constructor(
             runtime.credentialRefreshLauncher.launch {
                 val continued =
                     try {
-                        refreshGuestSession(listOf(walletId), requiredSessionRevision)
+                        refreshGuestSession(requiredSessionRevision)
                         true
                     } catch (_: Throwable) {
                         false
@@ -4036,8 +4040,8 @@ class WalletClient private constructor(
     }
 
     /**
-     * The wallets a link adds the account to: the active wallet, or for a guest every guest wallet,
-     * after signing in again so the link passes WaaS's recent-sign-in (step-up) check.
+     * The wallets a link adds the account to: the active wallet, or for a guest every wallet the
+     * guest owns, after signing in again so the link passes WaaS's recent-sign-in (step-up) check.
      */
     private suspend fun linkWalletIds(activeSession: ActiveWalletSession): List<String> {
         val guest =
@@ -4046,8 +4050,7 @@ class WalletClient private constructor(
                 walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
             }
         if (!guest) return listOf(activeSession.walletId)
-        val guestWalletIds = loadGuestRecord()?.walletIds?.values.orEmpty()
-        return refreshGuestSession((guestWalletIds + activeSession.walletId).distinct(), activeSession.revision)
+        return refreshGuestSession(activeSession.revision, bindEveryWallet = true)
     }
 
     /**
@@ -4084,7 +4087,7 @@ class WalletClient private constructor(
                 throw throwable
             } catch (throwable: Throwable) {
                 if (throwable.toOMSWalletException(operation).code != OMSWalletErrorCode.StepUpRequired) throw throwable
-                linkAndSwitch(refreshGuestSession(walletIds, activeSession.revision))
+                linkAndSwitch(refreshGuestSession(activeSession.revision, bindEveryWallet = true))
             }
         applyRenewedCredential(signIn, authOf(signIn.auth), activeSession.revision, SessionChange.SignedIn)
         try {
@@ -6458,6 +6461,9 @@ private fun OMSWalletSessionSnapshot.toExpiredSession(expiredAt: String? = null)
 private const val CREDENTIAL_REFRESH_INTERVAL_MILLIS: Long = 6 * 60 * 60 * 1000L
 private const val CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS: Long = 60_000L
 private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
+
+/** WaaS's answers to UseWallet for a wallet that is gone or in another scope (7300) or not the caller's (7301). */
+private val WALLET_NOT_REACHABLE = setOf(ErrorKind.WALLET_NOT_FOUND, ErrorKind.ACCOUNT_NOT_FOUND)
 
 /**
  * WaaS codes with which an Execute is refused before anything is submitted, on every network: the

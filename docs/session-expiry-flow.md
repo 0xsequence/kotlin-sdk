@@ -116,7 +116,7 @@ answers 7206 when it stored the wallet but lost the race granting access to it.
 
 A guest session ends on the same triggers, but the SDK does not publish
 `Expired`: it signs in again with the guest key (device `CommitVerifier` and
-`CompleteAuth`), activates the stored guest wallets with `UseWallet`, and
+`CompleteAuth`), binds the active wallet again with `UseWallet`, and
 publishes `ExpiryUpdated`. One re-auth runs at a time, in the background; an
 operation that found the session locally expired waits for it and continues.
 When the re-auth fails, the session expires as any other. A request that WaaS

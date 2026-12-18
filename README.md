@@ -497,9 +497,10 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
 ```
 
 - Until it is upgraded by linking an account, the guest keeps its wallets across `signOut` and
-  later account sign-ins: the next `signInAsGuest` returns the same wallet for that wallet type. When the guest key no longer
-  reaches the stored wallet, it fails with `OMS_GUEST_WALLET_UNREACHABLE` instead of creating
-  another one.
+  later account sign-ins: the next `signInAsGuest` returns the same wallet for that wallet type. When WaaS reports the stored
+  wallet gone or no longer the guest's (7300 `WalletNotFound`, 7301 `AccountNotFound`), it fails with
+  `OMS_GUEST_WALLET_UNREACHABLE` instead of creating another one. Any other failure (a timeout, a
+  5xx) is the usual request error and keeps the guest; retry it.
 - When the guest credential ends or WaaS revokes it, the SDK signs in again with the same key without publishing
   `Expired` or `SignedOut`; listeners see only `ExpiryUpdated`. A call that WaaS rejected because
   the credential had ended fails with `OMS_REQUEST_FAILED`, not `OMS_SESSION_EXPIRED`; retry it.
@@ -507,9 +508,12 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
   afterwards unless an account was linked to them.
 - `revokeAccess` without a `sessionId` is refused for a guest: the guest key's own binding is the
   only one its wallet has.
-- To keep the wallet, upgrade the guest by linking an account (below). Every guest wallet moves to
-  the account, the session switches to it, and the stored guest record is cleared, so a later
-  `signInAsGuest` starts a new guest.
+- To keep the wallet, upgrade the guest by linking an account (below). Every wallet the guest owns
+  moves to the account, including wallets it created, claimed or imported; the session switches to
+  it, and the stored guest record is cleared, so a later `signInAsGuest` starts a new guest. A
+  wallet WaaS reports gone or no longer the guest's is left out. If any other guest wallet cannot be
+  bound first, the link fails with the request error and nothing changes: the session, key and
+  record stay the guest's.
 
 ### Linked Accounts
 

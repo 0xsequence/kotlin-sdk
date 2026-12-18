@@ -1,6 +1,10 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -84,6 +88,14 @@ class GuestAndLinkedAccountsTest {
                 now = { clock },
                 attestationCheck = attestationCheck,
             ).also { it.onSessionChange { event -> events += event } }
+
+    private fun unavailable(): MockResponse = FakeWaas.error("WebrpcServerPanic", -6, 503)
+
+    private val FakeWaas.Request.walletId: String?
+        get() = (body["walletId"] as? JsonPrimitive)?.contentOrNull
+
+    private val FakeWaas.Request.walletIds: List<String>
+        get() = body["walletIds"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
 
     private suspend fun WalletClient.signInWithEmail(email: String) {
         startEmailAuth(email)
@@ -227,6 +239,105 @@ class GuestAndLinkedAccountsTest {
             assertEquals(creates, waas.requestsOf("CreateWallet").size)
             assertNull(client.activeWallet)
             assertNotNull(guestStore.record)
+        }
+
+    @Test
+    fun aStoredGuestWalletThatWaasReportsGoneIsUnreachable() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            client.signOut()
+            waas.removeWallet(wallet.id)
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.GuestWalletUnreachable, (failure as OMSWalletException).code)
+            assertNotNull(guestStore.record)
+        }
+
+    @Test
+    fun aStoredGuestWalletThatCannotBeReadNowIsARequestErrorAndKeepsTheGuest() =
+        runBlocking {
+            val client = client()
+            val wallet = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            client.signOut()
+            val record = guestStore.record
+            waas.overrides["UseWallet"] = { unavailable() }
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(503, (failure as OMSWalletException).status)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertEquals(record, guestStore.record)
+            waas.overrides.remove("UseWallet")
+            assertEquals(wallet.id, client.signInAsGuest().wallet.id)
+        }
+
+    @Test
+    fun aGuestLinkFailsAndKeepsTheGuestWhenAnotherWalletCannotBeBound() =
+        runBlocking {
+            val client = client()
+            val solana = client.signInAsGuest(WalletType.Solana).wallet
+            client.signOut()
+            val evm = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            val record = guestStore.record
+            waas.overrides["UseWallet"] = { request -> if (request.walletId == solana.id) unavailable() else null }
+
+            val failure = runCatching { client.startEmailLink("user@example.com") }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is OMSWalletRequestException)
+            assertEquals(503, (failure as OMSWalletException).status)
+            assertTrue(waas.requestsOf("LinkAndSwitchAccount").isEmpty())
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+            assertEquals(evm.id, client.activeWallet?.id)
+            assertEquals(record, guestStore.record)
+            assertEquals(guestId, guestKey.existingCredentialId())
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(solana.id))
+        }
+
+    @Test
+    fun aGuestLinkLeavesOutAWalletTheGuestNoLongerOwns() =
+        runBlocking {
+            val client = client()
+            val solana = client.signInAsGuest(WalletType.Solana).wallet
+            client.signOut()
+            val evm = client.signInAsGuest().wallet
+            val guestId = checkNotNull(guestKey.existingCredentialId())
+            // Listed at sign-in, but no longer the guest's by the time it is bound.
+            waas.overrides["UseWallet"] = { request ->
+                if (request.walletId == solana.id) FakeWaas.error("AccountNotFound", 7301, 404) else null
+            }
+
+            client.startEmailLink("user@example.com")
+            client.completeEmailLink(checkNotNull(waas.sentCodes["user@example.com"]))
+
+            assertTrue(waas.requestsOf("UseWallet").any { it.walletId == solana.id })
+            assertEquals(listOf(listOf(evm.id)), waas.requestsOf("LinkAndSwitchAccount").map { it.walletIds })
+            assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(evm.id))
+            assertEquals(listOf(waas.deviceIdentity(guestId)), waas.ownersOf(solana.id))
+        }
+
+    @Test
+    fun aGuestLinkCoversEveryWalletTheGuestOwns() =
+        runBlocking {
+            val client = client()
+            val evm = client.signInAsGuest().wallet
+            val created = client.createWallet(WalletType.Solana).wallet
+            val imported = client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet
+            client.useWallet(evm.id)
+            assertEquals(mapOf(WalletType.Ethereum.wireValue to evm.id), guestStore.record?.walletIds)
+
+            client.startEmailLink("user@example.com")
+            client.completeEmailLink(checkNotNull(waas.sentCodes["user@example.com"]))
+
+            val linked = waas.requestsOf("LinkAndSwitchAccount").single().walletIds
+            assertEquals(setOf(evm.id, created.id, imported.id), linked.toSet())
+            val email = waas.emailIdentity("user@example.com")
+            listOf(evm, created, imported).forEach { assertEquals(listOf(email), waas.ownersOf(it.id)) }
+            assertEquals(evm.id, client.activeWallet?.id)
         }
 
     @Test

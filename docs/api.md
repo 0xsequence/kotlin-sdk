@@ -2554,7 +2554,8 @@ enum class OMSWalletErrorCode(
      */
     GuardUnavailable("OMS_GUARD_UNAVAILABLE"),
     /**
-     * The guest key no longer reaches the guest wallet stored for the wallet type.
+     * WaaS reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
+     * longer the guest's (`AccountNotFound`, 7301).
      */
     GuestWalletUnreachable("OMS_GUEST_WALLET_UNREACHABLE"),
 }
