@@ -2190,6 +2190,6 @@ class TrailsActionsActivity : AppCompatActivity() {
 }
 
 private object DemoConfig {
-    const val demoPublishableKey: String = "pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g"
+    const val demoPublishableKey: String = "pk_dev_sdbx_01m5a72g1hpk1_01mach465qe82t9zsdnbe5d7vx"
     const val oidcRedirectUri: String = "omsclientkotlindemo://auth/callback"
 }
