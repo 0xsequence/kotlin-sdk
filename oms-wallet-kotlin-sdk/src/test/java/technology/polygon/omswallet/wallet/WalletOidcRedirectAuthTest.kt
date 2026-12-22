@@ -1187,7 +1187,8 @@ class WalletOidcRedirectAuthTest {
                             .build()
                     }
                 }
-            val client = redirectClient(InMemoryOidcRedirectAuthStore())
+            val store = InMemoryOidcRedirectAuthStore()
+            val client = redirectClient(store)
             val started =
                 client.startOidcRedirectAuth(
                     provider =
@@ -1202,6 +1203,8 @@ class WalletOidcRedirectAuthTest {
 
             val first = async(Dispatchers.IO) { client.handleOidcRedirectCallback(callback) }
             assertTrue(completionArrived.await(5, TimeUnit.SECONDS))
+            // The record is taken before the first request, so a process killed now cannot replay it.
+            assertNull(store.pending)
             val second = client.handleOidcRedirectCallback(callback)
             releaseCompletion.countDown()
 
@@ -1351,7 +1354,6 @@ class WalletOidcRedirectAuthTest {
             assertEquals(false, failure.retryable)
             assertNull(client.snapshotSession())
             assertNull(redirectStore.pending)
-            assertEquals(2, redirectStore.clearCalls)
             assertEquals(1, server.requestCount)
         }
 }
