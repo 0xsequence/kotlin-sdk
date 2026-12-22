@@ -739,17 +739,6 @@ class WalletClient private constructor(
             choosing
         }
 
-    private fun saveNewPendingOidcRedirectAuth(
-        store: OidcRedirectAuthStore,
-        pending: PendingOidcRedirectAuth,
-        owner: SessionOwner,
-    ) {
-        holder.locked {
-            holder.requireCurrent(owner)
-            store.save(pending)
-        }
-    }
-
     /** The pending redirect; a record a released version marked as being handled counts as gone. */
     private fun loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
         holder.locked {
@@ -961,81 +950,108 @@ class WalletClient private constructor(
                     requireWaasSessionLifetimeSeconds(it)
                 }
             val signingIn = beginSignIn(KeySlot.Session)
-            val login = signingIn.login
-            try {
-                val response =
-                    commitVerifier(
-                        signingIn,
-                        redirectCommitRequest(
-                            identityType = RedirectWaasTypes.identityType(redirect.identityType),
-                            issuer = redirect.issuer,
-                            clientId = redirect.clientId,
-                            redirectUri = redirect.uris.oauthRedirectUri,
-                            authMode = RedirectWaasTypes.authMode(redirect.authMode),
-                        ),
-                    )
-                val nonce = oidcNonceGenerator()
-                val state =
-                    OidcRedirectAuth.encodeState(
-                        nonce = nonce,
-                        scope = projectId,
-                        redirectUri = redirect.uris.stateRedirectUri,
-                    )
-
-                holder.locked { commitSignInLocked(signingIn, response.challenge, response.verifier) }
-                val pending =
-                    PendingOidcRedirectAuth(
-                        verifier = response.verifier,
-                        challenge = response.challenge,
-                        nonce = nonce,
-                        authMode = redirect.authMode,
-                        identityType = redirect.identityType,
-                        redirectUri = redirect.uris.expectedCallbackUri,
-                        issuer = redirect.issuer,
-                        provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
-                        providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
-                        projectId = projectId,
-                        walletType = walletType.wireValue,
+            endingSignInOnFailure(signingIn.login) {
+                val started =
+                    startRedirect(
+                        store = redirectAuthStore,
+                        redirect = redirect,
+                        owner = signingIn,
+                        walletType = walletType,
                         walletSelection = walletSelection,
                         sessionLifetimeSeconds = requestedSessionLifetimeSeconds,
-                        signerAddress = checkNotNull(login.keyId),
-                        signerKeyType = checkNotNull(login.keyType),
+                        linkWalletIds = null,
+                        loginHint = loginHint ?: previousSessionEmail,
+                        authorizeParams = authorizeParams,
                     )
-                try {
-                    saveNewPendingOidcRedirectAuth(store = redirectAuthStore, pending = pending, owner = signingIn)
-                } catch (throwable: CancellationException) {
-                    throw throwable
-                } catch (throwable: Throwable) {
-                    throw OMSWalletStorageException(
-                        operation = OMSWalletOperation.WalletStartOidcRedirectAuth,
-                        message = "OIDC redirect auth state persistence failed",
-                        cause = throwable,
-                    )
-                }
                 // Whatever replaced this sign-in meanwhile also deleted the record.
                 holder.locked { holder.requireCurrent(signingIn) }
-
-                val authorizationUrl =
-                    OidcRedirectAuth.buildAuthorizationUrl(
-                        authorizationUrl = redirect.authorizationUrl,
-                        clientId = redirect.clientId,
-                        scopes = redirect.scopes,
-                        redirectUri = redirect.uris.oauthRedirectUri,
-                        state = state,
-                        challenge = response.challenge,
-                        usePkce = redirect.authMode.usesPkce,
-                        loginHint = loginHintForProvider(redirect.issuer, loginHint ?: previousSessionEmail),
-                        authorizeParams = redirect.providerAuthorizeParams + authorizeParams,
-                    )
-
-                StartOidcRedirectAuthResult(
-                    authorizationUrl = authorizationUrl,
-                )
-            } catch (throwable: Throwable) {
-                endFailedSignIn(login)
-                throw throwable
+                started
             }
         }
+
+    /**
+     * Commits a redirect for the sign-in or the link of [owner], saves the record its callback needs
+     * and returns the URL to open. [linkWalletIds] is null for a sign-in.
+     */
+    private suspend fun startRedirect(
+        store: OidcRedirectAuthStore,
+        redirect: ResolvedOidcRedirect,
+        owner: SessionState,
+        walletType: WalletType,
+        walletSelection: WalletSelectionBehavior?,
+        sessionLifetimeSeconds: Long?,
+        linkWalletIds: List<String>?,
+        loginHint: String?,
+        authorizeParams: Map<String, String>,
+    ): StartOidcRedirectAuthResult {
+        val commitment =
+            commitVerifier(
+                owner,
+                redirectCommitRequest(
+                    identityType = RedirectWaasTypes.identityType(redirect.identityType),
+                    issuer = redirect.issuer,
+                    clientId = redirect.clientId,
+                    redirectUri = redirect.uris.oauthRedirectUri,
+                    authMode = RedirectWaasTypes.authMode(redirect.authMode),
+                    purpose = linkWalletIds?.let { AuthPurpose.Link },
+                ),
+            )
+        val nonce = oidcNonceGenerator()
+        val state = OidcRedirectAuth.encodeState(nonce = nonce, scope = projectId, redirectUri = redirect.uris.stateRedirectUri)
+        holder.locked {
+            holder.requireCurrent(owner)
+            if (owner is SessionState.SigningIn) commitSignInLocked(owner, commitment.challenge, commitment.verifier)
+            val key = holder.key(checkNotNull(owner.login).slot)
+            val pending =
+                PendingOidcRedirectAuth(
+                    verifier = commitment.verifier,
+                    challenge = commitment.challenge,
+                    nonce = nonce,
+                    authMode = redirect.authMode,
+                    identityType = redirect.identityType,
+                    redirectUri = redirect.uris.expectedCallbackUri,
+                    issuer = redirect.issuer,
+                    provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
+                    providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
+                    projectId = projectId,
+                    walletType = walletType.wireValue,
+                    walletSelection = walletSelection,
+                    sessionLifetimeSeconds = sessionLifetimeSeconds,
+                    signerAddress = checkNotNull(key.existingCredentialId()),
+                    signerKeyType = key.signingAlgorithm,
+                    linkWalletIds = linkWalletIds,
+                )
+            try {
+                store.save(pending)
+            } catch (throwable: Throwable) {
+                val purpose = if (linkWalletIds == null) "auth" else "link"
+                throw OMSWalletStorageException(
+                    operation =
+                        if (linkWalletIds == null) {
+                            OMSWalletOperation.WalletStartOidcRedirectAuth
+                        } else {
+                            OMSWalletOperation.WalletStartOidcRedirectLink
+                        },
+                    message = "OIDC redirect $purpose state persistence failed",
+                    cause = throwable,
+                )
+            }
+        }
+        return StartOidcRedirectAuthResult(
+            authorizationUrl =
+                OidcRedirectAuth.buildAuthorizationUrl(
+                    authorizationUrl = redirect.authorizationUrl,
+                    clientId = redirect.clientId,
+                    scopes = redirect.scopes,
+                    redirectUri = redirect.uris.oauthRedirectUri,
+                    state = state,
+                    challenge = commitment.challenge,
+                    usePkce = redirect.authMode.usesPkce,
+                    loginHint = loginHintForProvider(redirect.issuer, loginHint),
+                    authorizeParams = redirect.providerAuthorizeParams + authorizeParams,
+                ),
+        )
+    }
 
     /**
      * Completes a redirect sign-in from the app link that opened the app; other links are ignored.
@@ -1049,37 +1065,8 @@ class WalletClient private constructor(
         sessionLifetimeSeconds: Long? = null,
     ): OidcRedirectAuthResult =
         runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectCallback) {
-            if (callbackUrl.isNullOrBlank()) {
-                return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            }
-
-            // A malformed escape makes an unrelated link not a callback; in this redirect's own it is refused.
-            val parsed = runCatching { OidcRedirectAuth.parseCallbackUrl(callbackUrl) }
-            if (parsed.getOrNull()?.hasOidcResponse == false) {
-                return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            }
-            val nothingPending =
-                if (parsed.isSuccess) OidcRedirectAuthResult.NoPendingAuth else OidcRedirectAuthResult.NotOidcRedirectCallback
-
-            val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation nothingPending
-            val pending = loadPendingOidcRedirectAuth(redirectAuthStore) ?: return@runOMSWalletOperation nothingPending
-            // A link callback is for handleOidcRedirectLinkCallback.
-            if (pending.linkWalletIds != null) return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            // A URL with a malformed escape in its query does not parse as a URI, so match what precedes it.
-            val matchedUrl = if (parsed.isSuccess) callbackUrl else callbackUrl.substringBefore('?')
-            if (!OidcRedirectAuth.matchesRedirectUri(matchedUrl, pending.redirectUri)) {
-                return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            }
-            val callback = parsed.getOrThrow()
-
-            val state = callback.state ?: return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            val stateMatches =
-                runCatching {
-                    OidcRedirectAuth.validateState(state, pending)
-                }.isSuccess
-            if (!stateMatches) {
-                return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            }
+            val (redirectAuthStore, pending, callback) =
+                answeredRedirect(callbackUrl, link = false) { return@runOMSWalletOperation it }
             val signingIn =
                 try {
                     holder.locked {
@@ -1099,14 +1086,7 @@ class WalletClient private constructor(
             val login = signingIn.login
 
             try {
-                callback.error?.let { error ->
-                    throw providerFailure(
-                        error,
-                        callback.errorDescription,
-                        OMSWalletOperation.WalletHandleOidcRedirectCallback,
-                    )
-                }
-                val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
+                val code = authorizationCode(callback, OMSWalletOperation.WalletHandleOidcRedirectCallback)
                 holder.locked {
                     val key = holder.key(login.slot)
                     val keyId = key.existingCredentialId()
@@ -1126,35 +1106,21 @@ class WalletClient private constructor(
                             ?: DEFAULT_SESSION_LIFETIME_SECONDS,
                     )
 
-                val sentAt = runtime.now()
-                val auth =
-                    completeAuth(
-                        signingIn,
-                        CompleteAuthRequest(
-                            identityType = RedirectWaasTypes.identityType(pending.identityType),
-                            authMode = RedirectWaasTypes.authMode(pending.authMode),
-                            verifier = pending.verifier,
-                            answer = code,
-                            lifetime = validatedSessionLifetimeSeconds,
-                        ),
-                    )
+                val signIn = completeAuth(signingIn, redirectProof(pending, code), validatedSessionLifetimeSeconds)
                 OidcRedirectAuthResult.Completed(
                     result =
                         completeWalletAuth(
-                            signIn = SignInCompletion(auth, sentAt, validatedSessionLifetimeSeconds),
+                            signIn = signIn,
                             walletType = pending.walletType.toWalletType(),
                             walletSelection = resolvedWalletSelection,
-                            sessionAuth = oidcRedirectSessionAuth(pending = pending, completeAuth = auth),
+                            sessionAuth = oidcRedirectSessionAuth(pending = pending, completeAuth = signIn.auth),
                             signingIn = signingIn,
                         ),
                 )
-            } catch (throwable: CancellationException) {
-                endFailedSignIn(login)
-                throw throwable
             } catch (throwable: Throwable) {
-                val failure = throwable.toOMSWalletException(OMSWalletOperation.WalletHandleOidcRedirectCallback)
                 endFailedSignIn(login)
-                throw failure
+                if (throwable is CancellationException) throw throwable
+                throw throwable.toOMSWalletException(OMSWalletOperation.WalletHandleOidcRedirectCallback)
             }
         }
 
@@ -2870,25 +2836,60 @@ class WalletClient private constructor(
             }
         }
 
-    /** The failure for a redirect callback that carries the provider's [error]. */
-    private fun providerFailure(
-        error: String,
-        description: String?,
+    /** A pending redirect and the callback URL that answers it. */
+    private data class AnsweredRedirect(
+        val store: OidcRedirectAuthStore,
+        val pending: PendingOidcRedirectAuth,
+        val callback: OidcCallbackParams,
+    )
+
+    /**
+     * The pending redirect, of a link or of a sign-in, that [callbackUrl] answers; anything else goes
+     * to [unanswered]. A malformed escape makes an unrelated link not a callback, and is refused in
+     * this redirect's own.
+     */
+    private inline fun answeredRedirect(
+        callbackUrl: String?,
+        link: Boolean,
+        unanswered: (OidcRedirectAuthResult) -> Nothing,
+    ): AnsweredRedirect {
+        val other = OidcRedirectAuthResult.NotOidcRedirectCallback
+        if (callbackUrl.isNullOrBlank()) unanswered(other)
+        val parsed = runCatching { OidcRedirectAuth.parseCallbackUrl(callbackUrl) }
+        if (parsed.getOrNull()?.hasOidcResponse == false) unanswered(other)
+        val nothingPending = if (parsed.isSuccess) OidcRedirectAuthResult.NoPendingAuth else other
+        val store = oidcRedirectAuthStore ?: unanswered(nothingPending)
+        val pending = loadPendingOidcRedirectAuth(store) ?: unanswered(nothingPending)
+        // The other purpose's callback is for its own handler.
+        if ((pending.linkWalletIds != null) != link) unanswered(other)
+        // A URL with a malformed escape in its query does not parse as a URI, so match what precedes it.
+        val matchedUrl = if (parsed.isSuccess) callbackUrl else callbackUrl.substringBefore('?')
+        if (!OidcRedirectAuth.matchesRedirectUri(matchedUrl, pending.redirectUri)) unanswered(other)
+        val callback = parsed.getOrThrow()
+        val state = callback.state ?: unanswered(other)
+        if (runCatching { OidcRedirectAuth.validateState(state, pending) }.isFailure) unanswered(other)
+        return AnsweredRedirect(store, pending, callback)
+    }
+
+    /** The authorization code of [callback], or the provider's failure. */
+    private fun authorizationCode(
+        callback: OidcCallbackParams,
         operation: OMSWalletOperation,
-    ): OMSWalletException =
+    ): String {
+        val error = callback.error ?: return requireNotNull(callback.code) { "OIDC callback URL is missing code" }
         if (error == "access_denied" || error == "user_cancelled_authorize") {
-            OMSWalletRequestException(
+            throw OMSWalletRequestException(
                 code = OMSWalletErrorCode.SignInCancelled,
                 operation = operation,
                 retryable = false,
                 message = "The sign-in was cancelled.",
             )
-        } else {
-            OMSWalletValidationException(
-                operation = operation,
-                message = description ?: "OIDC provider returned error: $error",
-            )
         }
+        throw OMSWalletValidationException(
+            operation = operation,
+            message = callback.errorDescription ?: "OIDC provider returned error: $error",
+        )
+    }
 
     /**
      * Discards the guest: ends a guest session, deletes the guest key and forgets the guest's
@@ -3069,68 +3070,16 @@ class WalletClient private constructor(
         val redirectAuthStore =
             requireNotNull(oidcRedirectAuthStore) { "OIDC redirect link requires an OIDC redirect auth store" }
         val activeSession = requireActiveWalletSession(operation)
-        val walletIds = linkWalletIds(activeSession, operation)
-        val response =
-            commitVerifier(
-                activeSession,
-                redirectCommitRequest(
-                    identityType = RedirectWaasTypes.identityType(redirect.identityType),
-                    issuer = redirect.issuer,
-                    clientId = redirect.clientId,
-                    redirectUri = redirect.uris.oauthRedirectUri,
-                    authMode = RedirectWaasTypes.authMode(redirect.authMode),
-                    purpose = AuthPurpose.Link,
-                ),
-            )
-        val nonce = oidcNonceGenerator()
-        val state = OidcRedirectAuth.encodeState(nonce = nonce, scope = projectId, redirectUri = redirect.uris.stateRedirectUri)
-        val pending =
-            holder.locked {
-                holder.requireCurrent(activeSession)
-                val key = holder.key(activeSession.login.slot)
-                PendingOidcRedirectAuth(
-                    verifier = response.verifier,
-                    challenge = response.challenge,
-                    nonce = nonce,
-                    authMode = redirect.authMode,
-                    identityType = redirect.identityType,
-                    redirectUri = redirect.uris.expectedCallbackUri,
-                    issuer = redirect.issuer,
-                    provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
-                    providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
-                    projectId = projectId,
-                    walletType = activeSession.wallet.type.wireValue,
-                    walletSelection = null,
-                    sessionLifetimeSeconds = null,
-                    signerAddress = checkNotNull(key.existingCredentialId()),
-                    signerKeyType = key.signingAlgorithm,
-                    linkWalletIds = walletIds,
-                )
-            }
-        try {
-            saveNewPendingOidcRedirectAuth(redirectAuthStore, pending, activeSession)
-        } catch (throwable: SessionChangedException) {
-            throw throwable
-        } catch (throwable: Throwable) {
-            throw OMSWalletStorageException(
-                operation = operation,
-                message = "OIDC redirect link state persistence failed",
-                cause = throwable,
-            )
-        }
-        return StartOidcRedirectAuthResult(
-            authorizationUrl =
-                OidcRedirectAuth.buildAuthorizationUrl(
-                    authorizationUrl = redirect.authorizationUrl,
-                    clientId = redirect.clientId,
-                    scopes = redirect.scopes,
-                    redirectUri = redirect.uris.oauthRedirectUri,
-                    state = state,
-                    challenge = response.challenge,
-                    usePkce = redirect.authMode.usesPkce,
-                    loginHint = loginHintForProvider(redirect.issuer, loginHint),
-                    authorizeParams = redirect.providerAuthorizeParams + authorizeParams,
-                ),
+        return startRedirect(
+            store = redirectAuthStore,
+            redirect = redirect,
+            owner = activeSession,
+            walletType = activeSession.wallet.type,
+            walletSelection = null,
+            sessionLifetimeSeconds = null,
+            linkWalletIds = linkWalletIds(activeSession, operation),
+            loginHint = loginHint,
+            authorizeParams = authorizeParams,
         )
     }
 
@@ -3142,17 +3091,9 @@ class WalletClient private constructor(
     suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean =
         runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) {
             val operation = OMSWalletOperation.WalletHandleOidcRedirectLinkCallback
-            if (callbackUrl.isNullOrBlank()) return@runOMSWalletOperation false
-            val parsed = runCatching { OidcRedirectAuth.parseCallbackUrl(callbackUrl) }
-            if (parsed.getOrNull()?.hasOidcResponse == false) return@runOMSWalletOperation false
-            val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation false
-            val pending = loadPendingOidcRedirectAuth(redirectAuthStore) ?: return@runOMSWalletOperation false
-            val walletIds = pending.linkWalletIds ?: return@runOMSWalletOperation false
-            val matchedUrl = if (parsed.isSuccess) callbackUrl else callbackUrl.substringBefore('?')
-            if (!OidcRedirectAuth.matchesRedirectUri(matchedUrl, pending.redirectUri)) return@runOMSWalletOperation false
-            val callback = parsed.getOrThrow()
-            val state = callback.state ?: return@runOMSWalletOperation false
-            if (runCatching { OidcRedirectAuth.validateState(state, pending) }.isFailure) return@runOMSWalletOperation false
+            val (redirectAuthStore, pending, callback) =
+                answeredRedirect(callbackUrl, link = true) { return@runOMSWalletOperation false }
+            val walletIds = checkNotNull(pending.linkWalletIds)
             val taken =
                 try {
                     takeOidcRedirectAuth(redirectAuthStore, pending)
@@ -3164,8 +3105,7 @@ class WalletClient private constructor(
                     )
                 }
             if (!taken) return@runOMSWalletOperation false
-            callback.error?.let { error -> throw providerFailure(error, callback.errorDescription, operation) }
-            val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
+            val code = authorizationCode(callback, operation)
             val activeSession = requireActiveWalletSession(operation)
             val signerAddress = holder.locked { holder.key(activeSession.login.slot).existingCredentialId() }
             if (activeSession.walletId !in walletIds || signerAddress != pending.signerAddress) {
@@ -3176,13 +3116,7 @@ class WalletClient private constructor(
             }
             linkAccount(
                 walletIds = walletIds,
-                proof =
-                    Proof(
-                        RedirectWaasTypes.identityType(pending.identityType),
-                        RedirectWaasTypes.authMode(pending.authMode),
-                        pending.verifier,
-                        code,
-                    ),
+                proof = redirectProof(pending, code),
                 authOf = { oidcRedirectSessionAuth(pending, it) },
                 activeSession = activeSession,
                 operation = operation,
@@ -4205,6 +4139,16 @@ private class Proof(
     val authMode: AuthMode,
     val verifier: String,
     val answer: String,
+)
+
+private fun redirectProof(
+    pending: PendingOidcRedirectAuth,
+    code: String,
+) = Proof(
+    RedirectWaasTypes.identityType(pending.identityType),
+    RedirectWaasTypes.authMode(pending.authMode),
+    pending.verifier,
+    code,
 )
 
 private fun idTokenProof(
