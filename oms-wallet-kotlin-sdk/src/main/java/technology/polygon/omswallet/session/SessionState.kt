@@ -5,12 +5,11 @@ import kotlinx.coroutines.Job
 import technology.polygon.omswallet.OMSWalletExpiredSession
 import technology.polygon.omswallet.OMSWalletSession
 import technology.polygon.omswallet.OMSWalletSessionAuth
+import technology.polygon.omswallet.auth.UnsettledGuestUpgrade
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
-import technology.polygon.omswallet.wallet.Renewal
 import technology.polygon.omswallet.wallet.SessionExpiryTask
-import technology.polygon.omswallet.wallet.UnsettledGuestUpgrade
 import technology.polygon.omswallet.wallet.WalletSigningAlgorithm
 
 /** A session as it is stored, and as tests read it. */

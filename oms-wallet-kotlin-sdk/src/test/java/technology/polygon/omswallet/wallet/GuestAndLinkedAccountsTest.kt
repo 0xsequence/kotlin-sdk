@@ -102,7 +102,7 @@ class GuestAndLinkedAccountsTest {
 
     private suspend fun WalletClient.signInWithEmail(email: String) {
         startEmailAuth(email)
-        completeEmailAuth(checkNotNull(waas.sentCodes[email]))
+        completeEmailAuth(checkNotNull(this@GuestAndLinkedAccountsTest.waas.sentCodes[email]))
     }
 
     @Test

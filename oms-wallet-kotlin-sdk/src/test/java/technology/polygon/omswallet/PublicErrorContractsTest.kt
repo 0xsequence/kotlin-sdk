@@ -46,6 +46,7 @@ import technology.polygon.omswallet.wallet.activeSessionSnapshot
 import technology.polygon.omswallet.wallet.completeAuthResponseBody
 import technology.polygon.omswallet.wallet.enqueueJson
 import technology.polygon.omswallet.wallet.environment
+import technology.polygon.omswallet.wallet.restorePersistedSession
 import technology.polygon.omswallet.wallet.testWallet
 import technology.polygon.omswallet.wallet.walletFixture
 import java.io.IOException

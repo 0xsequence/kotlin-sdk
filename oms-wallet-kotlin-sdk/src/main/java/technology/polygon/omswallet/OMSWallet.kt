@@ -20,6 +20,7 @@ import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletClient
+import technology.polygon.omswallet.wallet.restorePersistedSession
 
 /** What an [OMSWallet] is built from; a null seam takes [WalletClient]'s own default. */
 internal class OMSWalletParts(
