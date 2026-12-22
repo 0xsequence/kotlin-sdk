@@ -22,7 +22,6 @@ import technology.polygon.omswallet.models.AbiArg
 import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletImportCipherSuite
-import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
@@ -45,6 +44,7 @@ import technology.polygon.omswallet.wallet.WalletSigningAlgorithm
 import technology.polygon.omswallet.wallet.activeSessionSnapshot
 import technology.polygon.omswallet.wallet.completeAuthResponseBody
 import technology.polygon.omswallet.wallet.enqueueJson
+import technology.polygon.omswallet.wallet.environment
 import technology.polygon.omswallet.wallet.testWallet
 import technology.polygon.omswallet.wallet.walletFixture
 import java.io.IOException
@@ -95,13 +95,7 @@ class PublicErrorContractsTest {
     @Test
     fun preservesWalletImportAttestationFailuresAcrossWebRpc() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("{}")
-                    .build(),
-            )
+            server.enqueueJson("{}")
             val client =
                 createOmsClientWithSession(
                     walletImportTrustedPcr0s = setOf("a".repeat(96)),
@@ -1083,10 +1077,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1131,10 +1122,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1181,10 +1169,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1231,7 +1216,7 @@ class PublicErrorContractsTest {
                     publicError {
                         client.sendTransaction(
                             network = Network.POLYGON,
-                            request = SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO),
+                            request = transferRequest,
                         )
                     },
                 )
@@ -1276,10 +1261,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1319,10 +1301,7 @@ class PublicErrorContractsTest {
                         createRestoredWalletClient().sendTransaction(
                             network = Network.POLYGON,
                             request =
-                                SendTransactionRequest(
-                                    to = "0x1111111111111111111111111111111111111111",
-                                    value = BigInteger.ZERO,
-                                ),
+                            transferRequest,
                         )
                     },
                 ),
@@ -1366,10 +1345,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1403,10 +1379,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1633,13 +1606,7 @@ class PublicErrorContractsTest {
     @Test
     fun snapshotsIndexerMalformedResponseErrorsWithUpstreamDetails() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("not-json")
-                    .build(),
-            )
+            server.enqueueJson("not-json")
 
             val client = createIndexerClient()
 
@@ -1718,7 +1685,7 @@ class PublicErrorContractsTest {
         OMSWallet.createForTesting(
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
-            environment = testEnvironment(),
+            environment = server.environment(),
             okHttpClient = okHttpClient,
             sessionStore = InMemorySessionStore(),
             oidcRedirectAuthStore = oidcRedirectAuthStore,
@@ -1742,7 +1709,7 @@ class PublicErrorContractsTest {
                 attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = testEnvironment(),
+                environment = server.environment(),
                 transport = OMSWalletHttpClient(okHttpClient),
                 sessionStore =
                     InMemorySessionStore(
@@ -1765,14 +1732,8 @@ class PublicErrorContractsTest {
     private fun createIndexerClient(transport: OMSWalletHttpClient = OMSWalletHttpClient()): IndexerClient =
         IndexerClient.create(
             publishableKey = "test-publishable-key",
-            environment = testEnvironment(),
+            environment = server.environment(),
             transport = transport,
-        )
-
-    private fun testEnvironment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
         )
 
     private fun testOidcProvider(): CustomOidcProviderConfig =
@@ -1953,6 +1914,8 @@ class PublicErrorContractsTest {
 
         override fun clear() = Unit
     }
+
+    private val transferRequest = SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO)
 
     private data class SerializedError(
         val name: String?,

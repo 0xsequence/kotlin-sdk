@@ -18,6 +18,8 @@ import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
 import technology.polygon.omswallet.wallet.TrackingCredentialSigner
 import technology.polygon.omswallet.wallet.WalletSigningAlgorithm
 import technology.polygon.omswallet.wallet.enqueueJson
+import technology.polygon.omswallet.wallet.environment
+import technology.polygon.omswallet.wallet.testEnvironment
 import technology.polygon.omswallet.wallet.testWallet
 
 class OMSWalletTest {
@@ -87,10 +89,7 @@ class OMSWalletTest {
                         attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_live_project_key",
                         environment =
-                            OMSWalletEnvironment(
-                                walletApiUrl = server.url("/v1/Waas/").toString(),
-                                indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                            ),
+                            server.environment(),
                     )
 
                 sdk.wallet.inspectRemoteCredential("remote-credential")
@@ -308,12 +307,6 @@ class OMSWalletTest {
         assertNotEquals(first.credentialNonceStoreName, second.credentialNonceStoreName)
         assertNotEquals(first.oidcRedirectAuthFileName, second.oidcRedirectAuthFileName)
     }
-
-    private fun testEnvironment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = "https://wallet.example.com/v1/Waas",
-            indexerGatewayUrl = "https://indexer.example.com/v1/IndexerGateway/",
-        )
 
     private data class ScopedAndroidStorageIds(
         val sessionFileName: String,

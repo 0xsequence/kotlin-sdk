@@ -81,7 +81,7 @@ class SharedScopeTest {
                         attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_old",
                         projectId = "test-project-id",
-                        environment = environment(),
+                        environment = server.environment(),
                         sessionStore = InMemorySessionStore(restoredSnapshot()),
                         credentialSigner = TrackingCredentialSigner(),
                         sessionChangeDispatcher = dispatcher,
@@ -94,7 +94,7 @@ class SharedScopeTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_new",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                 )
             val otherScope =
@@ -102,7 +102,7 @@ class SharedScopeTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_old",
                     projectId = "other-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = "shared-scope-test-${UUID.randomUUID()}",
                 )
 
@@ -154,7 +154,7 @@ class SharedScopeTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_old",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(restoredSnapshot()),
                     credentialSigner = TrackingCredentialSigner(),
                     projectScopeKey = scopeKey,
@@ -163,7 +163,7 @@ class SharedScopeTest {
                 attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "pk_new",
                 projectId = "test-project-id",
-                environment = environment(),
+                environment = server.environment(),
                 projectScopeKey = scopeKey,
             )
 
@@ -178,12 +178,6 @@ class SharedScopeTest {
 
             assertEquals(listOf("indexer:pk_new", "indexer:pk_new"), apiKeys)
         }
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
 
     private fun restoredSnapshot(): OMSWalletSessionSnapshot =
         OMSWalletSessionSnapshot(

@@ -25,8 +25,6 @@ import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.internal.generated.waas.Wallet
 import technology.polygon.omswallet.internal.generated.waas.WalletType
 import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
-import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.models.WalletType as SdkWalletType
 
 class WalletClaimableWalletTest {
@@ -46,7 +44,7 @@ class WalletClaimableWalletTest {
     @Test
     fun automaticSelectionClaimsClaimableWalletOfRequestedTypeWhenNoOwnedWalletExists() =
         runBlocking {
-            enqueueEmailAuthStart()
+            server.enqueueEmailAuthStart()
             server.enqueueJson(
                 completeAuthResponseBody(
                     wallets = listOf(OWNED_SOLANA),
@@ -122,7 +120,7 @@ class WalletClaimableWalletTest {
     @Test
     fun automaticSelectionUsesOwnedWalletBeforeClaimableWallet() =
         runBlocking {
-            enqueueEmailAuthStart()
+            server.enqueueEmailAuthStart()
             server.enqueueJson(
                 completeAuthResponseBody(
                     wallets = listOf(OWNED_ETHEREUM),
@@ -155,7 +153,7 @@ class WalletClaimableWalletTest {
     @Test
     fun automaticSelectionCreatesWalletWhenOnlyAnotherTypeIsClaimable() =
         runBlocking {
-            enqueueEmailAuthStart()
+            server.enqueueEmailAuthStart()
             server.enqueueJson(
                 completeAuthResponseBody(
                     wallets = emptyList(),
@@ -188,7 +186,7 @@ class WalletClaimableWalletTest {
     @Test
     fun automaticClaimFailureFailsSignInWithoutCreatingWallet() =
         runBlocking {
-            enqueueEmailAuthStart()
+            server.enqueueEmailAuthStart()
             server.enqueueJson(
                 completeAuthResponseBody(
                     wallets = emptyList(),
@@ -220,7 +218,7 @@ class WalletClaimableWalletTest {
     @Test
     fun manualSelectionExposesClaimableWalletsAndClaimWalletCompletesIt() =
         runBlocking {
-            enqueueEmailAuthStart()
+            server.enqueueEmailAuthStart()
             server.enqueueJson(
                 completeAuthResponseBody(
                     wallets = listOf(OWNED_ETHEREUM),
@@ -358,7 +356,7 @@ class WalletClaimableWalletTest {
 
     /** Completes email auth in manual mode with an owned and claimable Ethereum wallet and a claimable Solana one. */
     private suspend fun manualSelection(): Triple<WalletClient, InMemorySessionStore, PendingWalletSelection> {
-        enqueueEmailAuthStart()
+        server.enqueueEmailAuthStart()
         server.enqueueJson(
             completeAuthResponseBody(
                 wallets = listOf(OWNED_ETHEREUM),
@@ -383,19 +381,11 @@ class WalletClaimableWalletTest {
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                ),
-            transport = OMSWalletHttpClient(),
+                server.environment(),
             sessionStore = store,
             credentialSigner = TrackingCredentialSigner(nonceValue = "1710000120"),
             credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
         )
-
-    private fun enqueueEmailAuthStart() {
-        server.enqueueJson("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-    }
 
     private fun enqueueAccountNotFound() {
         server.enqueue(

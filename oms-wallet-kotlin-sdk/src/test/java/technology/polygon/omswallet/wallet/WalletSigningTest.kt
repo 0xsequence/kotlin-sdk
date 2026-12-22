@@ -5,7 +5,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,7 +16,6 @@ import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.internal.generated.waas.SignTypedDataRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 
 class WalletSigningTest {
@@ -37,13 +35,7 @@ class WalletSigningTest {
     @Test
     fun signMessageUsesCredentialSignerForRestoredSession() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"signature":"0xsigned"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"signature":"0xsigned"}""")
 
             val signer = TrackingCredentialSigner(nonceValue = "1710000108")
             val store =
@@ -63,11 +55,7 @@ class WalletSigningTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                     credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
@@ -104,41 +92,10 @@ class WalletSigningTest {
     fun signTypedDataUsesGeneratedWaasRequest() =
         runBlocking {
             repeat(2) {
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body("""{"signature":"0xtyped"}""")
-                        .build(),
-                )
+                server.enqueueJson("""{"signature":"0xtyped"}""")
             }
 
-            val client =
-                WalletClient.create(
-                    attestationCheck = AcceptingAttestationCheck,
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000109"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
-                )
-            assertTrue(client.restorePersistedSession())
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000109")
 
             val typedDataJson = """{"contents":"hello","amount":9007199254740993,"max":${"9".repeat(40)}}"""
             val typedData = Json.parseToJsonElement(typedDataJson)

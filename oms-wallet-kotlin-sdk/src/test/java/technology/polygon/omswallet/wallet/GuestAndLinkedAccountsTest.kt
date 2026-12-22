@@ -32,8 +32,6 @@ import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.models.WalletType
-import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.PersistedSessionRecord
@@ -77,11 +75,7 @@ class GuestAndLinkedAccountsTest {
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment =
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                transport = OMSWalletHttpClient(),
+                    server.environment(),
                 sessionStore = store,
                 oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                 credentialSigner = mainKey,

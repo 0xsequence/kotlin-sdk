@@ -41,7 +41,6 @@ import technology.polygon.omswallet.models.FeeOptionSelection
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.TransactionMode
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.toOMSWalletException
@@ -65,19 +64,10 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthSendsCanonicalSignedRequestAndKeepsPendingSessionInMemory() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
@@ -85,7 +75,6 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000100"),
                 )
@@ -130,13 +119,7 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthClearsPendingOidcRedirectAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
 
             val redirectStore = InMemoryOidcRedirectAuthStore(pendingOidcRedirectAuthFixture())
             val client =
@@ -145,11 +128,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000100"),
@@ -168,13 +147,7 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthReplacesActiveWalletSessionWithPendingAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
 
             val activeSession = activeSessionSnapshot()
             val store = InMemorySessionStore(activeSession)
@@ -184,11 +157,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -209,19 +178,10 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthUsesWebCryptoCredentialSignerWalletSignatureHeader() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val signer = TrackingCredentialSigner(nonceValue = "42")
             val client =
                 WalletClient.create(
@@ -229,7 +189,6 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = signer,
                 )
@@ -250,13 +209,7 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthUsesGeneratedWalletRouteEvenWhenEnvironmentPathDiffers() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
 
             val environment =
                 OMSWalletEnvironment(
@@ -269,7 +222,6 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000105"),
                 )
 
@@ -312,11 +264,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                 )
@@ -341,49 +289,35 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthUsesStoredSessionAndParsesWallets() =
         runBlocking {
-            enqueueEmailAuthStart()
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.Email,
-                                    iss = "issuer-123",
-                                    sub = "sub-123",
-                                ),
-                            email = null,
-                            wallets = listOf(walletFixture("wallet-abc", "0xabc0000000000000000000000000000000000000", "demo")),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.Email,
+                            iss = "issuer-123",
+                            sub = "sub-123",
                         ),
-                    ).build(),
+                    email = null,
+                    wallets = listOf(walletFixture("wallet-abc", "0xabc0000000000000000000000000000000000000", "demo")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-abc",
-                            address = "0xabc0000000000000000000000000000000000000",
-                            reference = "demo",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-abc",
+                    address = "0xabc0000000000000000000000000000000000000",
+                    reference = "demo",
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val client =
                 WalletClient.create(
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000101"),
                 )
@@ -435,33 +369,12 @@ class WalletEmailAuthTest {
             val store = InMemorySessionStore()
             val signer = TrackingCredentialSigner(nonceValue = "1710000199")
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            enqueueEmailAuthStart()
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(completeAuthResponseBody(wallets = listOf(wallet)))
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(walletResponseBody(walletId = wallet.id, address = wallet.address, reference = wallet.reference))
-                    .build(),
-            )
+                server.environment()
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(completeAuthResponseBody(wallets = listOf(wallet)))
+            server.enqueueJson(walletResponseBody(walletId = wallet.id, address = wallet.address, reference = wallet.reference))
             repeat(2) {
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body(listWalletsResponseBody(wallets = listOf(wallet)))
-                        .build(),
-                )
+                server.enqueueJson(listWalletsResponseBody(wallets = listOf(wallet)))
             }
 
             val client =
@@ -470,7 +383,6 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = signer,
                 )
@@ -486,7 +398,6 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = signer,
                     credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
@@ -506,34 +417,18 @@ class WalletEmailAuthTest {
     @Test
     fun startEmailAuthPersistsRequestedSessionLifetimeForCompletion() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    wallets = listOf(walletFixture("wallet-abc", "0xabc0000000000000000000000000000000000000", "demo")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            wallets = listOf(walletFixture("wallet-abc", "0xabc0000000000000000000000000000000000000", "demo")),
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-abc",
-                            address = "0xabc0000000000000000000000000000000000000",
-                            reference = "demo",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-abc",
+                    address = "0xabc0000000000000000000000000000000000000",
+                    reference = "demo",
+                ),
             )
 
             val client =
@@ -542,11 +437,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -609,11 +500,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                     walletImportTrustedPcr0s = setOf(pcr0.joinToString("") { "%02x".format(it) }),
@@ -662,11 +549,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -687,52 +570,31 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthLoadsRemainingWalletPagesBeforeCreatingWallet() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            wallets =
-                                listOf(
-                                    walletFixture(
-                                        walletId = "wallet-other",
-                                        address = "0xother",
-                                        type = WalletType.Solana,
-                                    ),
-                                ),
-                            page = Page(cursor = "cursor-2"),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    wallets =
+                        listOf(
+                            walletFixture(
+                                walletId = "wallet-other",
+                                address = "0xother",
+                                type = WalletType.Solana,
+                            ),
                         ),
-                    ).build(),
+                    page = Page(cursor = "cursor-2"),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        listWalletsResponseBody(
-                            wallets = listOf(walletFixture("wallet-later", "0x1a7e000000000000000000000000000000000000", "later")),
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                listWalletsResponseBody(
+                    wallets = listOf(walletFixture("wallet-later", "0x1a7e000000000000000000000000000000000000", "later")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-later",
-                            address = "0x1a7e000000000000000000000000000000000000",
-                            reference = "later",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-later",
+                    address = "0x1a7e000000000000000000000000000000000000",
+                    reference = "later",
+                ),
             )
 
             val client =
@@ -741,11 +603,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -785,33 +643,17 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthCanReturnWalletSelectionWithoutSelectingWallet() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    wallets = listOf(walletFixture("wallet-aaa", "0xaaa0000000000000000000000000000000000000", "first")),
+                    page = Page(cursor = "cursor-2"),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            wallets = listOf(walletFixture("wallet-aaa", "0xaaa0000000000000000000000000000000000000", "first")),
-                            page = Page(cursor = "cursor-2"),
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        listWalletsResponseBody(
-                            wallets = listOf(walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second")),
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                listWalletsResponseBody(
+                    wallets = listOf(walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second")),
+                ),
             )
 
             val store = InMemorySessionStore()
@@ -821,11 +663,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -854,17 +692,12 @@ class WalletEmailAuthTest {
             assertEquals(3, server.requestCount)
             assertNull(store.snapshot)
 
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-bbb",
-                            address = "0xbbb0000000000000000000000000000000000000",
-                            reference = "second",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-bbb",
+                    address = "0xbbb0000000000000000000000000000000000000",
+                    reference = "second",
+                ),
             )
 
             val selected = selection.pendingSelection.selectWallet("wallet-bbb")
@@ -884,30 +717,19 @@ class WalletEmailAuthTest {
     @Test
     fun pendingWalletSelectionCreatesRequestedWalletTypeWhenNoMatchingWalletExists() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            wallets =
-                                listOf(
-                                    walletFixture(
-                                        walletId = "wallet-other",
-                                        address = "0xother",
-                                        reference = "other",
-                                        type = WalletType.Solana,
-                                    ),
-                                ),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    wallets =
+                        listOf(
+                            walletFixture(
+                                walletId = "wallet-other",
+                                address = "0xother",
+                                reference = "other",
+                                type = WalletType.Solana,
+                            ),
                         ),
-                    ).build(),
+                ),
             )
 
             val store = InMemorySessionStore()
@@ -917,11 +739,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -936,17 +754,12 @@ class WalletEmailAuthTest {
             val selection = result as CompleteAuthResult.WalletSelection
             assertTrue(selection.pendingSelection.wallets.isEmpty())
 
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-new",
-                            address = "0x4e00000000000000000000000000000000000000",
-                            reference = "fresh",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-new",
+                    address = "0x4e00000000000000000000000000000000000000",
+                    reference = "fresh",
+                ),
             )
 
             val selected = selection.pendingSelection.createAndSelectWallet(reference = "fresh")
@@ -973,65 +786,33 @@ class WalletEmailAuthTest {
     @Test
     fun stalePendingWalletSelectionFromEarlierManualAuthCannotSelectOrCreateForNewManualAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"old-verifier","loginHint":"old@example.com","challenge":"old-challenge"}""")
-                    .build(),
+            server.enqueueJson("""{"verifier":"old-verifier","loginHint":"old@example.com","challenge":"old-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    email = "old@example.com",
+                    wallets = listOf(walletFixture("wallet-old", "0x01d0000000000000000000000000000000000000", "old")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            email = "old@example.com",
-                            wallets = listOf(walletFixture("wallet-old", "0x01d0000000000000000000000000000000000000", "old")),
-                        ),
-                    ).build(),
+            server.enqueueJson("""{"verifier":"new-verifier","loginHint":"new@example.com","challenge":"new-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    email = "new@example.com",
+                    wallets = listOf(walletFixture("wallet-new", "0x4e00000000000000000000000000000000000000", "new")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"new-verifier","loginHint":"new@example.com","challenge":"new-challenge"}""")
-                    .build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-old",
+                    address = "0x01d0000000000000000000000000000000000000",
+                    reference = "old",
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            email = "new@example.com",
-                            wallets = listOf(walletFixture("wallet-new", "0x4e00000000000000000000000000000000000000", "new")),
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-old",
-                            address = "0x01d0000000000000000000000000000000000000",
-                            reference = "old",
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-stale",
-                            address = "0x57a1e00000000000000000000000000000000000",
-                            reference = "stale",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-stale",
+                    address = "0x57a1e00000000000000000000000000000000000",
+                    reference = "stale",
+                ),
             )
 
             val client =
@@ -1040,11 +821,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -1083,46 +860,25 @@ class WalletEmailAuthTest {
     @Test
     fun pendingWalletSelectionCannotBeReusedAfterSuccessfulSelection() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    wallets = listOf(walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            wallets = listOf(walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second")),
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-bbb",
+                    address = "0xbbb0000000000000000000000000000000000000",
+                    reference = "second",
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-bbb",
-                            address = "0xbbb0000000000000000000000000000000000000",
-                            reference = "second",
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-bbb",
-                            address = "0xbbb0000000000000000000000000000000000000",
-                            reference = "second",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-bbb",
+                    address = "0xbbb0000000000000000000000000000000000000",
+                    reference = "second",
+                ),
             )
 
             val client =
@@ -1131,11 +887,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -1163,65 +915,33 @@ class WalletEmailAuthTest {
     @Test
     fun stalePendingWalletSelectionCannotCreateAfterNewAutomaticAuthSelectsWallet() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"old-verifier","loginHint":"old@example.com","challenge":"old-challenge"}""")
-                    .build(),
+            server.enqueueJson("""{"verifier":"old-verifier","loginHint":"old@example.com","challenge":"old-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    email = "old@example.com",
+                    wallets = listOf(walletFixture("wallet-old", "0x01d0000000000000000000000000000000000000", "old")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            email = "old@example.com",
-                            wallets = listOf(walletFixture("wallet-old", "0x01d0000000000000000000000000000000000000", "old")),
-                        ),
-                    ).build(),
+            server.enqueueJson("""{"verifier":"new-verifier","loginHint":"new@example.com","challenge":"new-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    email = "new@example.com",
+                    wallets = listOf(walletFixture("wallet-new", "0x4e00000000000000000000000000000000000000", "new")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"new-verifier","loginHint":"new@example.com","challenge":"new-challenge"}""")
-                    .build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-new",
+                    address = "0x4e00000000000000000000000000000000000000",
+                    reference = "new",
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            email = "new@example.com",
-                            wallets = listOf(walletFixture("wallet-new", "0x4e00000000000000000000000000000000000000", "new")),
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-new",
-                            address = "0x4e00000000000000000000000000000000000000",
-                            reference = "new",
-                        ),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-stale",
-                            address = "0x57a1e00000000000000000000000000000000000",
-                            reference = "stale",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-stale",
+                    address = "0x57a1e00000000000000000000000000000000000",
+                    reference = "stale",
+                ),
             )
 
             val client =
@@ -1230,11 +950,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -1262,13 +978,7 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthKeepsPendingStateWhenCompleteAuthFailsAndAllowsRetry() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
+            server.enqueueEmailAuthStart()
             server.enqueue(
                 MockResponse
                     .Builder()
@@ -1276,34 +986,24 @@ class WalletEmailAuthTest {
                     .body("""{"error":"Unauthorized","code":4001,"msg":"invalid code","status":401}""")
                     .build(),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.Email,
-                                    iss = "issuer-123",
-                                    sub = "sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.Email,
+                            iss = "issuer-123",
+                            sub = "sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val store = InMemorySessionStore()
@@ -1313,11 +1013,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
                 )
@@ -1371,53 +1067,39 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthSelectsFirstMatchingWalletWhenMultipleWalletsExist() =
         runBlocking {
-            enqueueEmailAuthStart()
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.Email,
-                                    iss = "issuer-123",
-                                    sub = "sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets =
-                                listOf(
-                                    walletFixture("wallet-aaa", "0xaaa0000000000000000000000000000000000000", "first"),
-                                    walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second"),
-                                ),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.Email,
+                            iss = "issuer-123",
+                            sub = "sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets =
+                        listOf(
+                            walletFixture("wallet-aaa", "0xaaa0000000000000000000000000000000000000", "first"),
+                            walletFixture("wallet-bbb", "0xbbb0000000000000000000000000000000000000", "second"),
+                        ),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-aaa",
-                            address = "0xaaa0000000000000000000000000000000000000",
-                            reference = "first",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-aaa",
+                    address = "0xaaa0000000000000000000000000000000000000",
+                    reference = "first",
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val client =
                 WalletClient.create(
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000111"),
                 )
@@ -1470,29 +1152,18 @@ class WalletEmailAuthTest {
                     failureBody = """{"error":"InternalError","code":5001,"msg":"create wallet failed","status":500}""",
                 ),
             ).forEach { step ->
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                        .build(),
-                )
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body(
-                            completeAuthResponseBody(
-                                identity =
-                                    identityFixture(
-                                        type = IdentityType.Email,
-                                        iss = "issuer-123",
-                                        sub = "sub-123",
-                                    ),
-                                email = "user@example.com",
-                                wallets = step.wallets,
+                server.enqueueEmailAuthStart()
+                server.enqueueJson(
+                    completeAuthResponseBody(
+                        identity =
+                            identityFixture(
+                                type = IdentityType.Email,
+                                iss = "issuer-123",
+                                sub = "sub-123",
                             ),
-                        ).build(),
+                        email = "user@example.com",
+                        wallets = step.wallets,
+                    ),
                 )
                 server.enqueue(
                     MockResponse
@@ -1509,11 +1180,7 @@ class WalletEmailAuthTest {
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
                         environment =
-                            OMSWalletEnvironment(
-                                walletApiUrl = server.url("/v1/Waas/").toString(),
-                                indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                            ),
-                        transport = OMSWalletHttpClient(),
+                            server.environment(),
                         sessionStore = store,
                         credentialSigner = TrackingCredentialSigner(nonceValue = "1710000114"),
                     )
@@ -1539,41 +1206,25 @@ class WalletEmailAuthTest {
     @Test
     fun completeEmailAuthClearsSessionWhenPersistFails() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.Email,
-                                    iss = "issuer-123",
-                                    sub = "sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueEmailAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.Email,
+                            iss = "issuer-123",
+                            sub = "sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val store = FailingSaveSessionStore()
@@ -1583,11 +1234,7 @@ class WalletEmailAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000116"),
                 )
@@ -1610,14 +1257,4 @@ class WalletEmailAuthTest {
             assertNull(client.activeWallet)
             assertTrue(store.clearCalls > 0)
         }
-
-    private fun enqueueEmailAuthStart() {
-        server.enqueue(
-            MockResponse
-                .Builder()
-                .code(200)
-                .body("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
-                .build(),
-        )
-    }
 }

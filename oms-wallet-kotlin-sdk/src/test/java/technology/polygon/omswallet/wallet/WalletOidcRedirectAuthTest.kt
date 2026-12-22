@@ -7,7 +7,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonPrimitive
-import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,8 +30,6 @@ import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.internal.generated.waas.WalletType
 import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
-import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.utils.OMSWalletBase64Url
 import java.io.IOException
@@ -56,6 +53,10 @@ class WalletOidcRedirectAuthTest {
         server.close()
     }
 
+    private fun enqueueRedirectAuthStart() {
+        server.enqueueJson("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
+    }
+
     @Test
     fun pendingRedirectAuthPersistsAuthModeWireValues() {
         val pending = pendingOidcRedirectAuthFixture()
@@ -76,19 +77,10 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthCommitsPkceVerifierBuildsAuthorizationUrlAndStoresPendingAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            enqueueRedirectAuthStart()
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
@@ -96,7 +88,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -166,19 +157,10 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthWithHelperGoogleUsesRelayAndStoresOmsRelayReturnUriInState() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            enqueueRedirectAuthStart()
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
@@ -186,7 +168,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -227,19 +208,10 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthWithManualGoogleLookingConfigUsesProviderRedirectUriWithoutDerivedRelay() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            enqueueRedirectAuthStart()
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
                 WalletClient.create(
@@ -247,7 +219,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -301,11 +272,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -338,13 +305,7 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthUsesExplicitGoogleLoginHint() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"server@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","loginHint":"server@example.com","challenge":"pkce-challenge"}""")
 
             val client =
                 WalletClient.create(
@@ -352,11 +313,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -376,13 +333,7 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthFallsBackToPreviousSessionEmailForGoogleLoginHint() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
 
             val activeSession =
                 OMSWalletSessionSnapshot(
@@ -399,11 +350,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = sessionStore,
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -424,13 +371,7 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthUsesAppleDefaultsWithoutLoginHint() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
 
             val client =
                 WalletClient.create(
@@ -438,11 +379,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -489,20 +426,11 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startOidcRedirectAuthReplacesActiveSessionAndPersistedPendingRedirectAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-new","loginHint":"user@example.com","challenge":"pkce-challenge-new"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"verifier":"oidc-verifier-new","loginHint":"user@example.com","challenge":"pkce-challenge-new"}""")
 
             val activeSession = activeSessionSnapshot()
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val sessionStore = InMemorySessionStore(activeSession)
             val redirectStore = InMemoryOidcRedirectAuthStore(pendingOidcRedirectAuthFixture())
             val client =
@@ -511,7 +439,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = sessionStore,
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-new" },
@@ -547,40 +474,24 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun startAndHandleOidcRedirectAuthUseConfiguredAuthCodeModeWithoutPkceParamsOrScope() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val client =
@@ -589,11 +500,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -674,11 +581,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     credentialSigner = TrackingCredentialSigner(),
@@ -721,48 +624,29 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackValidatesCallbackCompletesAuthResolvesWalletAndClearsPendingAuth() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueRedirectAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val sessionStore = InMemorySessionStore()
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
@@ -771,7 +655,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = sessionStore,
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -837,40 +720,24 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackUsesRequestedSessionLifetime() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val client =
@@ -879,11 +746,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -925,28 +788,17 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackUsesPendingStartPreferencesWhenCallbackDoesNotOverride() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
 
             val redirectStore = InMemoryOidcRedirectAuthStore()
@@ -956,11 +808,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -1009,40 +857,24 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackUsesCallbackOverridesBeforePendingStartPreferences() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":"pkce-challenge"}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val client =
@@ -1051,11 +883,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -1103,24 +931,14 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackRejectsInvalidSessionLifetimeBeforeCompleteRequest() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            enqueueRedirectAuthStart()
             val client =
                 WalletClient.create(
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -1156,36 +974,22 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackCanReturnWalletSelectionWithoutSelectingWallet() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "oidc-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueRedirectAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "oidc-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val sessionStore = InMemorySessionStore()
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
@@ -1194,7 +998,6 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = sessionStore,
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -1244,11 +1047,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(activeSession),
                     oidcRedirectAuthStore = redirectStore,
                     credentialSigner = TrackingCredentialSigner(),
@@ -1276,11 +1075,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -1384,11 +1179,7 @@ class WalletOidcRedirectAuthTest {
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                ),
-            transport = OMSWalletHttpClient(),
+                server.environment(),
             oidcRedirectAuthStore = store,
             credentialSigner = TrackingCredentialSigner(),
         )
@@ -1414,13 +1205,7 @@ class WalletOidcRedirectAuthTest {
                 )
 
             callbacks.forEach { callbackUrl ->
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                        .build(),
-                )
+                enqueueRedirectAuthStart()
                 val requestsBefore = server.requestCount
                 val redirectStore = InMemoryOidcRedirectAuthStore()
                 val client =
@@ -1429,11 +1214,7 @@ class WalletOidcRedirectAuthTest {
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
                         environment =
-                            OMSWalletEnvironment(
-                                walletApiUrl = server.url("/v1/Waas/").toString(),
-                                indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                            ),
-                        transport = OMSWalletHttpClient(),
+                            server.environment(),
                         sessionStore = InMemorySessionStore(),
                         oidcRedirectAuthStore = redirectStore,
                         oidcNonceGenerator = { "nonce-123" },
@@ -1464,13 +1245,7 @@ class WalletOidcRedirectAuthTest {
     @Test
     fun handleOidcRedirectCallbackReturnsFailedAndClearsPendingAuthForProviderError() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":"pkce-challenge"}""")
-                    .build(),
-            )
+            enqueueRedirectAuthStart()
 
             val redirectStore = InMemoryOidcRedirectAuthStore()
             val client =
@@ -1479,11 +1254,7 @@ class WalletOidcRedirectAuthTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     oidcNonceGenerator = { "nonce-123" },
@@ -1523,6 +1294,3 @@ class WalletOidcRedirectAuthTest {
 
 private val StartOidcRedirectAuthResult.state: String
     get() = requireNotNull(queryParams(authorizationUrl)["state"])
-
-private val StartOidcRedirectAuthResult.challenge: String
-    get() = requireNotNull(queryParams(authorizationUrl)["code_challenge"])

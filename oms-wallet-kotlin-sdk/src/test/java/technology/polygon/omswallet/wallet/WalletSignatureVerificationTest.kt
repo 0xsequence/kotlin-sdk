@@ -20,7 +20,6 @@ import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 
 class WalletSignatureVerificationTest {
     private lateinit var server: MockWebServer
@@ -272,17 +271,10 @@ class WalletSignatureVerificationTest {
             attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
-            environment = environment(),
-            transport = OMSWalletHttpClient(),
+            environment = server.environment(),
         )
 
-    private fun activeWalletClient(wallet: Wallet): WalletClient = restoredTestWalletClient(environment(), wallet, "1710000400")
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
+    private fun activeWalletClient(wallet: Wallet): WalletClient = restoredTestWalletClient(server.environment(), wallet, "1710000400")
 
     private companion object {
         const val ETHEREUM_ADDRESS: String = "0x9999999999999999999999999999999999999999"

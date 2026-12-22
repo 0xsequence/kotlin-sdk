@@ -15,7 +15,6 @@ import technology.polygon.omswallet.OMSWalletRequestException
 import technology.polygon.omswallet.OMSWalletTransactionException
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletType
-import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import java.math.BigInteger
@@ -113,7 +112,7 @@ class SignedRequestDeadlineTest {
                         attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
-                        environment = environment(),
+                        environment = server.environment(),
                         transport = OMSWalletHttpClient(OkHttpClient.Builder().callTimeout(300, TimeUnit.MILLISECONDS).build()),
                         sessionStore =
                             InMemorySessionStore(
@@ -144,17 +143,11 @@ class SignedRequestDeadlineTest {
         signedRequestTimeoutMillis: Long = 30_000L,
     ): WalletClient =
         restoredTestWalletClient(
-            environment = environment(),
+            environment = server.environment(),
             wallet = testWallet("wallet-main", "0x9999999999999999999999999999999999999999", WalletType.Ethereum),
             nonceValue = NONCE,
             credentialSigner = signer,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
-        )
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
         )
 
     /** Runs [onSign] with the 1-based number of each signature before signing. */

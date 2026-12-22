@@ -82,7 +82,7 @@ class SignedRequestOrderingTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -123,7 +123,7 @@ class SignedRequestOrderingTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -166,7 +166,7 @@ class SignedRequestOrderingTest {
                     attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -191,12 +191,6 @@ class SignedRequestOrderingTest {
             assertNotNull(patient.await())
         }
 
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
-
     private fun walletClient(
         signer: CredentialSigner,
         projectScopeKey: String? = null,
@@ -207,7 +201,7 @@ class SignedRequestOrderingTest {
                 attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = environment(),
+                environment = server.environment(),
                 sessionStore =
                     InMemorySessionStore(
                         OMSWalletSessionSnapshot(

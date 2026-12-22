@@ -24,6 +24,7 @@ import technology.polygon.omswallet.internal.generated.waas.Page
 import technology.polygon.omswallet.internal.generated.waas.Wallet
 import technology.polygon.omswallet.internal.generated.waas.WalletType
 import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
+import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -42,6 +43,13 @@ internal fun testEnvironment(
     OMSWalletEnvironment(
         walletApiUrl = walletApiUrl,
         indexerGatewayUrl = indexerGatewayUrl,
+    )
+
+/** The WaaS and indexer endpoints of this server. */
+internal fun MockWebServer.environment(): OMSWalletEnvironment =
+    testEnvironment(
+        walletApiUrl = url("/v1/Waas/").toString(),
+        indexerGatewayUrl = url("/v1/IndexerGateway/").toString(),
     )
 
 internal fun walletFixture(
@@ -352,6 +360,11 @@ internal fun MockWebServer.enqueueJson(body: String) {
     )
 }
 
+/** The CommitVerifier answer that starts an email sign-in. */
+internal fun MockWebServer.enqueueEmailAuthStart() {
+    enqueueJson("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
+}
+
 internal fun RecordedRequest.utf8Body(): String = requireNotNull(body).utf8()
 
 internal fun RecordedRequest.jsonBody(): JsonObject = Json.parseToJsonElement(utf8Body()).jsonObject
@@ -364,6 +377,7 @@ internal fun restoredTestWalletClient(
     credentialSigner: CredentialSigner = TrackingCredentialSigner(nonceValue = nonceValue),
     signedRequestTimeoutMillis: Long = 30_000L,
     transactionStatusDelay: suspend (Long) -> Unit = {},
+    defaultStatusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
     monotonicNanos: () -> Long = System::nanoTime,
 ): WalletClient {
     val client =
@@ -375,6 +389,7 @@ internal fun restoredTestWalletClient(
             transport = OMSWalletHttpClient(),
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
             transactionStatusDelay = transactionStatusDelay,
+            defaultStatusPolling = defaultStatusPolling,
             monotonicNanos = monotonicNanos,
             sessionStore =
                 InMemorySessionStore(

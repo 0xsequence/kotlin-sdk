@@ -98,8 +98,6 @@ internal class FakeWaas(
     private var counter = 0
     private val recipientKeyIds = mutableSetOf<String>()
 
-    fun methods(): List<String> = synchronized(requests) { requests.map { it.method } }
-
     fun requestsOf(method: String): List<Request> = synchronized(requests) { requests.filter { it.method == method } }
 
     fun emailIdentity(email: String): Identity = Identity(type = "email", sub = email.lowercase())
@@ -107,15 +105,6 @@ internal class FakeWaas(
     fun deviceIdentity(credentialId: String): Identity = Identity(type = "device", sub = credentialId)
 
     fun ownersOf(walletId: String): List<Identity> = synchronized(this) { owners[walletId].orEmpty().map { it.identity } }
-
-    fun credentialOf(credentialId: String): Pair<Identity, Long>? =
-        synchronized(this) { credentials[credentialId]?.let { it.identity to it.expiresAt } }
-
-    /** Adds an EVM wallet owned by [identity]. */
-    fun addWallet(
-        identity: Identity,
-        email: String? = null,
-    ): String = synchronized(this) { createWallet(identity, email, "evm")["id"]!!.jsonPrimitive.content }
 
     /** Carries out the next [method] request and answers it with a 503, as when the answer is lost. */
     fun loseAnswer(method: String) {
