@@ -956,8 +956,8 @@ network family. `selection` preserves the quoted option index and the API-provid
 `tokenID` when present, falling back to the token symbol. Sponsored
 transactions invoke the selector with an empty list; return `null` after acknowledging
 the free fee, or throw to stop execution. `FeeOptionSelector.firstAvailable` returns
-`null` for that empty list and continues execution as before. Unsponsored transactions
-fail before execute when no fee option can be selected.
+`null` for that empty list and continues execution as before. An unsponsored transaction
+with no selected fee option fails with `OMS_FEE_OPTION_NOT_SELECTED` and nothing is submitted.
 
 To refresh a transaction later:
 
@@ -1110,7 +1110,8 @@ finishes after the deadline is never sent. A shorter timeout on the `OkHttpClien
 Indexer requests also time out after 30 seconds for the whole call.
 `OMS_TRANSACTION_STATUS_LOOKUP_FAILED` means the transaction was submitted but
 status polling failed, so retry status lookup with the returned `txnId`.
-`retryable` describes the failed SDK operation, not the whole user intent.
+`retryable` describes the failed SDK operation, not the whole user intent; it never means that a
+transaction may be sent again. See [error contracts](docs/error-contracts.md#error-codes) for every code.
 
 ```kotlin
 try {

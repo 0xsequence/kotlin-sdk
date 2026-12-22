@@ -102,8 +102,21 @@ unchanged; code that constructs or destructures these data classes positionally 
 
 ### New `OMSWalletErrorCode` values
 
-`WalletOutcomeUnconfirmed`, `StepUpRequired`, `GuardRejected`, `GuardUnavailable` and
-`GuestWalletUnreachable`. Exhaustive `when` expressions over `OMSWalletErrorCode` need them.
+`WalletOutcomeUnconfirmed`, `StepUpRequired`, `GuardRejected`, `GuardUnavailable`,
+`GuestWalletUnreachable`, `FeeOptionNotSelected`, `CodeIncorrect`, `CodeExpired` and
+`SignInCancelled`. Exhaustive `when` expressions over `OMSWalletErrorCode` need them.
+
+Code that matched the older errors changes:
+
+- A fee selector that returns no option for an unsponsored transaction threw
+  `OMSWalletValidationException`; it now throws `OMSWalletTransactionException` with
+  `FeeOptionNotSelected`.
+- A wrong or used-up email code threw `RequestFailed`; it now has `CodeIncorrect` or `CodeExpired`.
+- A provider callback with `access_denied` or `user_cancelled_authorize` threw
+  `OMSWalletValidationException`; it now throws `OMSWalletRequestException` with `SignInCancelled`.
+- `indexer.getBalances`, `getTransactionHistory` and the EVM signature checks refuse a
+  `walletAddress` that is not `0x` and 40 hex digits.
+- Error messages now carry the service's reason and a next step. Branch on `code`, not on messages.
 
 ### New `OMSWalletOperation` values
 

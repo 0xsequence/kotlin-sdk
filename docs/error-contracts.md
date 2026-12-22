@@ -30,6 +30,42 @@ whether `upstreamError` should be present, and which tests own the contract.
 - `OMS_TRANSACTION_STATUS_LOOKUP_FAILED` means the transaction was submitted, but post-submit status
   polling failed. Retry by checking transaction status with the returned `txnId`.
 
+## Error codes
+
+`retryable` never means that a transaction may be sent again. A transaction that failed on chain is
+not an error: send methods return it with status `Failed`.
+
+| `OMSWalletErrorCode` | Meaning | Was anything sent? | What to do |
+|---|---|---|---|
+| `HttpError` | The wallet service or a gateway answered with an HTTP error | Sent; refused or unanswered | Retry when `retryable`. For a 401, check the publishable key and allowed origins |
+| `InvalidResponse` | The answer could not be read or trusted | Sent | Report it; reread state before repeating a write |
+| `RequestFailed` | The request failed; the message carries the reason | Usually sent; a refused transaction was not submitted | Fix the cause in the message; retry when `retryable` |
+| `AuthCommitmentConsumed` | The sign-in or link attempt was already used | Sent; refused | Start sign-in or link again |
+| `SessionMissing` | No wallet session, or no pending sign-in or link | Nothing sent | Call the method the message names |
+| `SessionExpired` | The wallet session ended | The refused request did not run | Sign in again |
+| `WalletSelectionStale` | The pending wallet selection was replaced | Nothing sent | Use the selection from the newest sign-in |
+| `WalletSelectionUnavailable` | The wallet is not in the pending selection | Nothing sent | Pick a wallet from the selection |
+| `WalletSelectionInFlight` | Another selection action is running | Nothing sent | Wait for it to finish |
+| `TransactionExecutionUnconfirmed` | A transaction may or may not have been submitted | Possibly | Do not send it again; check `getTransactionStatus` with `txnId` |
+| `TransactionStatusLookupFailed` | A submitted transaction could not be checked | Sent | Check `getTransactionStatus` with `txnId`; do not send it again |
+| `ValidationError` | An argument or setup value is wrong | Nothing was submitted | Fix the value named in the message |
+| `FeeOptionNotSelected` | No fee option was chosen or affordable for an unsponsored transaction | Nothing sent (only prepared) | Add funds, or select one of the offered options |
+| `CodeIncorrect` | The emailed code is wrong | Sent; refused | Ask for the code again; the pending sign-in or link stays |
+| `CodeExpired` | The emailed code can no longer be used | Sent; refused | Send a new code with `startEmailAuth` or `startEmailLink` |
+| `SignInCancelled` | The user cancelled or declined at the provider | Nothing sent after the callback | Return to the sign-in screen |
+| `StorageError` | Device storage failed | Depends on the step; sign-out still clears the session in memory | Retry the call |
+| `AttestationVerificationFailed` | The response could not be proven to come from an approved enclave | Sent; the answer is discarded | For an HTTP status in the message, follow its hint; otherwise update the SDK or check the environment |
+| `WalletAddressAlreadyImported` | The imported address already has a wallet | Sent; refused | Use the existing wallet |
+| `WalletOutcomeUnconfirmed` | A wallet may have been created, claimed or imported | Possibly | Call `listWallets` before trying again |
+| `StepUpRequired` | Linking or unlinking needs a recent sign-in | Sent; refused | Sign in again, then repeat |
+| `GuardRejected` | The guard co-signer refused the request | Sent; refused | Change the request to fit the guard policy |
+| `GuardUnavailable` | The guard co-signer could not be reached | Sent; not carried out | Retry later |
+| `GuestWalletUnreachable` | The stored guest wallet is gone or no longer the guest's | Sent; nothing created | Offer account sign-in, then `deleteGuestAccount` |
+
+Insufficient funds has no code of its own. It shows up either as `FeeOptionNotSelected`, or as
+`RequestFailed` from a failed transaction simulation (`upstreamError.code` `7314`) or with the
+service's reason in the message (`upstreamError.cause`).
+
 ## Maintenance Approach
 
 - Update this matrix, the centralized `PublicErrorContractsTest`, and public docs together when a
@@ -79,7 +115,7 @@ whether `upstreamError` should be present, and which tests own the contract.
 | `completeEmailLink`, `linkOidcIdToken`, `handleOidcRedirectLinkCallback` in a guest session | No proven answer to the upgrade (network error, timeout, 5xx, failed attestation, or `CommitmentConsumed`) | The SDK asks WaaS whose key it is and succeeds if the upgrade went through. Otherwise the original error, and the session stays the guest session. After `OMS_ATTESTATION_VERIFICATION_FAILED` it asks only when the link is tried again | Retry the link: it finishes an upgrade that went through | Present when the failure crossed the transport or WaaS boundary | `GuestAndLinkedAccountsTest` (`anUpgradeWhoseAnswerWasLostIsFinished`, `anUpgradeThatCouldNotBeCheckedIsFinishedWhenTheCodeIsSentAgain`) |
 | `completeEmailLink`, `linkOidcIdToken`, `handleOidcRedirectLinkCallback` in a guest session | The upgrade went through but selecting the wallet (`UseWallet`) fails, after resends for a retryable failure | The request error; the session is the linked account's and listeners receive `SignedIn` | Call `useWallet` with the active wallet's ID; do not link again | Present | `GuestAndLinkedAccountsTest.anUpgradeWhoseWalletCannotBeBoundStaysTheAccountsAndUseWalletRecovers` |
 | `client.wallet.revokeAccess` in a guest session | `sessionId` omitted: the guest would revoke its own key's binding, the only one its wallet has | `OMSWalletValidationException`; no request is sent | Use `signOut` to keep the guest or `deleteGuestAccount` to discard it | Absent | `GuestAndLinkedAccountsTest` |
-| Wallet auth, signing, transactions, import, and owner access methods | SDK-local validation, wallet-family mismatch (checked against the stored wallet type), contract method that is not a bare function name, a mixed-case EVM recipient, contract or grant address with a wrong EIP-55 checksum, or fee-selection failure | `OMSWalletValidationException` | Correct parameters, select the required wallet family, or fix local fee selection; do not retry as an upstream outage | Absent | `PublicErrorContractsTest`, `WalletImportCryptoTest` (private-key and reference validation helpers), `WalletTronTest`, `WalletTransactionTest`, `WalletAccessTest` |
+| Wallet auth, signing, transactions, import, and owner access methods | SDK-local validation, wallet-family mismatch (checked against the stored wallet type), contract method that is not a bare function name, a mixed-case EVM recipient, contract or grant address with a wrong EIP-55 checksum, or an unsponsored transaction with no fee options | `OMSWalletValidationException` | Correct parameters, select the required wallet family, or fix local fee selection; do not retry as an upstream outage | Absent | `PublicErrorContractsTest`, `WalletImportCryptoTest` (private-key and reference validation helpers), `WalletTronTest`, `WalletTransactionTest`, `WalletAccessTest` |
 | `client.wallet.claimWallet`, `pendingSelection.claimAndSelectWallet`, automatic wallet selection during auth completion | WaaS `AccountNotFound` (code 7301, status 404): the wallet is not allocated to the caller's verified email, was already claimed, or the identity has no verified email | `OMSWalletRequestException`, `OMS_REQUEST_FAILED`, status `404`, `retryable = false` (operation `wallet.claimWallet`, `wallet.pendingWalletSelection.claimAndSelectWallet`, or the auth operation during automatic selection) | Treat the wallet as not claimable; `claimWallet` keeps the active wallet, and a failed automatic claim fails sign-in like a failed wallet creation | Present | `PublicErrorContractsTest` (`snapshotsClaimWalletAccountNotFoundAsRequestErrorWithUpstreamDetails`), `WalletClaimableWalletTest` |
 | `client.wallet.importWallet`, `importEncryptedWallet` | Address already imported (WaaS `AddressAlreadyImported`, code 7313) | `OMSWalletRequestException`, `OMS_WALLET_ADDRESS_ALREADY_IMPORTED`, status `409`, `retryable = false` | Select the existing wallet or use a different key | Present | `PublicErrorContractsTest` (mapped through a signed WaaS call; the mapping does not depend on the operation) |
 | `client.wallet.getWalletImportRecipientKey`, `importWallet`, `importEncryptedWallet` | Recipient-key attestation is missing, stale, malformed, untrusted, uses user-data version 1, or does not match the request/response; under the `Council` and `Both` attestation policies, also a missing, malformed, or insufficiently signed `X-Attestation-Endorsement` | `OMSWalletAttestationException`, `OMS_ATTESTATION_VERIFICATION_FAILED` | Do not encrypt or submit key material; retry only after confirming the SDK's managed PCR0 trust policy and WaaS environment | Absent | `WalletImportCryptoTest`, `AttestationEndorsementTest` |
@@ -102,4 +138,8 @@ whether `upstreamError` should be present, and which tests own the contract.
 | `client.indexer.getBalances`, `getTransactionHistory`, `getSolanaBalances`, `getTronBalances` | IndexerGateway backend, transport, malformed JSON, or malformed payload (including unsupported Tron networks) | `OMSWalletRequestException` or `OMSWalletResponseException` with indexer operation | Retry based on SDK code/status; log upstream detail | Present for remote/transport response failures | `PublicErrorContractsTest`, `ServiceClientsTest` |
 | `client.indexer.getBalances`, `getTransactionHistory`, `getSolanaBalances`, `getTronBalances` | IndexerGateway non-JSON HTTP body | `OMSWalletRequestException`, `OMS_HTTP_ERROR`, sanitized message | Do not expose raw upstream HTML/text bodies; log normalized detail | Present, sanitized | `PublicErrorContractsTest` |
 | `client.indexer.getBalances`, `getTransactionHistory`, `getSolanaBalances`, `getTronBalances` | Some requested networks fail to answer | No exception: the result carries `errors`, and data for those networks is missing | Do not treat missing data as zero; retry for the listed networks | Absent | `ServiceClientsTest` |
+| Transaction methods | An unsponsored transaction gets no fee option from the selector | `OMSWalletTransactionException`, `OMS_FEE_OPTION_NOT_SELECTED`, `retryable = false`, no `txnId` | Nothing was submitted; add funds or select an option | Absent | `WalletTransactionTest` |
+| `completeEmailAuth`, `completeEmailLink` | The code is wrong (7003), or expired or tried too often (7004, 7005) | `OMSWalletRequestException`, `OMS_CODE_INCORRECT` or `OMS_CODE_EXPIRED`, `retryable = false`; pending state unchanged | Enter the code again, or send a new one | Present | `PublicErrorContractsTest.emailCodeRefusalsHaveTheirOwnCodes` |
+| `handleOidcRedirectCallback`, `handleOidcRedirectLinkCallback` | The provider returns `access_denied` or `user_cancelled_authorize` | `OMSWalletRequestException`, `OMS_SIGN_IN_CANCELLED`, `retryable = false`; other provider errors stay `OMS_VALIDATION_ERROR` | Return to the sign-in screen | Absent | `WalletOidcRedirectAuthTest` |
+| `client.indexer.getBalances`, `getTransactionHistory`, and the EVM signature checks | `walletAddress` is not `0x` and 40 hex digits | `OMSWalletValidationException`; no request is sent | Pass an EVM address | Absent | `ServiceClientsTest`, `WalletSignatureVerificationTest` |
 | Public `OMSWalletException` classes and upstream fields | Error class field contract | Stable public fields on constructed errors | Use only when the error class/helper is the unit under test | As constructed | `PublicErrorContractsTest` |
