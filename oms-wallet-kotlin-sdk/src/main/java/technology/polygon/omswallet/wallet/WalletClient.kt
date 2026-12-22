@@ -623,9 +623,6 @@ class WalletClient private constructor(
 
     internal fun snapshotSession(): OMSWalletSessionSnapshot? = synchronized(runtime.lifecycleLock) { walletSession.snapshot() }
 
-    /** Signed requests and refreshes holding or waiting for a turn of the signer's credential. */
-    internal fun signedRequestTurnUsers(): Int = runtime.signedRequestGate.users(signingCredentialId())
-
     /**
      * The credential whose turns a signed request takes: the signer's key, read before queueing, or
      * "" before a sign-in creates one.

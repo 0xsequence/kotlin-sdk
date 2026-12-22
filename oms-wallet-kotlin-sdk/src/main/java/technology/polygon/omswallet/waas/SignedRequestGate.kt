@@ -104,9 +104,6 @@ internal class SignedRequestGate {
         leave(credentialId, turns)
     }
 
-    /** Requests and refreshes holding or waiting for a turn of [credentialId]. */
-    fun users(credentialId: String): Int = synchronized(lock) { turnsByCredential[credentialId]?.users ?: 0 }
-
     private fun join(credentialId: String): CredentialTurns =
         synchronized(lock) {
             turnsByCredential.getOrPut(credentialId) { CredentialTurns() }.also { it.users += 1 }

@@ -1,5 +1,6 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -721,9 +722,8 @@ class GuestAndLinkedAccountsTest {
             client.createWallet(WalletType.Ethereum)
             val held = startGuestReauth(client)
             events.clear()
-            val switch = async(Dispatchers.IO) { client.useWallet(first.id) }
-            // The switch waits its turn behind the sign-in.
-            awaitUntil { client.signedRequestTurnUsers() == 2 }
+            // Undispatched, the switch runs until it waits its turn behind the sign-in.
+            val switch = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.useWallet(first.id) }
             held.release()
             switch.await()
             awaitUntil { events.any { it is OMSWalletSessionChangeEvent.ExpiryUpdated } }
@@ -740,8 +740,7 @@ class GuestAndLinkedAccountsTest {
             val first = client.signInAsGuest().wallet
             client.createWallet(WalletType.Ethereum)
             val held = startGuestReauth(client, HeldGuestSignIn(unavailable()))
-            val switch = async(Dispatchers.IO) { runCatching { client.useWallet(first.id) } }
-            awaitUntil { client.signedRequestTurnUsers() == 2 }
+            val switch = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { runCatching { client.useWallet(first.id) } }
 
             held.release()
             switch.await()

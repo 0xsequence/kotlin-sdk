@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -928,9 +927,8 @@ class WalletSessionTest {
             assertTrue(heldArrived.await(5, TimeUnit.SECONDS))
             // This call waits for the held request's turn; when the held one completes and makes a
             // refresh due, the waiting call holds the turn, so the refresh is skipped.
-            val quick = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "quick") }
-            // Wait until the quick call queues behind the held one (the held one plus the quick one).
-            withTimeout(5_000) { while (client.signedRequestTurnUsers() < 2) delay(5) }
+            // Undispatched, the call runs until it waits for the held request's turn.
+            val quick = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.signMessage(network = Network.AMOY, message = "quick") }
             val requestsWhileHeld = server.requestCount
             assertEquals(snapshot, client.snapshotSession())
             releaseHeld.countDown()
@@ -2139,8 +2137,7 @@ class WalletSessionTest {
             // A holds the turn and B waits for it.
             val a = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "a") }
             assertTrue(arrivedA.await(5, TimeUnit.SECONDS))
-            val b = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "b") }
-            withTimeout(5_000) { while (client.signedRequestTurnUsers() < 2) delay(5) }
+            val b = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.signMessage(network = Network.AMOY, message = "b") }
             // A's completion starts a background refresh, held before it tries for a turn; B holds the turn.
             signer.pauseNextRefresh = true
             releaseA.countDown()

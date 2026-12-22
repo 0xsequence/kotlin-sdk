@@ -4,9 +4,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -178,8 +176,10 @@ class SignedRequestOrderingTest {
             waas.onRequest = {}
             clock.set(T0 + SESSION_MILLIS + 1)
             // A call with the default deadline starts the expiry read and waits for the held request's turn.
-            val patient = async(Dispatchers.IO) { runCatching { holding.signMessage(network = Network.AMOY, message = "patient") } }
-            withTimeout(5_000) { while (holding.signedRequestTurnUsers() < 2) delay(5) }
+            val patient =
+                async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+                    runCatching { holding.signMessage(network = Network.AMOY, message = "patient") }
+                }
 
             val startedAt = System.nanoTime()
             val error = runCatching { waiting.signMessage(network = Network.AMOY, message = "waiting") }.exceptionOrNull()
