@@ -1653,17 +1653,8 @@ class WalletClient private constructor(
      */
     suspend fun useWallet(walletId: String): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletUseWallet) {
-            useWalletForCurrentSession(walletId, requireWalletSelectionOrActiveSession())
-        }
-
-    private suspend fun useWalletForCurrentSession(
-        walletId: String,
-        requiredSessionRevision: Long,
-        oidcRedirectAuthOwnership: PendingOidcRedirectAuth? = null,
-        onSessionRevisionChanged: ((Long) -> Unit)? = null,
-    ): WalletActivationResult =
-        activateWalletForCurrentSession(requiredSessionRevision, oidcRedirectAuthOwnership, onSessionRevisionChanged) {
-            requestUseWallet(walletId, requiredSessionRevision)
+            val revision = requireWalletSelectionOrActiveSession()
+            activateForSession(revision) { requestUseWallet(walletId, revision) }
         }
 
     /**
@@ -1674,38 +1665,55 @@ class WalletClient private constructor(
      */
     suspend fun claimWallet(walletId: String): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletClaimWallet) {
-            claimWalletForCurrentSession(walletId, requireWalletSelectionOrActiveSession())
+            val revision = requireWalletSelectionOrActiveSession()
+            activateForSession(revision) { requestClaimWallet(walletId, revision) }
         }
 
-    private suspend fun claimWalletForCurrentSession(
-        walletId: String,
-        requiredSessionRevision: Long,
+    /** Runs [requestWallet] and makes the wallet it returns the active wallet of the sign-in at [revision]. */
+    private suspend fun activateForSession(
+        revision: Long,
+        oidcRedirectAuthOwnership: PendingOidcRedirectAuth? = null,
+        onSessionRevisionChanged: ((Long) -> Unit)? = null,
+        requestWallet: suspend () -> Wallet,
+    ): WalletActivationResult {
+        requireWalletSelectionOrActiveSession(revision)
+        val wallet = requestWallet()
+        return activate(ActivationOwner(revision), wallet, oidcRedirectAuthOwnership, onSessionRevisionChanged)
+    }
+
+    /** Runs [requestWallet] and completes [selection] with the wallet it returns. */
+    private suspend fun activateForSelection(
+        selection: PendingSelectionKey,
+        requestWallet: suspend (requiredSessionRevision: Long) -> Wallet,
+    ): WalletActivationResult {
+        val revision = requirePendingWalletSelection(selection)
+        val wallet = requestWallet(revision)
+        return activate(ActivationOwner(revision, selection), wallet)
+    }
+
+    private fun activate(
+        owner: ActivationOwner,
+        wallet: Wallet,
         oidcRedirectAuthOwnership: PendingOidcRedirectAuth? = null,
         onSessionRevisionChanged: ((Long) -> Unit)? = null,
     ): WalletActivationResult =
-        activateWalletForCurrentSession(requiredSessionRevision, oidcRedirectAuthOwnership, onSessionRevisionChanged) {
-            requestClaimWallet(walletId, requiredSessionRevision)
+        withOptionalOidcRedirectAuthOwnership(oidcRedirectAuthOwnership) {
+            val selection = owner.selection
+            val selectedRevision =
+                if (selection == null) {
+                    walletSession.selectWallet(wallet, requiredRevision = owner.revision)
+                } else {
+                    walletSession.requireRevision(owner.revision)
+                    walletSession.selectWalletForPendingSelection(
+                        pendingWalletSelectionId = selection.id,
+                        signerAddress = selection.signerAddress,
+                        signerKeyType = selection.signerKeyType,
+                        wallet = wallet,
+                    )
+                }
+            onSessionRevisionChanged?.invoke(selectedRevision)
+            persistSelectedWallet(wallet, selectedRevision)
         }
-
-    /** Runs [requestWallet] and selects and persists the wallet it returns as the active wallet. */
-    private suspend fun activateWalletForCurrentSession(
-        requiredSessionRevision: Long,
-        oidcRedirectAuthOwnership: PendingOidcRedirectAuth?,
-        onSessionRevisionChanged: ((Long) -> Unit)?,
-        requestWallet: suspend () -> Wallet,
-    ): WalletActivationResult {
-        requireWalletSelectionOrActiveSession(requiredSessionRevision)
-        val wallet = requestWallet()
-        return withOptionalOidcRedirectAuthOwnership(oidcRedirectAuthOwnership) {
-            val selectedSessionRevision =
-                walletSession.selectWallet(
-                    wallet = wallet,
-                    requiredRevision = requiredSessionRevision,
-                )
-            onSessionRevisionChanged?.invoke(selectedSessionRevision)
-            persistSelectedWallet(wallet, selectedSessionRevision)
-        }
-    }
 
     /**
      * Creates and selects a new wallet for the authenticated user.
@@ -1715,11 +1723,8 @@ class WalletClient private constructor(
         reference: String? = null,
     ): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletCreateWallet) {
-            createWalletForCurrentSession(
-                walletType,
-                reference,
-                requireWalletSelectionOrActiveSession(),
-            )
+            val revision = requireWalletSelectionOrActiveSession()
+            activateForSession(revision) { requestCreateWallet(walletType, reference, revision) }
         }
 
     /** Imports and activates an Ethereum, Solana, or Tron private key through the attested import transport. */
@@ -1728,14 +1733,14 @@ class WalletClient private constructor(
         reference: String? = null,
     ): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletImportWallet) {
-            val context = walletImportActivationContext(privateKey.walletType)
+            val owner = walletImportOwner(privateKey.walletType)
             WalletImportCrypto.validateReference(reference)
             val plaintext = WalletImportCrypto.plaintext(privateKey)
             try {
                 val recipient =
                     requestImportRecipientKey(
                         WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm,
-                        context.revision,
+                        owner.revision,
                     )
                 val sealed =
                     WalletImportCrypto.sealXWingAes256Gcm(
@@ -1753,9 +1758,9 @@ class WalletClient private constructor(
                                 ciphertext = WalletImportBase64.encode(sealed.second),
                             ),
                         reference = reference,
-                        requiredSessionRevision = context.revision,
+                        requiredSessionRevision = owner.revision,
                     )
-                activateImportedWallet(wallet, context)
+                activate(owner, wallet)
             } finally {
                 plaintext.fill(0)
             }
@@ -1777,13 +1782,13 @@ class WalletClient private constructor(
         reference: String? = null,
     ): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletImportEncryptedWallet) {
-            val context = walletImportActivationContext(walletType)
+            val owner = walletImportOwner(walletType)
             WalletImportCrypto.validateReference(reference)
-            val wallet = requestImportWallet(walletType, keyMaterial, reference, context.revision)
-            activateImportedWallet(wallet, context)
+            val wallet = requestImportWallet(walletType, keyMaterial, reference, owner.revision)
+            activate(owner, wallet)
         }
 
-    private suspend fun walletImportActivationContext(walletType: WalletType): WalletImportActivationContext {
+    private suspend fun walletImportOwner(walletType: WalletType): ActivationOwner {
         val revision = requireWalletSelectionOrActiveSession()
         return synchronized(runtime.lifecycleLock) {
             val snapshot = walletSession.requireSnapshot(revision)
@@ -1792,128 +1797,26 @@ class WalletClient private constructor(
                 require(snapshot.pendingWalletType == walletType) {
                     "Pending wallet selection requires a ${snapshot.pendingWalletType?.wireValue} wallet"
                 }
-                WalletImportActivationContext.Pending(
-                    id = pendingId,
-                    signerAddress = requireNotNull(snapshot.signerAddress),
-                    signerKeyType = snapshot.signerKeyType,
-                    revision = revision,
-                )
+                val selection = PendingSelectionKey(pendingId, requireNotNull(snapshot.signerAddress), snapshot.signerKeyType)
+                ActivationOwner(revision, selection)
             } else {
-                WalletImportActivationContext.Active(
-                    walletId =
-                        snapshot.walletId?.takeIf(String::isNotBlank)
-                            ?: throw OMSWalletSessionException(
-                                message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
-                            ),
-                    revision = revision,
-                )
+                if (snapshot.walletId.isNullOrBlank()) {
+                    throw OMSWalletSessionException(
+                        message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
+                    )
+                }
+                ActivationOwner(revision)
             }
         }
     }
 
-    private fun activateImportedWallet(
-        wallet: Wallet,
-        context: WalletImportActivationContext,
-    ): WalletActivationResult =
-        synchronized(runtime.lifecycleLock) {
-            walletSession.requireRevision(context.revision)
-            val selectedRevision =
-                when (context) {
-                    is WalletImportActivationContext.Active -> {
-                        check(walletSession.requireSnapshot().walletId == context.walletId) { "Active wallet session changed" }
-                        walletSession.selectWallet(wallet, context.revision)
-                    }
-
-                    is WalletImportActivationContext.Pending -> {
-                        walletSession.selectWalletForPendingSelection(
-                            pendingWalletSelectionId = context.id,
-                            signerAddress = context.signerAddress,
-                            signerKeyType = context.signerKeyType,
-                            wallet = wallet,
-                        )
-                    }
-                }
-            persistSelectedWallet(wallet, selectedRevision)
-        }
-
-    private suspend fun createWalletForCurrentSession(
-        walletType: WalletType,
-        reference: String?,
-        requiredSessionRevision: Long,
-        oidcRedirectAuthOwnership: PendingOidcRedirectAuth? = null,
-        onSessionRevisionChanged: ((Long) -> Unit)? = null,
-    ): WalletActivationResult =
-        activateWalletForCurrentSession(requiredSessionRevision, oidcRedirectAuthOwnership, onSessionRevisionChanged) {
-            requestCreateWallet(walletType, reference, requiredSessionRevision)
-        }
-
-    private suspend fun useWalletForPendingSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
-        walletId: String,
-    ): WalletActivationResult =
-        activateWalletForPendingSelection(pendingWalletSelectionId, signerAddress, signerKeyType) { requiredSessionRevision ->
-            requestUseWallet(walletId, requiredSessionRevision)
-        }
-
-    private suspend fun claimWalletForPendingSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
-        walletId: String,
-    ): WalletActivationResult =
-        activateWalletForPendingSelection(pendingWalletSelectionId, signerAddress, signerKeyType) { requiredSessionRevision ->
-            requestClaimWallet(walletId, requiredSessionRevision)
-        }
-
-    /** Runs [requestWallet] and completes the pending selection with the wallet it returns. */
-    private suspend fun activateWalletForPendingSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
-        requestWallet: suspend (requiredSessionRevision: Long) -> Wallet,
-    ): WalletActivationResult {
-        val requiredSessionRevision =
-            requirePendingWalletSelection(pendingWalletSelectionId, signerAddress, signerKeyType)
-        val wallet = requestWallet(requiredSessionRevision)
-        return synchronized(runtime.lifecycleLock) {
-            walletSession.requireRevision(requiredSessionRevision)
-            val selectedSessionRevision =
-                walletSession.selectWalletForPendingSelection(
-                    pendingWalletSelectionId = pendingWalletSelectionId,
-                    signerAddress = signerAddress,
-                    signerKeyType = signerKeyType,
-                    wallet = wallet,
-                )
-            persistSelectedWallet(wallet, selectedSessionRevision)
-        }
-    }
-
-    private suspend fun createWalletForPendingSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
-        walletType: WalletType,
-        reference: String?,
-    ): WalletActivationResult =
-        activateWalletForPendingSelection(pendingWalletSelectionId, signerAddress, signerKeyType) { requiredSessionRevision ->
-            requestCreateWallet(walletType, reference, requiredSessionRevision)
-        }
-
-    private suspend fun requirePendingWalletSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
-    ): Long =
+    private suspend fun requirePendingWalletSelection(selection: PendingSelectionKey): Long =
         refreshingLocalExpiry(OMSWalletOperation.PendingWalletSelection) { expiry ->
-            checkPendingWalletSelection(pendingWalletSelectionId, signerAddress, signerKeyType, expiry)
+            checkPendingWalletSelection(selection, expiry)
         }
 
     private fun checkPendingWalletSelection(
-        pendingWalletSelectionId: Long,
-        signerAddress: String,
-        signerKeyType: WalletSigningAlgorithm?,
+        selection: PendingSelectionKey,
         expiry: LocalExpiry,
     ): Long {
         val revision =
@@ -1926,9 +1829,9 @@ class WalletClient private constructor(
                 }
                 try {
                     walletSession.requirePendingWalletSelection(
-                        pendingWalletSelectionId = pendingWalletSelectionId,
-                        signerAddress = signerAddress,
-                        signerKeyType = signerKeyType,
+                        pendingWalletSelectionId = selection.id,
+                        signerAddress = selection.signerAddress,
+                        signerKeyType = selection.signerKeyType,
                     )
                     val currentRevision = walletSession.revision()
                     requireActiveCredentialLocked(currentRevision)
@@ -2179,8 +2082,12 @@ class WalletClient private constructor(
                     scheduleSessionExpiryLocked(it, pendingSessionRevision)
                 }
             }
-        val pendingSignerAddress = requireNotNull(pendingSnapshot.signerAddress) { "No active signer" }
-        val pendingSignerKeyType = pendingSnapshot.signerKeyType
+        val selection =
+            PendingSelectionKey(
+                id = pendingWalletSelectionId,
+                signerAddress = requireNotNull(pendingSnapshot.signerAddress) { "No active signer" },
+                signerKeyType = pendingSnapshot.signerKeyType,
+            )
         return try {
             val wallets = walletsFromAuthResponse(completeAuth, pendingSessionRevision)
             withOptionalOidcRedirectAuthOwnership(oidcRedirectAuthOwnership) {
@@ -2195,29 +2102,13 @@ class WalletClient private constructor(
                             claimableWallets = completeAuth.claimableWallets.filter { it.type == walletType },
                             credential = completeAuth.credential,
                             selectWalletAction = { walletId ->
-                                useWalletForPendingSelection(
-                                    pendingWalletSelectionId = pendingWalletSelectionId,
-                                    signerAddress = pendingSignerAddress,
-                                    signerKeyType = pendingSignerKeyType,
-                                    walletId = walletId,
-                                )
+                                activateForSelection(selection) { requestUseWallet(walletId, it) }
                             },
                             createAndSelectWalletAction = { reference ->
-                                createWalletForPendingSelection(
-                                    pendingWalletSelectionId = pendingWalletSelectionId,
-                                    signerAddress = pendingSignerAddress,
-                                    signerKeyType = pendingSignerKeyType,
-                                    walletType = walletType,
-                                    reference = reference,
-                                )
+                                activateForSelection(selection) { requestCreateWallet(walletType, reference, it) }
                             },
                             claimAndSelectWalletAction = { walletId ->
-                                claimWalletForPendingSelection(
-                                    pendingWalletSelectionId = pendingWalletSelectionId,
-                                    signerAddress = pendingSignerAddress,
-                                    signerKeyType = pendingSignerKeyType,
-                                    walletId = walletId,
-                                )
+                                activateForSelection(selection) { requestClaimWallet(walletId, it) }
                             },
                         ),
                 )
@@ -2227,33 +2118,11 @@ class WalletClient private constructor(
                 val claimableWallet =
                     if (ownedWallet == null) completeAuth.claimableWallets.firstOrNull { it.type == walletType } else null
                 val selected =
-                    when {
-                        ownedWallet != null -> {
-                            useWalletForCurrentSession(
-                                walletId = ownedWallet.id,
-                                requiredSessionRevision = pendingSessionRevision,
-                                oidcRedirectAuthOwnership = oidcRedirectAuthOwnership,
-                                onSessionRevisionChanged = onSessionRevisionChanged,
-                            )
-                        }
-
-                        claimableWallet != null -> {
-                            claimWalletForCurrentSession(
-                                walletId = claimableWallet.id,
-                                requiredSessionRevision = pendingSessionRevision,
-                                oidcRedirectAuthOwnership = oidcRedirectAuthOwnership,
-                                onSessionRevisionChanged = onSessionRevisionChanged,
-                            )
-                        }
-
-                        else -> {
-                            createWalletForCurrentSession(
-                                walletType = walletType,
-                                reference = null,
-                                requiredSessionRevision = pendingSessionRevision,
-                                oidcRedirectAuthOwnership = oidcRedirectAuthOwnership,
-                                onSessionRevisionChanged = onSessionRevisionChanged,
-                            )
+                    activateForSession(pendingSessionRevision, oidcRedirectAuthOwnership, onSessionRevisionChanged) {
+                        when {
+                            ownedWallet != null -> requestUseWallet(ownedWallet.id, pendingSessionRevision)
+                            claimableWallet != null -> requestClaimWallet(claimableWallet.id, pendingSessionRevision)
+                            else -> requestCreateWallet(walletType, null, pendingSessionRevision)
                         }
                     }
                 CompleteAuthResult.WalletSelected(
@@ -5230,21 +5099,17 @@ private fun requireContractMethodName(method: String) {
     }
 }
 
-private sealed interface WalletImportActivationContext {
-    val revision: Long
+private class PendingSelectionKey(
+    val id: Long,
+    val signerAddress: String,
+    val signerKeyType: WalletSigningAlgorithm?,
+)
 
-    data class Active(
-        val walletId: String,
-        override val revision: Long,
-    ) : WalletImportActivationContext
-
-    data class Pending(
-        val id: Long,
-        val signerAddress: String,
-        val signerKeyType: WalletSigningAlgorithm?,
-        override val revision: Long,
-    ) : WalletImportActivationContext
-}
+/** The sign-in a wallet activation belongs to, with the pending selection it completes, if any. */
+private class ActivationOwner(
+    val revision: Long,
+    val selection: PendingSelectionKey? = null,
+)
 
 /** A session change listener; a registration of its own, so one listener can be added twice. */
 private class SessionChangeRegistration(
