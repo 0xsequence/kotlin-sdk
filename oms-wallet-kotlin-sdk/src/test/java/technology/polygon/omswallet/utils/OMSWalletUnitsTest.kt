@@ -22,6 +22,7 @@ class OMSWalletUnitsTest {
     @Test
     fun formatUnitsHandlesZeroDecimalsAndNegativeValues() {
         assertEquals("420", formatUnits(BigInteger("420"), 0))
+        assertEquals("100", formatUnits(BigInteger("100"), 0))
         assertEquals("-12.345", formatUnits(BigInteger("-12345"), 3))
         assertEquals("-420", formatUnits(BigInteger("-420"), 0))
     }

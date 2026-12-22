@@ -1,5 +1,7 @@
 package technology.polygon.omswallet.wallet
 
+import org.bouncycastle.util.encoders.Base64
+import org.bouncycastle.util.encoders.DecoderException
 import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.utils.OMSWalletHex
 import java.math.BigInteger
@@ -115,43 +117,20 @@ internal object WalletImportCrypto {
 }
 
 internal object WalletImportBase64 {
-    private const val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    fun encode(value: ByteArray): String = Base64.toBase64String(value)
 
-    fun encode(value: ByteArray): String =
-        buildString((value.size + 2) / 3 * 4) {
-            var offset = 0
-            while (offset < value.size) {
-                val remaining = value.size - offset
-                val bits =
-                    ((value[offset].toInt() and 0xff) shl 16) or
-                        (if (remaining > 1) (value[offset + 1].toInt() and 0xff) shl 8 else 0) or
-                        (if (remaining > 2) value[offset + 2].toInt() and 0xff else 0)
-                append(alphabet[bits ushr 18])
-                append(alphabet[(bits ushr 12) and 63])
-                append(if (remaining > 1) alphabet[(bits ushr 6) and 63] else '=')
-                append(if (remaining > 2) alphabet[bits and 63] else '=')
-                offset += 3
-            }
-        }
-
+    /** Only the one canonical encoding of a non-empty value passes; re-encoding it rules out every other. */
     fun decodeCanonical(
         value: String,
         field: String,
     ): ByteArray {
-        require(value.isNotEmpty() && value.length % 4 == 0) { "$field must be canonical base64" }
-        val padding = value.takeLastWhile { it == '=' }.length
-        require(padding <= 2 && value.dropLast(padding).none { it == '=' }) { "$field must be canonical base64" }
-        val output = ArrayList<Byte>(value.length / 4 * 3)
-        value.chunked(4).forEach { chunk ->
-            val digits = chunk.map { if (it == '=') 0 else alphabet.indexOf(it) }
-            require(digits.all { it >= 0 }) { "$field must be canonical base64" }
-            val bits = (digits[0] shl 18) or (digits[1] shl 12) or (digits[2] shl 6) or digits[3]
-            output += (bits ushr 16).toByte()
-            if (chunk[2] != '=') output += (bits ushr 8).toByte()
-            if (chunk[3] != '=') output += bits.toByte()
-        }
-        val decoded = output.toByteArray()
-        require(decoded.isNotEmpty() && encode(decoded) == value) { "$field must be canonical base64" }
+        val decoded =
+            try {
+                Base64.decode(value)
+            } catch (_: DecoderException) {
+                null
+            }
+        require(decoded != null && decoded.isNotEmpty() && encode(decoded) == value) { "$field must be canonical base64" }
         return decoded
     }
 }
