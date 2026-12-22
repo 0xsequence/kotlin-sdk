@@ -198,7 +198,7 @@ internal suspend fun WalletClient.completeWalletAuth(
     }
 }
 
-internal fun WalletClient.requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds: Long): UInt {
+internal fun requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds: Long): UInt {
     require(sessionLifetimeSeconds in 1L..MAX_SESSION_LIFETIME_SECONDS) {
         "sessionLifetimeSeconds must be an integer between 1 and $MAX_SESSION_LIFETIME_SECONDS"
     }

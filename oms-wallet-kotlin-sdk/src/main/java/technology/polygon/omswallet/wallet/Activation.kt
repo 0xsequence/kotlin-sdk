@@ -1,5 +1,6 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.flow.toList
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.OMSWalletResponseException
@@ -33,7 +34,6 @@ import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
 import technology.polygon.omswallet.session.settleExpiry
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.waas.WalletAuthCompletion
-import technology.polygon.omswallet.waas.WalletsPage
 import technology.polygon.omswallet.waas.toModel
 import technology.polygon.omswallet.waas.toNetworkFamily
 import technology.polygon.omswallet.waas.toWaas
@@ -76,7 +76,7 @@ internal suspend fun WalletClient.walletImportOwner(walletType: WalletType): Ses
     return called
 }
 
-internal suspend fun WalletClient.requirePendingWalletSelection(selection: SessionState.Choosing) {
+private suspend fun WalletClient.requirePendingWalletSelection(selection: SessionState.Choosing) {
     settleExpiry(OMSWalletOperation.PendingWalletSelection, selection)
     holder.locked {
         try {
@@ -96,7 +96,7 @@ internal suspend fun WalletClient.requirePendingWalletSelection(selection: Sessi
 internal suspend fun WalletClient.listWalletsPage(
     cursor: String?,
     owner: SessionOwner,
-): WalletsPage =
+): Pair<List<Wallet>, String?> =
     waas
         .signed(owner)
         .listWallets(ListWalletsRequest(page = cursor?.let { WaasPage(cursor = it) }))
@@ -151,7 +151,7 @@ internal suspend fun WalletClient.requestImportWallet(
     return wallet
 }
 
-internal suspend fun <T> WalletClient.outcomeUnconfirmedOnPreconditionFailed(
+private suspend fun <T> outcomeUnconfirmedOnPreconditionFailed(
     action: String,
     request: suspend () -> T,
 ): T =
@@ -221,12 +221,6 @@ internal suspend fun WalletClient.walletsFromAuthResponse(
     completeAuth: WalletAuthCompletion,
     owner: SessionOwner,
 ): List<Wallet> {
-    val wallets = completeAuth.wallets.toMutableList()
-    var cursor = completeAuth.nextWalletsCursor
-    while (cursor != null) {
-        val response = listWalletsPage(cursor, owner)
-        wallets += response.wallets
-        cursor = response.nextCursor
-    }
-    return wallets
+    val next = completeAuth.nextWalletsCursor ?: return completeAuth.wallets
+    return completeAuth.wallets + pages(next) { listWalletsPage(it, owner) }.toList().flatten()
 }

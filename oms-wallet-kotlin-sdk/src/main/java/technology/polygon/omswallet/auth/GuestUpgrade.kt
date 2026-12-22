@@ -3,6 +3,8 @@ package technology.polygon.omswallet.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import technology.polygon.omswallet.OMSWalletAttestationException
@@ -47,11 +49,12 @@ import technology.polygon.omswallet.waas.toWalletCredential
 import technology.polygon.omswallet.wallet.GuestAccountRecord
 import technology.polygon.omswallet.wallet.WalletClient
 import technology.polygon.omswallet.wallet.WalletClient.Companion.DEFAULT_SESSION_LIFETIME_SECONDS
+import technology.polygon.omswallet.wallet.pages
 import technology.polygon.omswallet.wallet.requestUseWallet
 import technology.polygon.omswallet.wallet.walletsFromAuthResponse
 import technology.polygon.omswallet.internal.generated.waas.Page as WaasPage
 
-internal suspend fun WalletClient.listAccountsPage(
+internal suspend fun listAccountsPage(
     client: WaasClient,
     walletId: String,
     cursor: String?,
@@ -61,7 +64,7 @@ internal suspend fun WalletClient.listAccountsPage(
 }
 
 /** The sign-in of [caller], with its credential read by an attested GetCredential. */
-internal suspend fun WalletClient.signInOfCaller(
+private suspend fun WalletClient.signInOfCaller(
     caller: LinkedAccount,
     owner: SessionOwner,
 ): WalletAuthCompletion =
@@ -126,7 +129,7 @@ internal fun WalletClient.saveGuestRecord(
     }
 }
 
-internal fun WalletClient.guestWalletUnreachable(
+internal fun guestWalletUnreachable(
     operation: OMSWalletOperation,
     cause: Throwable,
 ) = OMSWalletSessionException(
@@ -143,12 +146,12 @@ internal fun WalletClient.isGuestSession(state: SessionState): Boolean =
         holder.state === state && state.login?.grant?.auth is OMSWalletGuestSessionAuth
     }
 
-internal fun WalletClient.isStillGuest(login: Login): Boolean =
+private fun WalletClient.isStillGuest(login: Login): Boolean =
     holder.locked {
         holder.state.login === login && login.grant?.auth is OMSWalletGuestSessionAuth
     }
 
-internal fun WalletClient.activeWalletIdOf(login: Login): String =
+private fun WalletClient.activeWalletIdOf(login: Login): String =
     holder.locked {
         holder.requireCurrent(login)
         checkNotNull((holder.state as? SessionState.Active)?.wallet?.id) { "No wallet selected" }
@@ -163,7 +166,7 @@ internal fun WalletClient.activeWalletIdOf(login: Login): String =
  * wallet behind. Runs outside the signed transport: its own requests take the credential's turns.
  * Call it holding [WalletScopeRuntime.guestKeyMutex].
  */
-internal suspend fun WalletClient.refreshGuestSession(
+private suspend fun WalletClient.refreshGuestSession(
     login: Login,
     linkOperation: OMSWalletOperation? = null,
 ): List<String> {
@@ -207,7 +210,7 @@ internal suspend fun WalletClient.refreshGuestSession(
  * wallet stay. The record is saved first, so a failed save leaves the session as it was. A null
  * [change] leaves publishing to the caller.
  */
-internal fun WalletClient.applyRenewedCredential(
+private fun WalletClient.applyRenewedCredential(
     login: Login,
     signIn: SignInCompletion,
     sessionAuth: OMSWalletSessionAuth,
@@ -278,7 +281,7 @@ internal fun WalletClient.startGuestReauthLocked(state: SessionState): Boolean {
 }
 
 /** Ends the session of [login] as expired, unless it is no longer the guest's. */
-internal fun WalletClient.endSessionAfterGuestReauthLocked(login: Login) {
+private fun WalletClient.endSessionAfterGuestReauthLocked(login: Login) {
     if (!isStillGuest(login)) return
     val state = holder.state
     if (!expireSessionLocked(state, reauthenticateGuest = false)) endIfCurrent(state)
@@ -350,7 +353,7 @@ internal suspend fun WalletClient.linkAccount(
 }
 
 /** Moves the guest's wallets, session and key to the verified account. */
-internal suspend fun WalletClient.upgradeGuest(
+private suspend fun WalletClient.upgradeGuest(
     login: Login,
     walletIds: List<String>,
     proof: Proof,
@@ -420,7 +423,7 @@ internal suspend fun WalletClient.upgradeGuest(
  * Whether WaaS may have committed the upgrade that failed with [throwable]: no answer, a 5xx, an
  * answer not proven to be WaaS's, or a commitment an earlier attempt already used.
  */
-internal fun WalletClient.isUpgradeOutcomeUnknown(throwable: Throwable): Boolean {
+private fun isUpgradeOutcomeUnknown(throwable: Throwable): Boolean {
     if (throwable.hasInChain<SignedRequestNotSentException>() || throwable is SessionChangedException) return false
     if (throwable !is WebRpcError) return true
     return throwable.errorKind == ErrorKind.COMMITMENT_CONSUMED || throwable.code < 0 || throwable.status >= 500
@@ -431,7 +434,7 @@ internal fun WalletClient.isUpgradeOutcomeUnknown(throwable: Throwable): Boolean
  * upgrade if it is the account's. Returns whether it is. The requests are attested like the upgrade
  * itself: believing a false answer would end with the guest key deleted.
  */
-internal suspend fun WalletClient.settleGuestUpgrade(
+private suspend fun WalletClient.settleGuestUpgrade(
     login: Login,
     unsettled: UnsettledGuestUpgrade,
     operation: OMSWalletOperation,
@@ -442,13 +445,10 @@ internal suspend fun WalletClient.settleGuestUpgrade(
         .useWallet(UseWalletRequest(walletId = walletId))
         .wallet
         .toModel()
-    var caller: LinkedAccount? = null
-    var cursor: String? = null
-    do {
-        val (accounts, nextCursor) = listAccountsPage(waas.attested(login), walletId, cursor)
-        caller = accounts.firstOrNull { it.isCaller }
-        cursor = nextCursor
-    } while (caller == null && cursor != null)
+    val caller =
+        pages { listAccountsPage(waas.attested(login), walletId, it) }
+            .mapNotNull { page -> page.firstOrNull { it.isCaller } }
+            .firstOrNull()
     if (caller?.identity?.type == IdentityType.Device.wireValue) {
         login.unsettledUpgrade = null
         return false
@@ -475,7 +475,7 @@ internal suspend fun WalletClient.settleGuestUpgrade(
  * Makes the session the account's: stores it, binds the wallet, then publishes the sign-in. WaaS
  * has switched the key, so a wallet that cannot be bound leaves the session the account's.
  */
-internal suspend fun WalletClient.finishGuestUpgrade(
+private suspend fun WalletClient.finishGuestUpgrade(
     login: Login,
     signIn: SignInCompletion,
     sessionAuth: OMSWalletSessionAuth,
@@ -504,7 +504,7 @@ internal suspend fun WalletClient.finishGuestUpgrade(
     }
 }
 
-internal suspend fun WalletClient.bindWalletAfterUpgrade(
+private suspend fun WalletClient.bindWalletAfterUpgrade(
     login: Login,
     operation: OMSWalletOperation,
 ) {
@@ -533,10 +533,10 @@ internal class UnsettledGuestUpgrade(
     val authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
 )
 
-internal inline fun <reified T : Throwable> Throwable.hasInChain(): Boolean = generateSequence(this) { it.cause }.any { it is T }
+private inline fun <reified T : Throwable> Throwable.hasInChain(): Boolean = generateSequence(this) { it.cause }.any { it is T }
 
 /** WaaS's answers to UseWallet for a wallet that is gone or in another scope (7300) or not the caller's (7301). */
 internal val WALLET_NOT_REACHABLE = setOf(ErrorKind.WALLET_NOT_FOUND, ErrorKind.ACCOUNT_NOT_FOUND)
 
 /** Waits before each resend of the `UseWallet` that ends a guest upgrade. */
-internal val UPGRADE_BIND_BACKOFF_MILLIS = listOf(500L, 1_500L)
+private val UPGRADE_BIND_BACKOFF_MILLIS = listOf(500L, 1_500L)

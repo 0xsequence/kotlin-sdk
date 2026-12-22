@@ -52,6 +52,7 @@ private data class SignedResponse(
     val body: String,
 )
 
+/** A WaaS answer to a request signed with the session credential that needs a follow-up. */
 private enum class SessionCredentialAnswer {
     Accepted,
     Unauthorized,

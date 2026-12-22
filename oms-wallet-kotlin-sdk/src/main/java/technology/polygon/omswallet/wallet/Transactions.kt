@@ -127,7 +127,7 @@ internal suspend fun WalletClient.executePreparedTransaction(
  * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] with [txnId]. A resend runs only while the
  * session that sent the first request is still current.
  */
-internal suspend fun WalletClient.executeWithResends(
+private suspend fun WalletClient.executeWithResends(
     txnId: String,
     feeOption: FeeOptionSelection?,
     owner: SessionOwner,
@@ -191,7 +191,7 @@ internal suspend fun WalletClient.executeWithResends(
 }
 
 /** Balances only describe the fee options, so a failed lookup leaves them without; cancellation still stops the send. */
-internal suspend fun <T> WalletClient.balancesOrNull(lookup: suspend () -> T): T? =
+private suspend fun <T> balancesOrNull(lookup: suspend () -> T): T? =
     try {
         lookup()
     } catch (throwable: CancellationException) {
@@ -298,10 +298,10 @@ internal suspend fun WalletClient.enrichTronFeeOptionsWithBalances(
     )
 }
 
-internal fun List<FeeOption>.includesNativeToken(): Boolean = any { it.token.isNativeToken() }
+private fun List<FeeOption>.includesNativeToken(): Boolean = any { it.token.isNativeToken() }
 
 /** Distinct case-sensitive token addresses (Solana mints, Tron contracts) of the non-native fee options. */
-internal fun List<FeeOption>.gatewayTokenAddresses(): List<String> =
+private fun List<FeeOption>.gatewayTokenAddresses(): List<String> =
     filterNot { it.token.isNativeToken() }
         .mapNotNull { it.token.contractAddress.normalizeCaseSensitiveAddress() }
         .distinct()
@@ -311,7 +311,7 @@ internal fun List<FeeOption>.gatewayTokenAddresses(): List<String> =
  * token, otherwise [balanceAt] its contract or mint address. Only an EVM balance is a
  * [TokenBalance], which the option then carries.
  */
-internal fun <B : Any> List<FeeOption>.withBalances(
+private fun <B : Any> List<FeeOption>.withBalances(
     nativeBalance: B?,
     balanceAt: (contractAddress: String?) -> B?,
     rawBalance: (B) -> String,
@@ -332,31 +332,31 @@ internal fun <B : Any> List<FeeOption>.withBalances(
         )
     }
 
-internal fun String?.normalizeAddress(): String? =
+private fun String?.normalizeAddress(): String? =
     this
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?.lowercase()
 
-internal fun String?.normalizeCaseSensitiveAddress(): String? =
+private fun String?.normalizeCaseSensitiveAddress(): String? =
     this
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
 
-internal fun FeeToken.isNativeToken(): Boolean =
+private fun FeeToken.isNativeToken(): Boolean =
     type.equals("native", ignoreCase = true) ||
         (contractAddress.isNullOrBlank() && tokenId.isNullOrBlank())
 
-internal fun FeeToken.balanceDecimals(): Int? = decimals?.toInt() ?: if (isNativeToken()) 18 else null
+private fun FeeToken.balanceDecimals(): Int? = decimals?.toInt() ?: if (isNativeToken()) 18 else null
 
-internal fun String.formatTokenAmount(decimals: Int?): String =
+private fun String.formatTokenAmount(decimals: Int?): String =
     decimals?.let { scale ->
         runCatching { formatUnits(BigInteger(this), scale) }.getOrDefault(this)
     } ?: this
 
-internal fun List<FeeOption>.defaultSelection(): FeeOptionSelection = FeeOptionSelection(first(), 0u)
+private fun List<FeeOption>.defaultSelection(): FeeOptionSelection = FeeOptionSelection(first(), 0u)
 
-internal suspend fun WalletClient.waitForTransactionStatus(
+private suspend fun WalletClient.waitForTransactionStatus(
     txnId: String,
     fallbackStatus: TransactionStatus,
     options: TransactionStatusPollingOptions,
@@ -411,7 +411,7 @@ internal suspend fun WalletClient.waitForTransactionStatus(
     } while (true)
 }
 
-internal fun WalletClient.requireValidTransactionStatusPollingOptions(options: TransactionStatusPollingOptions) {
+private fun requireValidTransactionStatusPollingOptions(options: TransactionStatusPollingOptions) {
     require(options.fastIntervalMs > 0L) {
         "fastIntervalMs must be greater than zero"
     }
@@ -426,7 +426,7 @@ internal fun WalletClient.requireValidTransactionStatusPollingOptions(options: T
     }
 }
 
-internal data class ResolvedTransactionStatus(
+private data class ResolvedTransactionStatus(
     val response: TransactionStatusResponse,
     val resolution: TransactionStatusResolution,
 )
@@ -436,7 +436,7 @@ internal fun requireValidTronMaxBurn(maxBurn: BigInteger?) {
 }
 
 // Mirrors the wallet service: it builds the signature from the arg types and accepts a bare name.
-internal val contractMethodNamePattern = Regex("^[a-zA-Z_][a-zA-Z0-9_]*$")
+private val contractMethodNamePattern = Regex("^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 internal fun requireContractMethodName(method: String) {
     require(contractMethodNamePattern.matches(method)) {
@@ -453,7 +453,7 @@ internal fun requireContractMethodName(method: String) {
  * TransactionExpired (7309) is left out: WaaS also returns it for a transaction an earlier Execute
  * already claimed.
  */
-internal val EXECUTE_REFUSED_BEFORE_SUBMISSION =
+private val EXECUTE_REFUSED_BEFORE_SUBMISSION =
     setOf(
         // A guest session's rejected credential (other sessions end with OMS_SESSION_EXPIRED first).
         ErrorKind.KEY_NOT_FOUND,
@@ -470,4 +470,4 @@ internal val EXECUTE_REFUSED_BEFORE_SUBMISSION =
     )
 
 /** Waits before each resend of an unconfirmed Execute; all fit well inside WaaS's 30-minute resend window. */
-internal val EXECUTE_RESEND_BACKOFF_MILLIS = longArrayOf(1_000L, 2_000L, 4_000L)
+private val EXECUTE_RESEND_BACKOFF_MILLIS = longArrayOf(1_000L, 2_000L, 4_000L)

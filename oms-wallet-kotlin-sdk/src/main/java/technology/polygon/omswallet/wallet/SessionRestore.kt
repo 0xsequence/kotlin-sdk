@@ -30,7 +30,7 @@ internal fun Login.restoreFrom(snapshot: OMSWalletSessionSnapshot) {
 }
 
 /** Whether the signer still holds the key [snapshot] signed in with; expiry clears the key but keeps the record. */
-internal fun WalletClient.signerHoldsKeyOf(snapshot: OMSWalletSessionSnapshot): Boolean =
+private fun WalletClient.signerHoldsKeyOf(snapshot: OMSWalletSessionSnapshot): Boolean =
     !snapshot.signerAddress.isNullOrBlank() && existingKeyId(slotOf(snapshot)).orEmpty() == snapshot.signerAddress
 
 internal fun WalletClient.restorePersistedSession(): Boolean {
@@ -104,24 +104,23 @@ internal fun WalletClient.restorePersistedSession(): Boolean {
     return isActive
 }
 
-internal fun WalletClient.restoreFailure(cause: Throwable) =
-    OMSWalletStorageException(message = "Failed to restore wallet session", cause = cause)
+private fun restoreFailure(cause: Throwable) = OMSWalletStorageException(message = "Failed to restore wallet session", cause = cause)
 
 /** Ends the sign-in of a stored record that cannot be restored; [login] is null for an unreadable one. */
-internal fun WalletClient.discardInvalidSessionLocked(login: Login?) {
+private fun WalletClient.discardInvalidSessionLocked(login: Login?) {
     runtime.pendingDiscard = login?.let(SessionState::SigningIn) ?: SessionState.SignedOut
     finishInvalidSessionCleanupLocked()
 }
 
 /** A failed cleanup is retried by the next client of the scope. */
-internal fun WalletClient.finishInvalidSessionCleanupLocked() {
+private fun WalletClient.finishInvalidSessionCleanupLocked() {
     val discarded = holder.install(checkNotNull(runtime.pendingDiscard))
     endSessionLocked(how = endOf(discarded.login))
     runtime.pendingDiscard = null
     runtime.initialized = true
 }
 
-internal fun WalletClient.clearConsumedOidcRedirectAuthLocked() {
+private fun WalletClient.clearConsumedOidcRedirectAuthLocked() {
     runCatching {
         if (oidcRedirectAuthStore?.load()?.consumed == true) {
             oidcRedirectAuthStore.clear()

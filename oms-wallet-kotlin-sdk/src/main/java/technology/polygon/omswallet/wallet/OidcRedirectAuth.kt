@@ -71,9 +71,9 @@ enum class OAuthIdentityType {
 /** Opaque OIDC provider value whose OAuth callback is owned by the OMS relay. */
 sealed interface OmsRelayOidcProvider
 
-private data object GoogleOmsRelayOidcProvider : OmsRelayOidcProvider
+internal data object GoogleOmsRelayOidcProvider : OmsRelayOidcProvider
 
-private data object AppleOmsRelayOidcProvider : OmsRelayOidcProvider
+internal data object AppleOmsRelayOidcProvider : OmsRelayOidcProvider
 
 /** SDK-owned OMS relay provider values. */
 object OmsRelayOidcProviders {

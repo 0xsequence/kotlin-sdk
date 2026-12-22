@@ -17,7 +17,9 @@ import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.waas.WalletAuthCompletion
 import technology.polygon.omswallet.waas.redirectCommitRequest
+import technology.polygon.omswallet.wallet.AppleOmsRelayOidcProvider
 import technology.polygon.omswallet.wallet.CustomOidcProviderConfig
+import technology.polygon.omswallet.wallet.GoogleOmsRelayOidcProvider
 import technology.polygon.omswallet.wallet.OAuthIdentityType
 import technology.polygon.omswallet.wallet.OidcAuthMode
 import technology.polygon.omswallet.wallet.OidcCallbackParams
@@ -25,27 +27,19 @@ import technology.polygon.omswallet.wallet.OidcRedirectAuth
 import technology.polygon.omswallet.wallet.OidcRedirectAuthResult
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.OmsRelayOidcProvider
-import technology.polygon.omswallet.wallet.OmsRelayOidcProviders
 import technology.polygon.omswallet.wallet.PendingOidcRedirectAuth
 import technology.polygon.omswallet.wallet.StartOidcRedirectAuthResult
 import technology.polygon.omswallet.wallet.WalletClient
 import technology.polygon.omswallet.wallet.WalletSelectionBehavior
 import technology.polygon.omswallet.wallet.usesPkce
 
-internal fun OmsRelayOidcProvider.relayPathComponent(): String =
-    when {
-        this === OmsRelayOidcProviders.google -> "google"
-        this === OmsRelayOidcProviders.apple -> "apple"
-        else -> error("Unsupported OMS relay OIDC provider")
-    }
-
 internal const val DEFAULT_GOOGLE_OIDC_CLIENT_ID: String =
     "913882656162-7l4ofa0ou2hqo90umlkenhdop1f5inba.apps.googleusercontent.com"
 
-internal const val DEFAULT_APPLE_OIDC_CLIENT_ID: String = "service.oms.polygon.technology"
+private const val DEFAULT_APPLE_OIDC_CLIENT_ID: String = "service.oms.polygon.technology"
 
 /** The pending redirect; a record a released version marked as being handled counts as gone. */
-internal fun WalletClient.loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
+private fun WalletClient.loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
     holder.locked {
         store.load()?.takeUnless { it.consumed }
     }
@@ -64,50 +58,60 @@ internal fun WalletClient.resolveOidcRedirect(
     omsRelayReturnUri: String,
 ): ResolvedOidcRedirect {
     require(omsRelayReturnUri.isNotBlank()) { "omsRelayReturnUri must not be blank" }
-    val uris =
-        OidcRedirectUris(
-            oauthRedirectUri = derivedRelayRedirectUri(provider.relayPathComponent()),
-            expectedCallbackUri = omsRelayReturnUri,
-            stateRedirectUri = omsRelayReturnUri,
-        )
-    return when (provider.relayPathComponent()) {
-        "google" -> {
-            ResolvedOidcRedirect(
+
+    fun relay(
+        name: String,
+        label: String,
+        issuer: String,
+        clientId: String,
+        authorizationUrl: String,
+        scopes: List<String>,
+        authorizeParams: Map<String, String>,
+    ) = ResolvedOidcRedirect(
+        issuer = issuer,
+        clientId = clientId,
+        authorizationUrl = authorizationUrl,
+        providerName = name,
+        providerLabel = label,
+        scopes = scopes,
+        providerAuthorizeParams = authorizeParams,
+        authMode = OidcAuthMode.AuthCodePKCE,
+        identityType = OAuthIdentityType.Oidc,
+        uris =
+            OidcRedirectUris(
+                oauthRedirectUri = "${environment.walletApiUrl.trimEnd('/')}/auth/waas/callback/$name",
+                expectedCallbackUri = omsRelayReturnUri,
+                stateRedirectUri = omsRelayReturnUri,
+            ),
+    )
+    return when (provider) {
+        GoogleOmsRelayOidcProvider -> {
+            relay(
+                name = "google",
+                label = "Google",
                 issuer = GOOGLE_ISSUER,
                 clientId = DEFAULT_GOOGLE_OIDC_CLIENT_ID,
                 authorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth",
-                providerName = "google",
-                providerLabel = "Google",
                 scopes = listOf("openid", "email", "profile"),
-                providerAuthorizeParams = mapOf("access_type" to "offline", "prompt" to "consent"),
-                authMode = OidcAuthMode.AuthCodePKCE,
-                identityType = OAuthIdentityType.Oidc,
-                uris = uris,
+                authorizeParams = mapOf("access_type" to "offline", "prompt" to "consent"),
             )
         }
 
-        "apple" -> {
-            ResolvedOidcRedirect(
+        AppleOmsRelayOidcProvider -> {
+            relay(
+                name = "apple",
+                label = "Apple",
                 issuer = APPLE_ISSUER,
                 clientId = DEFAULT_APPLE_OIDC_CLIENT_ID,
                 authorizationUrl = "https://appleid.apple.com/auth/authorize",
-                providerName = "apple",
-                providerLabel = "Apple",
                 scopes = listOf("openid", "email"),
-                providerAuthorizeParams = mapOf("response_mode" to "form_post"),
-                authMode = OidcAuthMode.AuthCodePKCE,
-                identityType = OAuthIdentityType.Oidc,
-                uris = uris,
+                authorizeParams = mapOf("response_mode" to "form_post"),
             )
-        }
-
-        else -> {
-            error("Unsupported OMS relay OIDC provider")
         }
     }
 }
 
-internal fun WalletClient.resolveOidcRedirect(provider: CustomOidcProviderConfig): ResolvedOidcRedirect {
+internal fun resolveOidcRedirect(provider: CustomOidcProviderConfig): ResolvedOidcRedirect {
     require(provider.providerRedirectUri.isNotBlank()) { "providerRedirectUri must not be blank" }
     return ResolvedOidcRedirect(
         issuer = provider.issuer,
@@ -248,7 +252,7 @@ internal inline fun WalletClient.answeredRedirect(
 }
 
 /** The authorization code of [callback], or the provider's failure. */
-internal fun WalletClient.authorizationCode(
+internal fun authorizationCode(
     callback: OidcCallbackParams,
     operation: OMSWalletOperation,
 ): String {
@@ -267,12 +271,12 @@ internal fun WalletClient.authorizationCode(
     )
 }
 
-internal fun WalletClient.loginHintForProvider(
+private fun loginHintForProvider(
     issuer: String,
     loginHint: String?,
 ): String? = loginHint.takeIf { issuer == GOOGLE_ISSUER }
 
-internal fun WalletClient.oidcIdTokenSessionAuth(
+internal fun oidcIdTokenSessionAuth(
     issuer: String,
     provider: String?,
     providerLabel: String?,
@@ -288,7 +292,7 @@ internal fun WalletClient.oidcIdTokenSessionAuth(
     )
 }
 
-internal fun WalletClient.oidcRedirectSessionAuth(
+internal fun oidcRedirectSessionAuth(
     pending: PendingOidcRedirectAuth,
     completeAuth: WalletAuthCompletion,
 ): OMSWalletSessionAuth {
@@ -310,17 +314,14 @@ internal fun WalletClient.oidcRedirectSessionAuth(
     )
 }
 
-internal fun WalletClient.builtInOidcProviderForIssuer(issuer: String): String? =
+private fun builtInOidcProviderForIssuer(issuer: String): String? =
     when (issuer) {
         GOOGLE_ISSUER -> "google"
         APPLE_ISSUER -> "apple"
         else -> null
     }
 
-internal fun WalletClient.derivedRelayRedirectUri(relayProvider: String): String =
-    "${environment.walletApiUrl.trimEnd('/')}/auth/waas/callback/$relayProvider"
-
-internal fun WalletClient.builtInOidcProviderLabelForIssuer(issuer: String): String? =
+private fun builtInOidcProviderLabelForIssuer(issuer: String): String? =
     when (issuer) {
         GOOGLE_ISSUER -> "Google"
         APPLE_ISSUER -> "Apple"
@@ -342,7 +343,6 @@ internal object RedirectWaasTypes {
         }
 }
 
-/** A WaaS answer to a request signed with the session credential that needs a follow-up. */
 internal class ResolvedOidcRedirect(
     val issuer: String,
     val clientId: String,
@@ -364,6 +364,6 @@ internal data class OidcRedirectUris(
 
 internal fun String.toWalletType(): WalletType = WalletType.entries.firstOrNull { it.wireValue == this } ?: WalletType.UNKNOWN_DEFAULT
 
-internal const val GOOGLE_ISSUER: String = "https://accounts.google.com"
+private const val GOOGLE_ISSUER: String = "https://accounts.google.com"
 
-internal const val APPLE_ISSUER: String = "https://appleid.apple.com"
+private const val APPLE_ISSUER: String = "https://appleid.apple.com"

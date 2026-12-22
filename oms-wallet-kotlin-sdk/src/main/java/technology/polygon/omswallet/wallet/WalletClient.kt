@@ -3,7 +3,9 @@ package technology.polygon.omswallet.wallet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.JsonElement
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
@@ -78,7 +80,9 @@ import technology.polygon.omswallet.models.AccessGrantPage
 import technology.polygon.omswallet.models.AccessGrantType
 import technology.polygon.omswallet.models.AuthorizedRemoteAccess
 import technology.polygon.omswallet.models.EncryptedWalletImportKeyMaterial
+import technology.polygon.omswallet.models.FeeOption
 import technology.polygon.omswallet.models.FeeOptionSelector
+import technology.polygon.omswallet.models.FeeOptionWithBalance
 import technology.polygon.omswallet.models.LinkedAccount
 import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.Page
@@ -122,18 +126,19 @@ import technology.polygon.omswallet.session.walletAddress
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.toOMSWalletException
+import technology.polygon.omswallet.waas.PreparedWalletTransaction
 import technology.polygon.omswallet.waas.WaasTransport
 import technology.polygon.omswallet.waas.deviceCommitRequest
 import technology.polygon.omswallet.waas.emailCommitRequest
 import technology.polygon.omswallet.waas.oidcIdTokenCommitRequest
 import technology.polygon.omswallet.waas.toModel
+import technology.polygon.omswallet.waas.toNetworkFamily
 import technology.polygon.omswallet.waas.toPreparedWalletTransaction
 import technology.polygon.omswallet.waas.toWaas
 import technology.polygon.omswallet.waas.typedDataJsonString
 import technology.polygon.omswallet.wallet.WalletClient.Companion.DEFAULT_SESSION_LIFETIME_SECONDS
 import technology.polygon.omswallet.wallet.WalletClient.Companion.MAX_SESSION_LIFETIME_SECONDS
 import java.math.BigInteger
-import technology.polygon.omswallet.internal.generated.waas.NetworkFamily as WaasNetworkFamily
 import technology.polygon.omswallet.internal.generated.waas.TransactionMode as WaasTransactionMode
 
 class WalletClient private constructor(
@@ -492,7 +497,7 @@ class WalletClient private constructor(
         walletSelection: WalletSelectionBehavior? = null,
         sessionLifetimeSeconds: Long? = null,
     ): OidcRedirectAuthResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectCallback) {
+        runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectCallback) { operation ->
             val (redirectAuthStore, pending, callback) =
                 answeredRedirect(callbackUrl, link = false) { return@runOMSWalletOperation it }
             val signingIn =
@@ -506,7 +511,7 @@ class WalletClient private constructor(
                     }
                 } catch (throwable: Throwable) {
                     throw OMSWalletStorageException(
-                        operation = OMSWalletOperation.WalletHandleOidcRedirectCallback,
+                        operation = operation,
                         message = "OIDC redirect auth state consumption failed",
                         cause = throwable,
                     )
@@ -514,7 +519,7 @@ class WalletClient private constructor(
             val login = signingIn.login
 
             try {
-                val code = authorizationCode(callback, OMSWalletOperation.WalletHandleOidcRedirectCallback)
+                val code = authorizationCode(callback, operation)
                 holder.locked {
                     val key = holder.key(login.slot)
                     val keyId = key.existingCredentialId()
@@ -548,7 +553,7 @@ class WalletClient private constructor(
             } catch (throwable: Throwable) {
                 endFailedSignIn(login)
                 if (throwable is CancellationException) throw throwable
-                throw throwable.toOMSWalletException(OMSWalletOperation.WalletHandleOidcRedirectCallback)
+                throw throwable.toOMSWalletException(operation)
             }
         }
 
@@ -564,13 +569,13 @@ class WalletClient private constructor(
         walletSelection: WalletSelectionBehavior = WalletSelectionBehavior.Automatic,
         walletType: WalletType = WalletType.Ethereum,
     ): CompleteAuthResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailAuth) {
+        runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailAuth) { operation ->
             val (signingIn, pendingSignIn) =
                 holder.locked {
                     val signingIn = holder.state as? SessionState.SigningIn
                     signingIn?.email?.let { signingIn to it }
                 } ?: throw OMSWalletSessionException(
-                    operation = OMSWalletOperation.WalletCompleteEmailAuth,
+                    operation = operation,
                     message = NO_PENDING_EMAIL_SIGN_IN,
                 )
             val commitment = checkNotNull(signingIn.commitment)
@@ -584,7 +589,7 @@ class WalletClient private constructor(
                     // generated client wraps transport failures, so classify through the SDK mapping.
                     // A wrong code keeps the attempt for another try.
                     if (throwable !is CancellationException &&
-                        throwable.toOMSWalletException(OMSWalletOperation.WalletCompleteEmailAuth) is OMSWalletAttestationException
+                        throwable.toOMSWalletException(operation) is OMSWalletAttestationException
                     ) {
                         holder.locked {
                             if (signingIn.email === pendingSignIn) signingIn.email = null
@@ -605,10 +610,7 @@ class WalletClient private constructor(
      * Selects an existing wallet by its wallet id.
      */
     suspend fun useWallet(walletId: String): WalletActivationResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletUseWallet) {
-            val called = requireWalletSelectionOrActiveSession()
-            activateForSession(called) { requestUseWallet(walletId, called) }
-        }
+        activateWith(OMSWalletOperation.WalletUseWallet) { requestUseWallet(walletId, it) }
 
     /**
      * Claims a preallocated wallet offered in [CompleteAuthResult.WalletSelected.claimableWallets] or
@@ -617,10 +619,7 @@ class WalletClient private constructor(
      * pending manual selection, prefer [PendingWalletSelection.claimAndSelectWallet].
      */
     suspend fun claimWallet(walletId: String): WalletActivationResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletClaimWallet) {
-            val called = requireWalletSelectionOrActiveSession()
-            activateForSession(called) { requestClaimWallet(walletId, called) }
-        }
+        activateWith(OMSWalletOperation.WalletClaimWallet) { requestClaimWallet(walletId, it) }
 
     /**
      * Creates and selects a new wallet for the authenticated user.
@@ -628,11 +627,7 @@ class WalletClient private constructor(
     suspend fun createWallet(
         walletType: WalletType = WalletType.Ethereum,
         reference: String? = null,
-    ): WalletActivationResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletCreateWallet) {
-            val called = requireWalletSelectionOrActiveSession()
-            activateForSession(called) { requestCreateWallet(walletType, reference, called) }
-        }
+    ): WalletActivationResult = activateWith(OMSWalletOperation.WalletCreateWallet) { requestCreateWallet(walletType, reference, it) }
 
     /** Imports and activates an Ethereum, Solana, or Tron private key through the attested import transport. */
     suspend fun importWallet(
@@ -701,15 +696,7 @@ class WalletClient private constructor(
     suspend fun listWallets(): List<Wallet> =
         runOMSWalletOperation(OMSWalletOperation.WalletListWallets) {
             val called = requireWalletSelectionOrActiveSession()
-            val wallets = mutableListOf<Wallet>()
-            var cursor: String? = null
-            do {
-                val response =
-                    listWalletsPage(cursor, called)
-                wallets += response.wallets
-                cursor = response.nextCursor
-            } while (cursor != null)
-            wallets
+            pages { listWalletsPage(it, called) }.toList().flatten()
         }
 
     /**
@@ -718,36 +705,11 @@ class WalletClient private constructor(
     suspend fun signMessage(
         network: Network,
         message: String,
-    ): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignMessage) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSignMessage)
-            activeSession.requireWalletType(WalletType.Ethereum)
-            waas
-                .signed(activeSession)
-                .signMessage(
-                    SignMessageRequest(
-                        walletId = activeSession.walletId,
-                        network = network.id.toString(),
-                        message = message,
-                    ),
-                ).signature
-        }
+    ): String = requestSignature(OMSWalletOperation.WalletSignMessage, WalletType.Ethereum, network.id.toString(), message)
 
     /** Signs [message] with the currently selected Solana wallet. */
     suspend fun signSolanaMessage(message: String): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignSolanaMessage) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSignSolanaMessage)
-            activeSession.requireWalletType(WalletType.Solana)
-            waas
-                .signed(activeSession)
-                .signMessage(
-                    SignMessageRequest(
-                        walletId = activeSession.walletId,
-                        network = "",
-                        message = message,
-                    ),
-                ).signature
-        }
+        requestSignature(OMSWalletOperation.WalletSignSolanaMessage, WalletType.Solana, "", message)
 
     /**
      * Signs EIP-712 [typedData] with the currently selected wallet on [network].
@@ -757,20 +719,7 @@ class WalletClient private constructor(
     suspend fun signTypedData(
         network: Network,
         typedData: JsonElement,
-    ): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignTypedData) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSignTypedData)
-            activeSession.requireWalletType(WalletType.Ethereum)
-            waas
-                .signed(activeSession)
-                .signTypedData(
-                    SignTypedDataRequest(
-                        walletId = activeSession.walletId,
-                        network = network.id.toString(),
-                        typedData = typedDataJsonString(typedData),
-                    ),
-                ).signature
-        }
+    ): String = requestTypedDataSignature(OMSWalletOperation.WalletSignTypedData, WalletType.Ethereum, network.id.toString(), typedData)
 
     /**
      * Validates [signature] for [message] through the public wallet RPC.
@@ -783,23 +732,7 @@ class WalletClient private constructor(
         signature: String,
         walletAddress: String? = null,
     ): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletIsValidMessageSignature) {
-            waas.public
-                .isValidMessageSignature(
-                    IsValidMessageSignatureRequest(
-                        network = network.id.toString(),
-                        networkFamily = WaasNetworkFamily.EVM,
-                        walletAddress =
-                            verifierWalletAddress(
-                                walletAddress,
-                                WalletType.Ethereum,
-                                OMSWalletOperation.WalletIsValidMessageSignature,
-                            ),
-                        message = message,
-                        signature = signature,
-                    ),
-                ).isValid
-        }
+        verifyMessage(OMSWalletOperation.WalletIsValidMessageSignature, WalletType.Ethereum, network, message, signature, walletAddress)
 
     /**
      * Validates [signature] for a Solana [message] through the public wallet
@@ -811,22 +744,7 @@ class WalletClient private constructor(
         signature: String,
         walletAddress: String? = null,
     ): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletIsValidSolanaMessageSignature) {
-            waas.public
-                .isValidMessageSignature(
-                    IsValidMessageSignatureRequest(
-                        networkFamily = WaasNetworkFamily.Solana,
-                        walletAddress =
-                            verifierWalletAddress(
-                                walletAddress,
-                                WalletType.Solana,
-                                OMSWalletOperation.WalletIsValidSolanaMessageSignature,
-                            ),
-                        message = message,
-                        signature = signature,
-                    ),
-                ).isValid
-        }
+        verifyMessage(OMSWalletOperation.WalletIsValidSolanaMessageSignature, WalletType.Solana, null, message, signature, walletAddress)
 
     /**
      * Validates [signature] for EIP-712 [typedData] through the public
@@ -840,58 +758,25 @@ class WalletClient private constructor(
         signature: String,
         walletAddress: String? = null,
     ): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletIsValidTypedDataSignature) {
-            waas.public
-                .isValidTypedDataSignature(
-                    IsValidTypedDataSignatureRequest(
-                        network = network.id.toString(),
-                        networkFamily = WaasNetworkFamily.EVM,
-                        walletAddress =
-                            verifierWalletAddress(
-                                walletAddress,
-                                WalletType.Ethereum,
-                                OMSWalletOperation.WalletIsValidTypedDataSignature,
-                            ),
-                        typedData = typedDataJsonString(typedData),
-                        signature = signature,
-                    ),
-                ).isValid
-        }
+        verifyTypedData(
+            OMSWalletOperation.WalletIsValidTypedDataSignature,
+            WalletType.Ethereum,
+            network,
+            typedData,
+            signature,
+            walletAddress,
+        )
 
     /** Signs [message] with the currently selected Tron wallet. */
     suspend fun signTronMessage(message: String): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignTronMessage) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSignTronMessage)
-            activeSession.requireWalletType(WalletType.Tron)
-            waas
-                .signed(activeSession)
-                .signMessage(
-                    SignMessageRequest(
-                        walletId = activeSession.walletId,
-                        network = "",
-                        message = message,
-                    ),
-                ).signature
-        }
+        requestSignature(OMSWalletOperation.WalletSignTronMessage, WalletType.Tron, "", message)
 
     /**
      * Signs TIP-712 [typedData] with the currently selected Tron wallet. Address
      * values may be Base58Check (`T…`).
      */
     suspend fun signTronTypedData(typedData: JsonElement): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignTronTypedData) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSignTronTypedData)
-            activeSession.requireWalletType(WalletType.Tron)
-            waas
-                .signed(activeSession)
-                .signTypedData(
-                    SignTypedDataRequest(
-                        walletId = activeSession.walletId,
-                        network = "",
-                        typedData = typedDataJsonString(typedData),
-                    ),
-                ).signature
-        }
+        requestTypedDataSignature(OMSWalletOperation.WalletSignTronTypedData, WalletType.Tron, "", typedData)
 
     /**
      * Validates a Tron [signature] for [message] through the public wallet
@@ -904,22 +789,7 @@ class WalletClient private constructor(
         signature: String,
         walletAddress: String? = null,
     ): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletIsValidTronMessageSignature) {
-            waas.public
-                .isValidMessageSignature(
-                    IsValidMessageSignatureRequest(
-                        networkFamily = WaasNetworkFamily.Tron,
-                        walletAddress =
-                            verifierWalletAddress(
-                                walletAddress,
-                                WalletType.Tron,
-                                OMSWalletOperation.WalletIsValidTronMessageSignature,
-                            ),
-                        message = message,
-                        signature = signature,
-                    ),
-                ).isValid
-        }
+        verifyMessage(OMSWalletOperation.WalletIsValidTronMessageSignature, WalletType.Tron, null, message, signature, walletAddress)
 
     /**
      * Validates a Tron [signature] for TIP-712 [typedData] through the
@@ -932,27 +802,117 @@ class WalletClient private constructor(
         signature: String,
         walletAddress: String? = null,
     ): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletIsValidTronTypedDataSignature) {
-            waas.public
-                .isValidTypedDataSignature(
-                    IsValidTypedDataSignatureRequest(
-                        networkFamily = WaasNetworkFamily.Tron,
-                        walletAddress =
-                            verifierWalletAddress(
-                                walletAddress,
-                                WalletType.Tron,
-                                OMSWalletOperation.WalletIsValidTronTypedDataSignature,
-                            ),
-                        typedData = typedDataJsonString(typedData),
-                        signature = signature,
-                    ),
-                ).isValid
+        verifyTypedData(OMSWalletOperation.WalletIsValidTronTypedDataSignature, WalletType.Tron, null, typedData, signature, walletAddress)
+
+    /** Prepares a transaction of the active [walletType] wallet with [prepare] and executes it. */
+    private suspend fun send(
+        operation: OMSWalletOperation,
+        walletType: WalletType,
+        waitForStatus: Boolean,
+        statusPolling: TransactionStatusPollingOptions?,
+        selectFeeOption: FeeOptionSelector?,
+        enrichFeeOptions: suspend (walletAddress: String, List<FeeOption>) -> List<FeeOptionWithBalance>,
+        prepare: suspend (SessionState.Active) -> PreparedWalletTransaction,
+    ): SendTransactionResponse =
+        onActiveWallet(operation, walletType) { active ->
+            executePreparedTransaction(
+                enrichFeeOptions = { enrichFeeOptions(active.walletAddress, it) },
+                prepared = prepare(active),
+                owner = active,
+                selectFeeOption = selectFeeOption,
+                waitForStatus = waitForStatus,
+                statusPolling = statusPolling,
+            )
         }
 
-    /**
-     * Returns the address to verify against: [walletAddress] when provided (it
-     * must not be blank), otherwise the active wallet's address.
-     */
+    /** Activates the wallet [request] returns for the verified sign-in. */
+    private suspend fun activateWith(
+        operation: OMSWalletOperation,
+        request: suspend (SessionState) -> Wallet,
+    ): WalletActivationResult =
+        runOMSWalletOperation(operation) {
+            val called = requireWalletSelectionOrActiveSession()
+            activateForSession(called) { request(called) }
+        }
+
+    /** Runs [block] with the active session, whose wallet has to be of [walletType] when given. */
+    private suspend fun <T> onActiveWallet(
+        operation: OMSWalletOperation,
+        walletType: WalletType? = null,
+        validate: () -> Unit = {},
+        block: suspend (SessionState.Active) -> T,
+    ): T =
+        runOMSWalletOperation(operation) {
+            validate()
+            val active = requireActiveWalletSession(operation)
+            walletType?.let(active::requireWalletType)
+            block(active)
+        }
+
+    private suspend fun requestSignature(
+        operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String,
+        message: String,
+    ): String =
+        onActiveWallet(operation, walletType) { active ->
+            val request = SignMessageRequest(walletId = active.walletId, network = network, message = message)
+            waas.signed(active).signMessage(request).signature
+        }
+
+    private suspend fun requestTypedDataSignature(
+        operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String,
+        typedData: JsonElement,
+    ): String =
+        onActiveWallet(operation, walletType) { active ->
+            val request =
+                SignTypedDataRequest(walletId = active.walletId, network = network, typedData = typedDataJsonString(typedData))
+            waas.signed(active).signTypedData(request).signature
+        }
+
+    private suspend fun verifyMessage(
+        operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: Network?,
+        message: String,
+        signature: String,
+        walletAddress: String?,
+    ): Boolean =
+        runOMSWalletOperation(operation) {
+            val request =
+                IsValidMessageSignatureRequest(
+                    network = network?.id?.toString(),
+                    networkFamily = walletType.toNetworkFamily(),
+                    walletAddress = verifierWalletAddress(walletAddress, walletType, operation),
+                    message = message,
+                    signature = signature,
+                )
+            waas.public.isValidMessageSignature(request).isValid
+        }
+
+    private suspend fun verifyTypedData(
+        operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: Network?,
+        typedData: JsonElement,
+        signature: String,
+        walletAddress: String?,
+    ): Boolean =
+        runOMSWalletOperation(operation) {
+            val request =
+                IsValidTypedDataSignatureRequest(
+                    network = network?.id?.toString(),
+                    networkFamily = walletType.toNetworkFamily(),
+                    walletAddress = verifierWalletAddress(walletAddress, walletType, operation),
+                    typedData = typedDataJsonString(typedData),
+                    signature = signature,
+                )
+            waas.public.isValidTypedDataSignature(request).isValid
+        }
+
+    /** [walletAddress] if given, else the active wallet's, which verifying needs no usable credential for. */
     private suspend fun verifierWalletAddress(
         walletAddress: String?,
         walletType: WalletType,
@@ -963,21 +923,9 @@ class WalletClient private constructor(
             if (walletType == WalletType.Ethereum) requireEvmWalletAddress(walletAddress)
             return walletAddress
         }
-        return activeVerifierWalletAddress(walletType, operation)
-    }
-
-    /**
-     * Returns the active wallet's address for signature verification. Requires an
-     * active session (not a usable credential) and rejects a wallet of another
-     * family before any request.
-     */
-    private suspend fun activeVerifierWalletAddress(
-        walletType: WalletType,
-        operation: OMSWalletOperation,
-    ): String {
-        val activeSession = requireActiveWalletSession(operation, requireCredential = false)
-        activeSession.requireWalletType(walletType)
-        return activeSession.walletAddress
+        val active = requireActiveWalletSession(operation, requireCredential = false)
+        active.requireWalletType(walletType)
+        return active.walletAddress
     }
 
     /**
@@ -1034,32 +982,28 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletSendTransaction) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSendTransaction)
-            activeSession.requireWalletType(WalletType.Ethereum)
+        send(
+            operation = OMSWalletOperation.WalletSendTransaction,
+            walletType = WalletType.Ethereum,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            enrichFeeOptions = { address, options -> enrichFeeOptionsWithBalances(network, address, options) },
+        ) { active ->
             require(request.value.signum() >= 0) { "Transaction value must be non-negative" }
             requireValidAddressChecksum(request.to, "to")
-            val prepared =
-                waas
-                    .signed(activeSession)
-                    .prepareEthereumTransaction(
-                        PrepareEthereumTransactionRequest(
-                            walletId = activeSession.walletId,
-                            network = network.id.toString(),
-                            to = request.to,
-                            value = request.value.toString(),
-                            data = request.data,
-                            mode = request.mode.toWaas(),
-                        ),
-                    ).toPreparedWalletTransaction()
-            executePreparedTransaction(
-                enrichFeeOptions = { feeOptions -> enrichFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
-                prepared = prepared,
-                owner = activeSession,
-                selectFeeOption = selectFeeOption,
-                waitForStatus = waitForStatus,
-                statusPolling = statusPolling,
-            )
+            waas
+                .signed(active)
+                .prepareEthereumTransaction(
+                    PrepareEthereumTransactionRequest(
+                        walletId = active.walletId,
+                        network = network.id.toString(),
+                        to = request.to,
+                        value = request.value.toString(),
+                        data = request.data,
+                        mode = request.mode.toWaas(),
+                    ),
+                ).toPreparedWalletTransaction()
         }
 
     /**
@@ -1081,31 +1025,27 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletSendSolanaTransfer) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSendSolanaTransfer)
-            activeSession.requireWalletType(WalletType.Solana)
+        send(
+            operation = OMSWalletOperation.WalletSendSolanaTransfer,
+            walletType = WalletType.Solana,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            enrichFeeOptions = { address, options -> enrichSolanaFeeOptionsWithBalances(network, address, options) },
+        ) { active ->
             require(amount.signum() >= 0) { "Transfer amount must be non-negative" }
-            val prepared =
-                waas
-                    .signed(activeSession)
-                    .prepareSolanaTransfer(
-                        PrepareSolanaTransferRequest(
-                            walletId = activeSession.walletId,
-                            network = network.wireValue,
-                            asset = asset,
-                            recipient = SolanaRecipient(address = to),
-                            amount = amount.toString(),
-                            mode = mode.toWaas(),
-                        ),
-                    ).toPreparedWalletTransaction()
-            executePreparedTransaction(
-                enrichFeeOptions = { feeOptions -> enrichSolanaFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
-                prepared = prepared,
-                owner = activeSession,
-                selectFeeOption = selectFeeOption,
-                waitForStatus = waitForStatus,
-                statusPolling = statusPolling,
-            )
+            waas
+                .signed(active)
+                .prepareSolanaTransfer(
+                    PrepareSolanaTransferRequest(
+                        walletId = active.walletId,
+                        network = network.wireValue,
+                        asset = asset,
+                        recipient = SolanaRecipient(address = to),
+                        amount = amount.toString(),
+                        mode = mode.toWaas(),
+                    ),
+                ).toPreparedWalletTransaction()
         }
 
     /**
@@ -1138,36 +1078,32 @@ class WalletClient private constructor(
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletSendTronTransaction) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSendTronTransaction)
-            activeSession.requireWalletType(WalletType.Tron)
+        send(
+            operation = OMSWalletOperation.WalletSendTronTransaction,
+            walletType = WalletType.Tron,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
+        ) { active ->
             require(value.signum() >= 0) { "Transaction value must be non-negative" }
             requireValidTronMaxBurn(maxBurn)
-            val prepared =
-                waas
-                    .signed(activeSession)
-                    .prepareTronTransaction(
-                        PrepareTronTransactionRequest(
-                            // `data` is forwarded as given: null is omitted from the request (a TRX
-                            // transfer), while any value, even "0x", makes this a contract call.
-                            network = network.wireValue,
-                            walletId = activeSession.walletId,
-                            to = to,
-                            value = value.toString(),
-                            data = data,
-                            mode = WaasTransactionMode.Native,
-                            maxBurn = maxBurn?.toString(),
-                        ),
-                    ).toPreparedWalletTransaction()
-            prepared.requireTronMaxBurnFits(maxBurn)
-            executePreparedTransaction(
-                enrichFeeOptions = { feeOptions -> enrichTronFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
-                prepared = prepared,
-                owner = activeSession,
-                selectFeeOption = selectFeeOption,
-                waitForStatus = waitForStatus,
-                statusPolling = statusPolling,
-            )
+            waas
+                .signed(active)
+                .prepareTronTransaction(
+                    PrepareTronTransactionRequest(
+                        // `data` is forwarded as given: null is omitted from the request (a TRX
+                        // transfer), while any value, even "0x", makes this a contract call.
+                        network = network.wireValue,
+                        walletId = active.walletId,
+                        to = to,
+                        value = value.toString(),
+                        data = data,
+                        mode = WaasTransactionMode.Native,
+                        maxBurn = maxBurn?.toString(),
+                    ),
+                ).toPreparedWalletTransaction()
+                .also { it.requireTronMaxBurnFits(maxBurn) }
         }
 
     /**
@@ -1196,34 +1132,30 @@ class WalletClient private constructor(
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletCallTronContract) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletCallTronContract)
-            activeSession.requireWalletType(WalletType.Tron)
+        send(
+            operation = OMSWalletOperation.WalletCallTronContract,
+            walletType = WalletType.Tron,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
+        ) { active ->
             requireContractMethodName(method)
             requireValidTronMaxBurn(maxBurn)
-            val prepared =
-                waas
-                    .signed(activeSession)
-                    .prepareTronContractCall(
-                        PrepareTronContractCallRequest(
-                            network = network.wireValue,
-                            walletId = activeSession.walletId,
-                            contract = contractAddress,
-                            method = method,
-                            args = args?.map { it.toWaas() },
-                            mode = WaasTransactionMode.Native,
-                            maxBurn = maxBurn?.toString(),
-                        ),
-                    ).toPreparedWalletTransaction()
-            prepared.requireTronMaxBurnFits(maxBurn)
-            executePreparedTransaction(
-                enrichFeeOptions = { feeOptions -> enrichTronFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
-                prepared = prepared,
-                owner = activeSession,
-                selectFeeOption = selectFeeOption,
-                waitForStatus = waitForStatus,
-                statusPolling = statusPolling,
-            )
+            waas
+                .signed(active)
+                .prepareTronContractCall(
+                    PrepareTronContractCallRequest(
+                        network = network.wireValue,
+                        walletId = active.walletId,
+                        contract = contractAddress,
+                        method = method,
+                        args = args?.map { it.toWaas() },
+                        mode = WaasTransactionMode.Native,
+                        maxBurn = maxBurn?.toString(),
+                    ),
+                ).toPreparedWalletTransaction()
+                .also { it.requireTronMaxBurnFits(maxBurn) }
         }
 
     /**
@@ -1249,33 +1181,29 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletCallContract) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletCallContract)
-            activeSession.requireWalletType(WalletType.Ethereum)
+        send(
+            operation = OMSWalletOperation.WalletCallContract,
+            walletType = WalletType.Ethereum,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            enrichFeeOptions = { address, options -> enrichFeeOptionsWithBalances(network, address, options) },
+        ) { active ->
             requireContractMethodName(method)
             requireValidAddressChecksum(contractAddress, "contractAddress")
             args?.forEachIndexed { index, arg -> requireValidAbiAddressChecksums(arg.type, arg.value, "args[$index]") }
-            val prepared =
-                waas
-                    .signed(activeSession)
-                    .prepareEthereumContractCall(
-                        PrepareEthereumContractCallRequest(
-                            walletId = activeSession.walletId,
-                            network = network.id.toString(),
-                            contract = contractAddress,
-                            method = method,
-                            args = args?.map { it.toWaas() },
-                            mode = mode.toWaas(),
-                        ),
-                    ).toPreparedWalletTransaction()
-            executePreparedTransaction(
-                enrichFeeOptions = { feeOptions -> enrichFeeOptionsWithBalances(network, activeSession.walletAddress, feeOptions) },
-                prepared = prepared,
-                owner = activeSession,
-                selectFeeOption = selectFeeOption,
-                waitForStatus = waitForStatus,
-                statusPolling = statusPolling,
-            )
+            waas
+                .signed(active)
+                .prepareEthereumContractCall(
+                    PrepareEthereumContractCallRequest(
+                        walletId = active.walletId,
+                        network = network.id.toString(),
+                        contract = contractAddress,
+                        method = method,
+                        args = args?.map { it.toWaas() },
+                        mode = mode.toWaas(),
+                    ),
+                ).toPreparedWalletTransaction()
         }
 
     /**
@@ -1283,10 +1211,7 @@ class WalletClient private constructor(
      * transaction.
      */
     suspend fun getTransactionStatus(txnId: String): TransactionStatusResponse =
-        runOMSWalletOperation(OMSWalletOperation.WalletGetTransactionStatus) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletGetTransactionStatus)
-            requestTransactionStatus(txnId, activeSession)
-        }
+        onActiveWallet(OMSWalletOperation.WalletGetTransactionStatus) { requestTransactionStatus(txnId, it) }
 
     /** Returns display metadata for a remote credential before the owner approves access. */
     suspend fun inspectRemoteCredential(credentialId: String): RemoteCredentialMetadata =
@@ -1310,10 +1235,9 @@ class WalletClient private constructor(
         grants: List<SmartSessionGrant>,
         expiresAt: String,
         sessionId: String? = null,
-    ): AuthorizedRemoteAccess =
-        runOMSWalletOperation(OMSWalletOperation.WalletAuthorizeRemoteAccess) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletAuthorizeRemoteAccess)
-            activeSession.requireWalletType(WalletType.Ethereum)
+    ): AuthorizedRemoteAccess {
+        val operation = OMSWalletOperation.WalletAuthorizeRemoteAccess
+        return onActiveWallet(operation, WalletType.Ethereum) { activeSession ->
             require(grants.isNotEmpty()) { "At least one grant is required" }
             val response =
                 waas
@@ -1334,12 +1258,13 @@ class WalletClient private constructor(
                     sessionId = response.sessionId,
                     expiresAt = response.expiry,
                 )
-            val current = requireActiveWalletSession(OMSWalletOperation.WalletAuthorizeRemoteAccess)
+            val current = requireActiveWalletSession(operation)
             check(current === activeSession) {
                 "Active wallet session changed"
             }
             result
         }
+    }
 
     /** Returns all access grants, following the service's cursors with the requested [pageSize]. */
     suspend fun listAccess(
@@ -1347,11 +1272,7 @@ class WalletClient private constructor(
         type: AccessGrantType? = null,
     ): List<AccessGrant> =
         runOMSWalletOperation(OMSWalletOperation.WalletListAccess) {
-            val grants = mutableListOf<AccessGrant>()
-            listAccessPages(pageSize = pageSize, type = type).collect { response ->
-                grants += response.grants
-            }
-            grants
+            listAccessPages(pageSize = pageSize, type = type).toList().flatMap { it.grants }
         }
 
     /**
@@ -1363,24 +1284,14 @@ class WalletClient private constructor(
         type: AccessGrantType? = null,
     ): Flow<AccessGrantPage> =
         flow {
-            val activeSession =
-                runOMSWalletOperation(OMSWalletOperation.WalletListAccessPages) {
-                    requireActiveWalletSession(OMSWalletOperation.WalletListAccessPages)
+            val operation = OMSWalletOperation.WalletListAccessPages
+            val active = runOMSWalletOperation(operation) { requireActiveWalletSession(operation) }
+            val accessPages =
+                pages { cursor ->
+                    val page = runOMSWalletOperation(operation) { requestListAccessPage(pageSize, cursor, type, active) }
+                    page to page.page?.cursor?.takeIf { it.isNotBlank() }
                 }
-            var cursor: String? = null
-            do {
-                val response =
-                    runOMSWalletOperation(OMSWalletOperation.WalletListAccessPages) {
-                        requestListAccessPage(
-                            pageSize = pageSize,
-                            cursor = cursor,
-                            type = type,
-                            activeSession = activeSession,
-                        )
-                    }
-                emit(response)
-                cursor = response.page?.cursor?.takeIf { it.isNotBlank() }
-            } while (cursor != null)
+            emitAll(accessPages)
         }
 
     /**
@@ -1418,16 +1329,17 @@ class WalletClient private constructor(
 
     /** Returns one owner-visible smart-session and checks that it belongs to the active wallet. */
     suspend fun getRemoteAccessSession(sessionId: String): RemoteAccessSession =
-        runOMSWalletOperation(OMSWalletOperation.WalletGetRemoteAccessSession) {
-            require(sessionId.isNotBlank()) { "sessionId is required" }
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletGetRemoteAccessSession)
+        onActiveWallet(
+            operation = OMSWalletOperation.WalletGetRemoteAccessSession,
+            validate = { require(sessionId.isNotBlank()) { "sessionId is required" } },
+        ) { active ->
             val session =
                 waas
-                    .signed(activeSession)
+                    .signed(active)
                     .getSession(GetSessionRequest(sessionId = sessionId))
                     .session
                     .toModel()
-            require(session.walletId == activeSession.walletId) {
+            require(session.walletId == active.walletId) {
                 "Session does not belong to the active wallet"
             }
             session
@@ -1438,11 +1350,12 @@ class WalletClient private constructor(
         sessionId: String,
         network: Network,
     ): List<SmartSessionGrantUsage> =
-        runOMSWalletOperation(OMSWalletOperation.WalletGetRemoteAccessSessionUsage) {
-            require(sessionId.isNotBlank()) { "sessionId is required" }
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletGetRemoteAccessSessionUsage)
+        onActiveWallet(
+            operation = OMSWalletOperation.WalletGetRemoteAccessSessionUsage,
+            validate = { require(sessionId.isNotBlank()) { "sessionId is required" } },
+        ) { active ->
             waas
-                .signed(activeSession)
+                .signed(active)
                 .getSessionUsage(GetSessionUsageRequest(sessionId = sessionId, network = network.id.toString()))
                 .entries
                 .map { it.toModel() }
@@ -1455,17 +1368,9 @@ class WalletClient private constructor(
         ttlSeconds: UInt? = null,
         customClaims: Map<String, JsonElement>? = null,
     ): String =
-        runOMSWalletOperation(OMSWalletOperation.WalletGetIdToken) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletGetIdToken)
-            waas
-                .signed(activeSession)
-                .getIDToken(
-                    GetIDTokenRequest(
-                        walletId = activeSession.walletId,
-                        ttlSeconds = ttlSeconds,
-                        customClaims = customClaims,
-                    ),
-                ).idToken
+        onActiveWallet(OMSWalletOperation.WalletGetIdToken) { active ->
+            val request = GetIDTokenRequest(walletId = active.walletId, ttlSeconds = ttlSeconds, customClaims = customClaims)
+            waas.signed(active).getIDToken(request).idToken
         }
 
     /**
@@ -1477,8 +1382,8 @@ class WalletClient private constructor(
         credentialId: String,
         sessionId: String? = null,
     ): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletRevokeAccess) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletRevokeAccess)
+        runOMSWalletOperation(OMSWalletOperation.WalletRevokeAccess) { operation ->
+            val activeSession = requireActiveWalletSession(operation)
             // A guest wallet's only direct binding is the guest key's own; revoking it loses the wallet.
             if (sessionId == null &&
                 holder.locked {
@@ -1488,7 +1393,7 @@ class WalletClient private constructor(
                 } is OMSWalletGuestSessionAuth
             ) {
                 throw OMSWalletValidationException(
-                    operation = OMSWalletOperation.WalletRevokeAccess,
+                    operation = operation,
                     message =
                         "A guest cannot revoke its own access: the guest wallet would be lost. " +
                             "Use signOut to keep it or deleteGuestAccount to discard it.",
@@ -1525,8 +1430,7 @@ class WalletClient private constructor(
      * is used or created.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) {
-            val operation = OMSWalletOperation.WalletSignInAsGuest
+        runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) { operation ->
             require(walletType != WalletType.UNKNOWN_DEFAULT) { "walletType must be a known wallet type" }
             if (runtime.guestKey == null || guestAccountStore == null) {
                 throw OMSWalletValidationException(
@@ -1573,8 +1477,7 @@ class WalletClient private constructor(
      * ends instead.
      */
     suspend fun deleteGuestAccount(): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) {
-            val operation = OMSWalletOperation.WalletDeleteGuestAccount
+        runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) { operation ->
             holder.locked {
                 runtime.initialized = true
                 val state = holder.state
@@ -1599,17 +1502,12 @@ class WalletClient private constructor(
 
     /** The identities linked to the active wallet, the signed-in one marked [LinkedAccount.isCaller]. */
     suspend fun listAccounts(): List<LinkedAccount> =
-        runOMSWalletOperation(OMSWalletOperation.WalletListAccounts) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletListAccounts)
-            val accounts = mutableListOf<LinkedAccount>()
-            var cursor: String? = null
-            do {
-                val (page, nextCursor) = listAccountsPage(waas.signed(activeSession), activeSession.walletId, cursor)
-                holder.locked { holder.requireCurrent(activeSession) }
-                accounts += page
-                cursor = nextCursor
-            } while (cursor != null)
-            accounts
+        onActiveWallet(OMSWalletOperation.WalletListAccounts) { active ->
+            pages { cursor ->
+                listAccountsPage(waas.signed(active), active.walletId, cursor)
+                    .also { holder.locked { holder.requireCurrent(active) } }
+            }.toList()
+                .flatten()
         }
 
     /**
@@ -1618,8 +1516,7 @@ class WalletClient private constructor(
      * otherwise, after which the user signs in again. A guest signs in again by itself.
      */
     suspend fun startEmailLink(email: String): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletStartEmailLink) {
-            val operation = OMSWalletOperation.WalletStartEmailLink
+        runOMSWalletOperation(OMSWalletOperation.WalletStartEmailLink) { operation ->
             val activeSession = requireActiveWalletSession(operation)
             holder.locked { activeSession.emailLink = null }
             val walletIds = linkWalletIds(activeSession, operation)
@@ -1641,8 +1538,7 @@ class WalletClient private constructor(
      * guest session switches to the email account.
      */
     suspend fun completeEmailLink(code: String): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailLink) {
-            val operation = OMSWalletOperation.WalletCompleteEmailLink
+        runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailLink) { operation ->
             val (linking, attempt) =
                 holder.locked {
                     val linking = holder.state as? SessionState.Active
@@ -1652,6 +1548,11 @@ class WalletClient private constructor(
             if (activeSession !== linking) {
                 throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             }
+
+            fun discardAttempt() =
+                holder.locked {
+                    if (activeSession.emailLink === attempt) activeSession.emailLink = null
+                }
             val proof = emailProof(attempt.verifier, attempt.challenge, code)
             try {
                 linkAccount(
@@ -1667,16 +1568,12 @@ class WalletClient private constructor(
                 if (throwable !is CancellationException) {
                     val failure = throwable.toOMSWalletException(operation)
                     if (failure.code == OMSWalletErrorCode.AuthCommitmentConsumed || failure is OMSWalletAttestationException) {
-                        holder.locked {
-                            if (activeSession.emailLink === attempt) activeSession.emailLink = null
-                        }
+                        discardAttempt()
                     }
                 }
                 throw throwable
             }
-            holder.locked {
-                if (activeSession.emailLink === attempt) activeSession.emailLink = null
-            }
+            discardAttempt()
         }
 
     /**
@@ -1688,8 +1585,7 @@ class WalletClient private constructor(
         issuer: String,
         audience: String,
     ): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletLinkOidcIdToken) {
-            val operation = OMSWalletOperation.WalletLinkOidcIdToken
+        runOMSWalletOperation(OMSWalletOperation.WalletLinkOidcIdToken) { operation ->
             val activeSession = requireActiveWalletSession(operation)
             val walletIds = linkWalletIds(activeSession, operation)
             val commitment =
@@ -1764,8 +1660,7 @@ class WalletClient private constructor(
      * the linked account.
      */
     suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean =
-        runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) {
-            val operation = OMSWalletOperation.WalletHandleOidcRedirectLinkCallback
+        runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) { operation ->
             val (redirectAuthStore, pending, callback) =
                 answeredRedirect(callbackUrl, link = true) { return@runOMSWalletOperation false }
             val walletIds = checkNotNull(pending.linkWalletIds)
@@ -1805,8 +1700,8 @@ class WalletClient private constructor(
      * until they end; revoke them with [listAccess] and [revokeAccess].
      */
     suspend fun unlinkAccount(identity: OMSWalletIdentity): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletUnlinkAccount) {
-            val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletUnlinkAccount)
+        runOMSWalletOperation(OMSWalletOperation.WalletUnlinkAccount) { operation ->
+            val activeSession = requireActiveWalletSession(operation)
             val identityType = IdentityType.fromWireValue(identity.type)
             require(identityType != IdentityType.UNKNOWN_DEFAULT) { "identity.type is not a known identity type" }
             require(identity.subject.isNotBlank()) { "identity.subject must not be blank" }
@@ -1835,3 +1730,17 @@ private const val NO_PENDING_EMAIL_LINK: String = "No email link in progress. Ca
 
 /** One deadline per signed request, covering its turn, signing, nonce resends, and HTTP calls. */
 private const val SIGNED_REQUEST_TIMEOUT_MILLIS: Long = 30_000L
+
+/** Each page from [first] on, following the cursor until [page] returns none. */
+internal fun <T> pages(
+    first: String? = null,
+    page: suspend (cursor: String?) -> Pair<T, String?>,
+): Flow<T> =
+    flow {
+        var cursor = first
+        do {
+            val (items, next) = page(cursor)
+            emit(items)
+            cursor = next
+        } while (cursor != null)
+    }

@@ -16,16 +16,6 @@ import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
 import technology.polygon.omswallet.models.Wallet
-import technology.polygon.omswallet.session.Login
-import technology.polygon.omswallet.session.SessionChange
-import technology.polygon.omswallet.session.SessionChangedException
-import technology.polygon.omswallet.session.SessionEnd
-import technology.polygon.omswallet.session.SessionOwner
-import technology.polygon.omswallet.session.SessionState
-import technology.polygon.omswallet.session.expiresAtEpochMillis
-import technology.polygon.omswallet.session.hasPassedLifetimeCap
-import technology.polygon.omswallet.session.isExpired
-import technology.polygon.omswallet.session.toExpiredSession
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import technology.polygon.omswallet.waas.SignedRequestDeadline
@@ -81,7 +71,7 @@ internal fun WalletClient.readExpiryInForeground(state: SessionState) {
  * session read offline is settled soon after the network returns. A guest WaaS confirmed whose
  * expiry is still past by the device clock is read again the same way.
  */
-internal suspend fun WalletClient.readExpiry(
+private suspend fun WalletClient.readExpiry(
     state: SessionState,
     login: Login,
 ) {
@@ -117,13 +107,13 @@ internal suspend fun WalletClient.readExpiry(
     }
 }
 
-internal suspend fun WalletClient.awaitForeground(): Unit =
+private suspend fun WalletClient.awaitForeground(): Unit =
     suspendCancellableCoroutine { continuation ->
         val cancel = foregroundRunner.runInForeground { continuation.resume(Unit) }
         continuation.invokeOnCancellation { cancel() }
     }
 
-internal suspend fun WalletClient.awaitScheduled(delayMillis: Long): Unit =
+private suspend fun WalletClient.awaitScheduled(delayMillis: Long): Unit =
     suspendCancellableCoroutine { continuation ->
         val task = runtime.sessionExpiryScheduler.schedule(delayMillis) { continuation.resume(Unit) }
         continuation.invokeOnCancellation { task.cancel() }
@@ -205,12 +195,12 @@ internal suspend fun WalletClient.settleExpiry(
 }
 
 /** Reads the expiry through the background launcher, unless the key is busy. */
-internal suspend fun WalletClient.renewInBackground(state: SessionState): RenewalOutcome =
+private suspend fun WalletClient.renewInBackground(state: SessionState): RenewalOutcome =
     suspendCancellableCoroutine { continuation ->
         runtime.credentialRefreshLauncher.launch { continuation.resume(renew(state, deadline = null)) }
     }
 
-internal fun WalletClient.launchRenewal(state: SessionState) {
+private fun WalletClient.launchRenewal(state: SessionState) {
     try {
         runtime.credentialRefreshLauncher.launch { renew(state, deadline = null) }
     } catch (_: Throwable) {
@@ -233,7 +223,7 @@ internal fun WalletClient.refreshRejectedCredential(owner: SessionOwner) {
  * passes first, the outcome is [RenewalOutcome.Unreachable] with a not-sent error. Without one the
  * read runs only if the key is free.
  */
-internal suspend fun WalletClient.renew(
+private suspend fun WalletClient.renew(
     state: SessionState,
     deadline: SignedRequestDeadline?,
 ): RenewalOutcome {
@@ -276,7 +266,7 @@ internal suspend fun WalletClient.renew(
     return if (shared == RenewalOutcome.Skipped) renew(state, deadline) else shared
 }
 
-internal suspend fun WalletClient.requestCredentialExpiry(
+private suspend fun WalletClient.requestCredentialExpiry(
     state: SessionState,
     deadline: SignedRequestDeadline?,
 ): RenewalOutcome {
@@ -353,7 +343,7 @@ internal suspend fun WalletClient.requestCredentialExpiry(
 }
 
 /** Whether [credentialId] signs the current verified session; switching wallets keeps it. */
-internal fun WalletClient.isCurrentSessionCredentialLocked(credentialId: String): Boolean {
+private fun WalletClient.isCurrentSessionCredentialLocked(credentialId: String): Boolean {
     val login = holder.state.login ?: return false
     return login.keyId == credentialId && login.grant != null
 }
@@ -376,7 +366,7 @@ internal fun WalletClient.endSessionRejectedForCredential(credentialId: String):
  * Ends the session when WaaS rejects its credential (7202 KeyNotFound, 7203 KeyExpired, or 7207
  * Unauthorized from GetCredential). A guest session signs in again with its key instead.
  */
-internal fun WalletClient.endSessionRejectedByServer(state: SessionState) {
+private fun WalletClient.endSessionRejectedByServer(state: SessionState) {
     holder.locked {
         if (holder.state !== state || state.snapshot() == null) return
         // Without a parseable expiry there is no expiry to report; still end the session.
@@ -401,7 +391,7 @@ internal fun WalletClient.refreshCredentialIfDue(owner: SessionOwner) {
  * WaaS cannot extend (a pending wallet selection), and otherwise
  * reads its expiry once the app is in the foreground: WaaS may have extended it.
  */
-internal fun WalletClient.onSessionExpiryTimer(state: SessionState) {
+private fun WalletClient.onSessionExpiryTimer(state: SessionState) {
     holder.locked {
         if (holder.state !== state) return
         val snapshot = state.snapshot() ?: return
@@ -432,10 +422,10 @@ internal fun WalletClient.expireSessionLocked(
     return true
 }
 
-internal const val CREDENTIAL_REFRESH_INTERVAL_MILLIS: Long = 6 * 60 * 60 * 1000L
+private const val CREDENTIAL_REFRESH_INTERVAL_MILLIS: Long = 6 * 60 * 60 * 1000L
 
-internal const val CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS: Long = 60_000L
+private const val CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS: Long = 60_000L
 
-internal const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
+private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
 
-internal val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)
+private val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)

@@ -366,10 +366,10 @@ class OMSWalletStorageException(
 
 internal suspend fun <T> runOMSWalletOperation(
     operation: OMSWalletOperation,
-    block: suspend () -> T,
+    block: suspend (OMSWalletOperation) -> T,
 ): T =
     try {
-        block()
+        block(operation)
     } catch (throwable: CancellationException) {
         throw throwable
     } catch (throwable: Throwable) {

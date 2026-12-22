@@ -93,11 +93,6 @@ internal data class WalletAuthCompletion(
     val credential: WalletCredential,
 )
 
-internal data class WalletsPage(
-    val wallets: List<Wallet>,
-    val nextCursor: String?,
-)
-
 internal data class PreparedWalletTransaction(
     val txnId: String,
     val sponsored: Boolean,
@@ -189,11 +184,9 @@ internal fun deviceCommitRequest(): CommitVerifierRequest =
         metadata = emptyMap(),
     )
 
-internal fun ListWalletsResponse.toModel(): WalletsPage =
-    WalletsPage(
-        wallets = wallets.map { it.toModel() },
-        nextCursor = page?.cursor?.takeIf { it.isNotBlank() },
-    )
+/** The wallets of the page and the cursor of the next one. */
+internal fun ListWalletsResponse.toModel(): Pair<List<Wallet>, String?> =
+    wallets.map { it.toModel() } to page?.cursor?.takeIf { it.isNotBlank() }
 
 internal fun CommitVerifierResponse.toVerifierCommitment(): VerifierCommitment =
     VerifierCommitment(

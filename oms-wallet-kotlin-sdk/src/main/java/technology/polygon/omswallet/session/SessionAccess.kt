@@ -8,14 +8,6 @@ import technology.polygon.omswallet.OMSWalletStorageException
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
-import technology.polygon.omswallet.session.KeySlot
-import technology.polygon.omswallet.session.Login
-import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
-import technology.polygon.omswallet.session.SessionChangedException
-import technology.polygon.omswallet.session.SessionEnd
-import technology.polygon.omswallet.session.SessionOwner
-import technology.polygon.omswallet.session.SessionState
-import technology.polygon.omswallet.session.isExpired
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import technology.polygon.omswallet.waas.SignedRequestAuthorization
 import technology.polygon.omswallet.wallet.WalletClient
@@ -113,7 +105,7 @@ internal fun WalletClient.requireActiveCredentialLocked(state: SessionState) {
  * `SessionExpired`. Otherwise another sign-in replaced its key: what still names the old key is
  * deleted and it throws `SessionMissing`.
  */
-internal fun WalletClient.endSessionWithMismatchedSignerLocked(
+private fun WalletClient.endSessionWithMismatchedSignerLocked(
     state: SessionState,
     keyId: String?,
 ): Nothing {
@@ -137,7 +129,7 @@ internal fun WalletClient.endSessionWithMismatchedSignerLocked(
  * still its own while the signer holds no key (an expiry or a rejection elsewhere cleared it), or
  * its expiry passed. Otherwise another sign-in replaced its key.
  */
-internal fun WalletClient.endedOnItsOwnLocked(
+private fun WalletClient.endedOnItsOwnLocked(
     snapshot: OMSWalletSessionSnapshot,
     signerAddress: String?,
 ): Boolean {
