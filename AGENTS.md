@@ -69,7 +69,8 @@ current-stable and supported-minimum Expo compatibility.
   only mirrors it.
 - `compatibility-tests/shared/` - the config plugin both Expo fixtures use to
   add the locally published SDK.
-- `docs/` - public API notes, public error contracts, session-expiry notes, and
+- `docs/` - developer guides (sign-in, sessions, wallets, transactions, balances,
+  remote access, security), public API notes, public error contracts, session-expiry notes, and
   request-signing parity vectors. `docs/api.md` is generated; its grouping is
   configured in `docs/api-groups.conf`.
 - `.github/workflows/android-ci.yml` - CI workflow for PRs and `master`.
@@ -167,7 +168,7 @@ result.
 ## Architecture and Boundaries
 
 - `OMSWallet` is the main public entry point. Keep public API changes aligned
-  with `README.md` and `docs/api.md`.
+  with `README.md`, the guides in `docs/` and `docs/api.md`.
 - `WalletClient`, request signing, auth completion, wallet selection, fee
   selection, and transaction status polling are central library behavior; prefer
   small, tested changes there.
