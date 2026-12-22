@@ -2,6 +2,7 @@ package technology.polygon.omswallet.storage
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import technology.polygon.omswallet.parsePublishableKey
 
 /** These names hold sessions, keys and guest records on devices; a change signs people out. */
 class StorageNamesTest {
@@ -17,7 +18,7 @@ class StorageNamesTest {
         publishableKey: String,
         scope: String,
     ) {
-        val names = StorageNames.fromPublishableKey(publishableKey)
+        val names = StorageNames(parsePublishableKey(publishableKey))
 
         assertEquals(scope, names.scope)
         assertEquals("oms-wallet-session-$scope.json", names.sessionFile)

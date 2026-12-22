@@ -1,7 +1,7 @@
 package technology.polygon.omswallet.storage
 
+import technology.polygon.omswallet.PublishableKey
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.parsePublishableKey
 import java.net.URI
 import java.security.MessageDigest
 
@@ -25,13 +25,9 @@ internal class StorageNames(
     val guestCredentialKeyAlias: String = "$credentialKeyAlias-guest"
     val guestCredentialNonceStore: String = "$credentialNonceStore-guest"
 
-    companion object {
-        fun fromPublishableKey(publishableKey: String): StorageNames =
-            StorageNames(
-                projectId = parsePublishableKey(publishableKey).projectId,
-                environment = OMSWalletEnvironment.fromPublishableKey(publishableKey),
-            )
+    constructor(key: PublishableKey) : this(key.projectId, key.environment)
 
+    companion object {
         private fun sha256Hex(source: String): String =
             MessageDigest
                 .getInstance("SHA-256")

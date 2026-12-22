@@ -54,12 +54,15 @@ class OMSWalletTest {
 
         cases.forEach { (publishableKey, apiUrl, walletImportPcr0s) ->
             assertEquals(
-                ParsedPublishableKey(
+                PublishableKey(
                     projectId = "prj_project",
-                    walletApiUrl = apiUrl,
-                    indexerGatewayUrl = "$apiUrl/v1/IndexerGateway/",
-                    solanaIndexerGatewayUrl = "$apiUrl/v1/SolanaIndexerGateway/",
-                    tronIndexerGatewayUrl = "$apiUrl/v1/TronIndexerGateway/",
+                    environment =
+                        OMSWalletEnvironment(
+                            walletApiUrl = apiUrl,
+                            indexerGatewayUrl = "$apiUrl/v1/IndexerGateway/",
+                            solanaIndexerGatewayUrl = "$apiUrl/v1/SolanaIndexerGateway/",
+                            tronIndexerGatewayUrl = "$apiUrl/v1/TronIndexerGateway/",
+                        ),
                     walletImportTrustedPcr0s = walletImportPcr0s,
                 ),
                 parsePublishableKey(publishableKey).copy(endorsement = null),
@@ -87,10 +90,12 @@ class OMSWalletTest {
                 )
                 val sdk =
                     OMSWallet.createForTesting(
-                        attestationCheck = AcceptingAttestationCheck,
-                        publishableKey = "pk_live_project_key",
-                        environment =
-                            server.environment(),
+                        OMSWalletParts(
+                            attestationCheck = AcceptingAttestationCheck,
+                            publishableKey = "pk_live_project_key",
+                            environment =
+                                server.environment(),
+                        ),
                     )
 
                 sdk.wallet.inspectRemoteCredential("remote-credential")
@@ -120,7 +125,12 @@ class OMSWalletTest {
             )
 
         cases.forEach { (publishableKey, message) ->
-            val error = runCatching { OMSWallet.createForTesting(publishableKey = publishableKey) }.exceptionOrNull()
+            val error =
+                runCatching {
+                    OMSWallet.createForTesting(
+                        OMSWalletParts(publishableKey = publishableKey),
+                    )
+                }.exceptionOrNull()
 
             assertTrue(error is OMSWalletValidationException)
             assertEquals(publishableKey, message, error?.message)
@@ -139,13 +149,15 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
-                attestationCheck = AcceptingAttestationCheck,
-                publishableKey = "test-publishable-key",
-                projectId = "test-project-id",
-                environment = testEnvironment(),
-                walletSession = OMSWalletSessionStateMachine(),
-                sessionStore = StubSessionMetadataStore(snapshot),
-                credentialSigner = TrackingCredentialSigner(),
+                OMSWalletParts(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = testEnvironment(),
+                    walletSession = OMSWalletSessionStateMachine(),
+                    sessionStore = StubSessionMetadataStore(snapshot),
+                    credentialSigner = TrackingCredentialSigner(),
+                ),
             )
 
         assertEquals("0xwallet", sdk.wallet.activeWallet?.address)
@@ -167,13 +179,15 @@ class OMSWalletTest {
             )
         val sdk =
             OMSWallet.createForTesting(
-                attestationCheck = AcceptingAttestationCheck,
-                publishableKey = "test-publishable-key",
-                projectId = "test-project-id",
-                environment = testEnvironment(),
-                walletSession = OMSWalletSessionStateMachine(),
-                sessionStore = store,
-                credentialSigner = TrackingCredentialSigner(),
+                OMSWalletParts(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = testEnvironment(),
+                    walletSession = OMSWalletSessionStateMachine(),
+                    sessionStore = store,
+                    credentialSigner = TrackingCredentialSigner(),
+                ),
             )
 
         sdk.wallet.signOut()

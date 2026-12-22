@@ -22,6 +22,23 @@ import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletClient
 
+/** What an [OMSWallet] is built from; a null seam takes [WalletClient]'s own default. */
+internal class OMSWalletParts(
+    val publishableKey: String,
+    val projectId: String = parsePublishableKey(publishableKey).projectId,
+    val environment: OMSWalletEnvironment = parsePublishableKey(publishableKey).environment,
+    val okHttpClient: OkHttpClient = OkHttpClient(),
+    val walletSession: OMSWalletSessionStateMachine? = null,
+    val sessionStore: OMSWalletSessionMetadataStore? = null,
+    val oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
+    val credentialSigner: CredentialSigner? = null,
+    val guestCredentialSigner: CredentialSigner? = null,
+    val guestAccountStore: GuestAccountStore? = null,
+    val projectScopeKey: String? = null,
+    val attestationCheck: WaasAttestationCheck? = null,
+    val foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
+)
+
 /**
  * Main entry point for OMS Wallet.
  *
@@ -29,49 +46,31 @@ import technology.polygon.omswallet.wallet.WalletClient
  * [wallet]; sign in first, for example with [WalletClient.startEmailAuth] or [WalletClient.signInAsGuest]. Indexer methods live on [indexer].
  */
 class OMSWallet private constructor(
-    publishableKey: String,
-    projectId: String?,
-    environment: OMSWalletEnvironment?,
-    okHttpClient: OkHttpClient,
-    walletSession: OMSWalletSessionStateMachine?,
-    sessionStore: OMSWalletSessionMetadataStore?,
-    oidcRedirectAuthStore: OidcRedirectAuthStore?,
-    credentialSigner: CredentialSigner?,
-    guestCredentialSigner: CredentialSigner?,
-    guestAccountStore: GuestAccountStore?,
-    projectScopeKey: String?,
-    walletImportTrustedPcr0s: Set<String>?,
-    attestationCheck: WaasAttestationCheck?,
-    foregroundRunner: ForegroundRunner,
+    parts: OMSWalletParts,
 ) {
-    private val resolvedProjectId: String = projectId ?: parsePublishableKey(publishableKey).projectId
-    private val resolvedEnvironment: OMSWalletEnvironment =
-        environment
-            ?: OMSWalletEnvironment.fromPublishableKey(publishableKey)
-    private val transport = OMSWalletHttpClient(okHttpClient)
+    private val transport = OMSWalletHttpClient(parts.okHttpClient)
 
     val wallet: WalletClient =
         WalletClient.create(
-            publishableKey = publishableKey,
-            projectId = resolvedProjectId,
-            environment = resolvedEnvironment,
+            publishableKey = parts.publishableKey,
+            projectId = parts.projectId,
+            environment = parts.environment,
             transport = transport,
-            walletSession = walletSession,
-            sessionStore = sessionStore,
-            oidcRedirectAuthStore = oidcRedirectAuthStore,
-            credentialSigner = credentialSigner,
-            guestCredentialSigner = guestCredentialSigner,
-            guestAccountStore = guestAccountStore,
-            projectScopeKey = projectScopeKey,
-            walletImportTrustedPcr0s = walletImportTrustedPcr0s,
-            attestationCheck = attestationCheck,
-            foregroundRunner = foregroundRunner,
+            walletSession = parts.walletSession,
+            sessionStore = parts.sessionStore,
+            oidcRedirectAuthStore = parts.oidcRedirectAuthStore,
+            credentialSigner = parts.credentialSigner,
+            guestCredentialSigner = parts.guestCredentialSigner,
+            guestAccountStore = parts.guestAccountStore,
+            projectScopeKey = parts.projectScopeKey,
+            attestationCheck = parts.attestationCheck,
+            foregroundRunner = parts.foregroundRunner,
         )
 
     val indexer: IndexerClient =
         IndexerClient.create(
             publishableKey = { wallet.currentPublishableKey },
-            environment = resolvedEnvironment,
+            environment = parts.environment,
             transport = transport,
         )
 
@@ -101,105 +100,64 @@ class OMSWallet private constructor(
         publishableKey: String,
         okHttpClient: OkHttpClient = OkHttpClient(),
         attestationPolicy: OMSWalletAttestationPolicy = OMSWalletAttestationPolicy.Pinned,
-    ) : this(
-        publishableKey = publishableKey,
-        projectId = projectIdFromPublishableKey(publishableKey),
-        environment = environmentFromPublishableKey(publishableKey),
-        okHttpClient = okHttpClient,
-        walletSession = null,
-        sessionStore =
-            AndroidSessionMetadataStore(
-                context = context.applicationContext,
-                fileName = StorageNames.fromPublishableKey(publishableKey).sessionFile,
-            ),
-        oidcRedirectAuthStore =
-            AndroidOidcRedirectAuthStore(
-                context = context.applicationContext,
-                fileName = StorageNames.fromPublishableKey(publishableKey).oidcRedirectAuthFile,
-            ),
-        credentialSigner =
-            AndroidKeystoreP256CredentialSigner(
-                context = context.applicationContext,
-                alias = StorageNames.fromPublishableKey(publishableKey).credentialKeyAlias,
-                nonceStoreName = StorageNames.fromPublishableKey(publishableKey).credentialNonceStore,
-            ),
-        guestCredentialSigner =
-            AndroidKeystoreP256CredentialSigner(
-                context = context.applicationContext,
-                alias = StorageNames.fromPublishableKey(publishableKey).guestCredentialKeyAlias,
-                nonceStoreName = StorageNames.fromPublishableKey(publishableKey).guestCredentialNonceStore,
-            ),
-        guestAccountStore =
-            AndroidGuestAccountStore(
-                context = context.applicationContext,
-                fileName = StorageNames.fromPublishableKey(publishableKey).guestAccountFile,
-            ),
-        projectScopeKey = StorageNames.fromPublishableKey(publishableKey).scope,
-        walletImportTrustedPcr0s = null,
-        attestationCheck = attestationCheckFor(publishableKey, attestationPolicy),
-        foregroundRunner = AndroidForegroundRunner(),
-    )
+    ) : this(androidParts(context.applicationContext, publishableKey, okHttpClient, attestationPolicy))
 
     companion object {
-        @JvmSynthetic
-        internal fun createForTesting(
+        private fun androidParts(
+            context: Context,
             publishableKey: String,
-            projectId: String? = null,
-            environment: OMSWalletEnvironment? = null,
-            okHttpClient: OkHttpClient = OkHttpClient(),
-            walletSession: OMSWalletSessionStateMachine = OMSWalletSessionStateMachine(),
-            sessionStore: OMSWalletSessionMetadataStore? = null,
-            oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
-            credentialSigner: CredentialSigner? = null,
-            guestCredentialSigner: CredentialSigner? = null,
-            guestAccountStore: GuestAccountStore? = null,
-            projectScopeKey: String? = null,
-            walletImportTrustedPcr0s: Set<String>? = null,
-            attestationCheck: WaasAttestationCheck? = null,
-            attestationPolicy: OMSWalletAttestationPolicy? = null,
-            foregroundRunner: ForegroundRunner = ImmediateForegroundRunner,
-        ): OMSWallet =
-            OMSWallet(
+            okHttpClient: OkHttpClient,
+            attestationPolicy: OMSWalletAttestationPolicy,
+        ): OMSWalletParts {
+            val key = parsePublishableKey(publishableKey)
+            val names = StorageNames(key)
+            return OMSWalletParts(
                 publishableKey = publishableKey,
-                projectId = projectId,
-                environment = environment,
+                projectId = key.projectId,
+                environment = key.environment,
                 okHttpClient = okHttpClient,
-                walletSession = walletSession,
-                sessionStore = sessionStore,
-                oidcRedirectAuthStore = oidcRedirectAuthStore,
-                credentialSigner = credentialSigner,
-                guestCredentialSigner = guestCredentialSigner,
-                guestAccountStore = guestAccountStore,
-                projectScopeKey = projectScopeKey,
-                walletImportTrustedPcr0s = walletImportTrustedPcr0s,
-                attestationCheck = attestationCheck ?: attestationPolicy?.let { attestationCheckFor(publishableKey, it) },
-                foregroundRunner = foregroundRunner,
+                sessionStore = AndroidSessionMetadataStore(context = context, fileName = names.sessionFile),
+                oidcRedirectAuthStore = AndroidOidcRedirectAuthStore(context = context, fileName = names.oidcRedirectAuthFile),
+                credentialSigner =
+                    AndroidKeystoreP256CredentialSigner(
+                        context = context,
+                        alias = names.credentialKeyAlias,
+                        nonceStoreName = names.credentialNonceStore,
+                    ),
+                guestCredentialSigner =
+                    AndroidKeystoreP256CredentialSigner(
+                        context = context,
+                        alias = names.guestCredentialKeyAlias,
+                        nonceStoreName = names.guestCredentialNonceStore,
+                    ),
+                guestAccountStore = AndroidGuestAccountStore(context = context, fileName = names.guestAccountFile),
+                projectScopeKey = names.scope,
+                attestationCheck = attestationCheckFor(key, attestationPolicy),
+                foregroundRunner = AndroidForegroundRunner(),
             )
+        }
+
+        @JvmSynthetic
+        internal fun createForTesting(parts: OMSWalletParts): OMSWallet = OMSWallet(parts)
 
         /**
-         * The attestation check sign-in and wallet import share for [publishableKey]'s environment.
+         * The attestation check sign-in and wallet import share for [key]'s environment.
          * A council policy needs as many shipped trusted third parties as the environment's
          * threshold; with fewer it is refused here rather than at the first sign-in.
          */
         @JvmSynthetic
         internal fun attestationCheckFor(
-            publishableKey: String,
+            key: PublishableKey,
             policy: OMSWalletAttestationPolicy,
         ): WaasAttestationCheck {
-            val parsed = parsePublishableKey(publishableKey)
-            val endorsement = parsed.endorsement
+            val endorsement = key.endorsement
             if (policy != OMSWalletAttestationPolicy.Pinned && (endorsement == null || endorsement.ttps.size < endorsement.threshold)) {
                 throw OMSWalletValidationException(
                     message =
                         "attestationPolicy $policy needs trusted third parties this SDK version does not ship for this environment.",
                 )
             }
-            return EnclaveAttestationCheck(parsed.walletImportTrustedPcr0s, policy, endorsement)
+            return EnclaveAttestationCheck(key.walletImportTrustedPcr0s, policy, endorsement)
         }
-
-        private fun projectIdFromPublishableKey(publishableKey: String): String = parsePublishableKey(publishableKey).projectId
-
-        private fun environmentFromPublishableKey(publishableKey: String): OMSWalletEnvironment =
-            OMSWalletEnvironment.fromPublishableKey(publishableKey)
     }
 }

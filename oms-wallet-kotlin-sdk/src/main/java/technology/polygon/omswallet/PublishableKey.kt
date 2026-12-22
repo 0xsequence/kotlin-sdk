@@ -1,16 +1,12 @@
 package technology.polygon.omswallet
 
+import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.wallet.EndorsementConfig
 
-/**
- * Service routing derived from an OMS publishable key.
- */
-internal data class ParsedPublishableKey(
+/** Everything derived from an OMS publishable key. */
+internal data class PublishableKey(
     val projectId: String,
-    val walletApiUrl: String,
-    val indexerGatewayUrl: String,
-    val solanaIndexerGatewayUrl: String = "${walletApiUrl.trimEnd('/')}/v1/SolanaIndexerGateway/",
-    val tronIndexerGatewayUrl: String = "${walletApiUrl.trimEnd('/')}/v1/TronIndexerGateway/",
+    val environment: OMSWalletEnvironment,
     val walletImportTrustedPcr0s: Set<String>,
     /**
      * How an enclave release is endorsed for this environment; null where none is, and the
@@ -20,11 +16,11 @@ internal data class ParsedPublishableKey(
 )
 
 /**
- * Parses an OMS publishable key into the project id and service URLs it routes to.
+ * Parses an OMS publishable key into the project id, service URLs and trust settings it routes to.
  *
  * @throws OMSWalletValidationException when [publishableKey] does not match a supported OMS key shape.
  */
-internal fun parsePublishableKey(publishableKey: String): ParsedPublishableKey {
+internal fun parsePublishableKey(publishableKey: String): PublishableKey {
     if (publishableKey.trimStart().startsWith("sk_")) {
         throw OMSWalletValidationException(message = "Invalid publishableKey: got a secret key. Secret keys belong on a server only.")
     }
@@ -37,12 +33,9 @@ internal fun parsePublishableKey(publishableKey: String): ParsedPublishableKey {
     if (keyParts.size != 2 || keyParts.any { it.isEmpty() }) {
         throw invalidPublishableKey()
     }
-    return ParsedPublishableKey(
+    return PublishableKey(
         projectId = "prj_${keyParts[0]}",
-        walletApiUrl = route.apiUrl,
-        indexerGatewayUrl = "${route.apiUrl}/v1/IndexerGateway/",
-        solanaIndexerGatewayUrl = "${route.apiUrl}/v1/SolanaIndexerGateway/",
-        tronIndexerGatewayUrl = "${route.apiUrl}/v1/TronIndexerGateway/",
+        environment = OMSWalletEnvironment(walletApiUrl = route.apiUrl, indexerGatewayUrl = "${route.apiUrl}/v1/IndexerGateway/"),
         walletImportTrustedPcr0s = route.walletImportTrustedPcr0s,
         endorsement = route.endorsement,
     )

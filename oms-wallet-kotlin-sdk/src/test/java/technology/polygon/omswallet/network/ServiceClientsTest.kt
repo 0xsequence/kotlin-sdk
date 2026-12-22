@@ -19,6 +19,7 @@ import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
+import technology.polygon.omswallet.OMSWalletParts
 import technology.polygon.omswallet.OMSWalletUpstreamService
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
@@ -687,11 +688,13 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
-                    attestationCheck = AcceptingAttestationCheck,
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        server.environment(),
+                    OMSWalletParts(
+                        attestationCheck = AcceptingAttestationCheck,
+                        publishableKey = "test-publishable-key",
+                        projectId = "test-project-id",
+                        environment =
+                            server.environment(),
+                    ),
                 )
             client.wallet.restoreSession(
                 OMSWalletSessionSnapshot(
@@ -736,11 +739,13 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
-                    attestationCheck = AcceptingAttestationCheck,
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        server.environment(),
+                    OMSWalletParts(
+                        attestationCheck = AcceptingAttestationCheck,
+                        publishableKey = "test-publishable-key",
+                        projectId = "test-project-id",
+                        environment =
+                            server.environment(),
+                    ),
                 )
             client.wallet.restoreSession(
                 OMSWalletSessionSnapshot(

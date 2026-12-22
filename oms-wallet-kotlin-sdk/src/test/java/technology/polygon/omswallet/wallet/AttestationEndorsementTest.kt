@@ -23,8 +23,10 @@ import technology.polygon.omswallet.OMSWallet
 import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletAttestationPolicy
 import technology.polygon.omswallet.OMSWalletErrorCode
+import technology.polygon.omswallet.OMSWalletParts
 import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.network.OMSWalletEnvironment
+import technology.polygon.omswallet.parsePublishableKey
 import java.math.BigInteger
 import java.security.SecureRandom
 import java.time.Instant
@@ -378,11 +380,11 @@ class AttestationEndorsementTest {
     fun omsWalletRejectsCouncilPoliciesWithoutShippedTrustedThirdParties() {
         val keys = listOf("pk_dev_sdbx_proj_secret", "pk_stg_live_proj_secret", "pk_sdbx_proj_secret", "pk_live_proj_secret")
         for (key in keys) {
-            OMSWallet.attestationCheckFor(key, OMSWalletAttestationPolicy.Pinned)
+            OMSWallet.attestationCheckFor(parsePublishableKey(key), OMSWalletAttestationPolicy.Pinned)
             listOf(OMSWalletAttestationPolicy.Council, OMSWalletAttestationPolicy.Both).forEach { policy ->
                 val error =
                     assertThrows(OMSWalletValidationException::class.java) {
-                        OMSWallet.createForTesting(publishableKey = key, attestationPolicy = policy)
+                        OMSWallet.attestationCheckFor(parsePublishableKey(key), policy)
                     }
                 assertEquals(OMSWalletErrorCode.ValidationError, error.code)
                 assertEquals(

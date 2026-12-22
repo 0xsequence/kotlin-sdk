@@ -28,6 +28,7 @@ import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.CompleteAuthResult
 import technology.polygon.omswallet.wallet.CredentialSigner
 import technology.polygon.omswallet.wallet.CustomOidcProviderConfig
+import technology.polygon.omswallet.wallet.EnclaveAttestationCheck
 import technology.polygon.omswallet.wallet.IgnoringCredentialRefreshLauncher
 import technology.polygon.omswallet.wallet.InMemoryOidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.InMemorySessionStore
@@ -1683,16 +1684,17 @@ class PublicErrorContractsTest {
         walletImportTrustedPcr0s: Set<String>? = null,
     ): OMSWallet =
         OMSWallet.createForTesting(
-            publishableKey = "test-publishable-key",
-            projectId = "test-project-id",
-            environment = server.environment(),
-            okHttpClient = okHttpClient,
-            sessionStore = InMemorySessionStore(),
-            oidcRedirectAuthStore = oidcRedirectAuthStore,
-            credentialSigner = credentialSigner,
-            walletImportTrustedPcr0s = walletImportTrustedPcr0s,
-            // Pinned measurements exercise the real verifier; without them the mock server sends no documents.
-            attestationCheck = if (walletImportTrustedPcr0s == null) AcceptingAttestationCheck else null,
+            OMSWalletParts(
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                okHttpClient = okHttpClient,
+                sessionStore = InMemorySessionStore(),
+                oidcRedirectAuthStore = oidcRedirectAuthStore,
+                credentialSigner = credentialSigner,
+                // Pinned measurements exercise the real verifier; without them the mock server sends no documents.
+                attestationCheck = walletImportTrustedPcr0s?.let(::EnclaveAttestationCheck) ?: AcceptingAttestationCheck,
+            ),
         )
 
     private fun createOmsClientWithSession(
