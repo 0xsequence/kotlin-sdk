@@ -364,6 +364,7 @@ internal fun restoredTestWalletClient(
     credentialSigner: CredentialSigner = TrackingCredentialSigner(nonceValue = nonceValue),
     signedRequestTimeoutMillis: Long = 30_000L,
     transactionStatusDelay: suspend (Long) -> Unit = {},
+    monotonicNanos: () -> Long = System::nanoTime,
 ): WalletClient {
     val client =
         WalletClient.create(
@@ -374,6 +375,7 @@ internal fun restoredTestWalletClient(
             transport = OMSWalletHttpClient(),
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
             transactionStatusDelay = transactionStatusDelay,
+            monotonicNanos = monotonicNanos,
             sessionStore =
                 InMemorySessionStore(
                     snapshot =

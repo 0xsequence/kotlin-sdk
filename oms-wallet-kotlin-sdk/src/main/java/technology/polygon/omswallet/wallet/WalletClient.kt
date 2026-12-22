@@ -510,6 +510,7 @@ class WalletClient private constructor(
     private val oidcNonceGenerator: () -> String,
     private val defaultStatusPolling: TransactionStatusPollingOptions,
     private val transactionStatusDelay: suspend (Long) -> Unit,
+    private val monotonicNanos: () -> Long,
     private val attestation: WaasAttestationCheck?,
     private val foregroundRunner: ForegroundRunner,
     private val signedRequestTimeoutMillis: Long,
@@ -541,6 +542,7 @@ class WalletClient private constructor(
             guestAccountStore: GuestAccountStore? = null,
             defaultStatusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
             transactionStatusDelay: suspend (Long) -> Unit = { delay(it) },
+            monotonicNanos: () -> Long = System::nanoTime,
             sessionExpiryScheduler: SessionExpiryScheduler = TimerSessionExpiryScheduler,
             sessionChangeDispatcher: SessionChangeDispatcher = AndroidMainThreadSessionChangeDispatcher,
             credentialRefreshLauncher: CredentialRefreshLauncher = BackgroundCredentialRefreshLauncher,
@@ -590,6 +592,7 @@ class WalletClient private constructor(
                 oidcNonceGenerator = oidcNonceGenerator,
                 defaultStatusPolling = defaultStatusPolling,
                 transactionStatusDelay = transactionStatusDelay,
+                monotonicNanos = monotonicNanos,
                 attestation = attestation,
                 foregroundRunner = foregroundRunner,
                 signedRequestTimeoutMillis = signedRequestTimeoutMillis,
@@ -4822,7 +4825,7 @@ class WalletClient private constructor(
         options: TransactionStatusPollingOptions,
         requiredSessionRevision: Long,
     ): ResolvedTransactionStatus {
-        val deadline = System.currentTimeMillis() + options.timeoutMs
+        val startNanos = monotonicNanos()
         var lastStatus = TransactionStatusResponse(status = fallbackStatus)
         var completedStatusPolls = 0
 
@@ -4854,7 +4857,7 @@ class WalletClient private constructor(
                     resolution = TransactionStatusResolution.Resolved,
                 )
             }
-            val remainingMillis = deadline - System.currentTimeMillis()
+            val remainingMillis = options.timeoutMs - TimeUnit.NANOSECONDS.toMillis(monotonicNanos() - startNanos)
             if (remainingMillis <= 0L) {
                 return ResolvedTransactionStatus(
                     response = lastStatus,

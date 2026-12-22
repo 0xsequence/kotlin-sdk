@@ -1013,6 +1013,36 @@ class WalletTransactionTest {
         }
 
     @Test
+    fun transactionStatusPollingTimeoutFollowsTheMonotonicClock() =
+        runBlocking {
+            server.enqueueJson(prepareResponse(txnId = "txn-clock", feeOptions = "[]", sponsored = true))
+            repeat(4) { server.enqueueJson("""{"status":"pending"}""") }
+            var elapsedNanos = 0L
+            val delays = mutableListOf<Long>()
+            val client =
+                restoredTestWalletClient(
+                    environment = testEnvironment(walletApiUrl = server.url("/v1/Waas/").toString()),
+                    wallet = testWallet("wallet-main", "0xwallet"),
+                    nonceValue = "1710000123",
+                    transactionStatusDelay = {
+                        delays += it
+                        elapsedNanos += it * 1_000_000
+                    },
+                    monotonicNanos = { elapsedNanos },
+                )
+
+            val result =
+                client.sendTransaction(
+                    network = Network.AMOY,
+                    request = SendTransactionRequest(to = "0xabc0000000000000000000000000000000000000", value = BigInteger.ZERO),
+                    statusPolling = TransactionStatusPollingOptions(fastPollCount = 0, intervalMs = 40_000L, timeoutMs = 60_000L),
+                )
+
+            assertEquals(TransactionStatusResolution.TimedOut, result.statusResolution)
+            assertEquals(listOf(40_000L, 20_000L), delays)
+        }
+
+    @Test
     fun sendTransactionKeepsUnknownStatusUnresolvedUntilTimeout() =
         runBlocking {
             server.enqueueJson(
