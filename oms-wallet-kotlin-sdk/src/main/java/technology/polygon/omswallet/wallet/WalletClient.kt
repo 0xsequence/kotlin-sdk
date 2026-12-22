@@ -3480,7 +3480,8 @@ class WalletClient private constructor(
      * reports the guest wallet gone (7300) or no longer the guest's (7301). An account may own it
      * already, so offer account sign-in before [deleteGuestAccount], which starts a new guest. Any
      * other failure to reach it is the usual request error and keeps the guest key and record; retry
-     * it.
+     * it. A stored guest record that cannot be read fails with `OMS_STORAGE_ERROR` before any wallet
+     * is used or created.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) {
@@ -3505,7 +3506,7 @@ class WalletClient private constructor(
                     ) { "Unable to start wallet auth" }.also { signer.usesGuest = true }
                 }
             try {
-                val record = loadGuestRecord()
+                val record = loadGuestRecord(operation)
                 val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
                 val commitment = gateway.commitDeviceVerifier(ownedSessionRevision)
                 ownedSessionRevision =
@@ -3894,12 +3895,23 @@ class WalletClient private constructor(
         }
     }
 
-    private fun loadGuestRecord(): GuestAccountRecord? =
-        runCatching { guestAccountStore?.load() }.getOrNull()?.takeIf {
+    private fun loadGuestRecord(operation: OMSWalletOperation): GuestAccountRecord? {
+        val record =
+            try {
+                guestAccountStore?.load()
+            } catch (throwable: Throwable) {
+                throw OMSWalletStorageException(
+                    operation = operation,
+                    message = "Guest account could not be read",
+                    cause = throwable,
+                )
+            }
+        return record?.takeIf {
             it.version == GuestAccountRecord.VERSION &&
                 it.projectId == projectId &&
                 it.walletApiUrl == environment.walletApiUrl
         }
+    }
 
     private fun saveGuestRecord(
         record: GuestAccountRecord?,

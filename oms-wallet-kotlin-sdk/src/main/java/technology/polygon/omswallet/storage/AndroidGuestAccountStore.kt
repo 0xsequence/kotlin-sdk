@@ -11,18 +11,22 @@ import java.io.IOException
 
 /** Stores the guest's wallet IDs; they are not secret, and the guest key stays in the Keystore. */
 internal class AndroidGuestAccountStore(
-    context: Context,
-    fileName: String,
+    private val recordFile: File,
 ) : GuestAccountStore {
-    private val recordFile = File(context.noBackupFilesDir, fileName)
+    constructor(context: Context, fileName: String) : this(File(context.noBackupFilesDir, fileName))
 
-    override fun load(): GuestAccountRecord? =
-        runCatching {
-            if (!recordFile.exists()) {
-                return null
-            }
-            WebRpcJson.decodeFromString<GuestAccountRecord>(recordFile.readText())
-        }.getOrNull()
+    /** Null when there is no record or its content is malformed; a read failure is thrown. */
+    override fun load(): GuestAccountRecord? {
+        if (!recordFile.exists()) {
+            return null
+        }
+        val content = recordFile.readText()
+        return try {
+            WebRpcJson.decodeFromString<GuestAccountRecord>(content)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
 
     override fun save(record: GuestAccountRecord) {
         recordFile.parentFile?.mkdirs()

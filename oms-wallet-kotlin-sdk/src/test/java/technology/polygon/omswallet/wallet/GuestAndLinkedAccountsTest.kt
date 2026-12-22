@@ -37,6 +37,7 @@ import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.PersistedSessionRecord
+import java.io.IOException
 import java.math.BigInteger
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -799,6 +800,24 @@ class GuestAndLinkedAccountsTest {
         }
 
     @Test
+    fun aGuestRecordThatCannotBeReadIsAStorageErrorAndCreatesNoWallet() =
+        runBlocking {
+            val client = client()
+            client.signInAsGuest()
+            client.signOut()
+            val record = guestStore.record
+            val creates = waas.requestsOf("CreateWallet").size
+            guestStore.loadFailure = IOException("unreadable")
+
+            val failure = runCatching { client.signInAsGuest() }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.StorageError, (failure as OMSWalletException).code)
+            assertNull(client.session)
+            assertEquals(creates, waas.requestsOf("CreateWallet").size)
+            assertEquals(record, guestStore.record)
+        }
+
+    @Test
     fun anEmailSignInWithoutAGuestDoesNotNeedGuestStorage() =
         runBlocking {
             val client = client()
@@ -902,7 +921,12 @@ internal class FakeKeySigner(
 internal class InMemoryGuestAccountStore(
     var record: GuestAccountRecord? = null,
 ) : GuestAccountStore {
-    override fun load(): GuestAccountRecord? = record
+    var loadFailure: Throwable? = null
+
+    override fun load(): GuestAccountRecord? {
+        loadFailure?.let { throw it }
+        return record
+    }
 
     override fun save(record: GuestAccountRecord) {
         this.record = record
