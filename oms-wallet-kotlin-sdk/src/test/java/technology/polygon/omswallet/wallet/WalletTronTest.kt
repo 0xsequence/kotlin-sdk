@@ -525,7 +525,7 @@ class WalletTronTest {
     @Test
     fun tronExecuteRefusedWhileRepricingIsRequestFailureWithoutTxnId() =
         runBlocking {
-            // WaaS v1.2.0 raises 7200 and 7310 for Tron only while re-pricing, before anything is broadcast.
+            // WaaS raises 7200 and 7310 for Tron only while re-pricing, before anything is broadcast.
             for ((name, code) in listOf("InvalidRequest" to 7200, "InvalidFeeOption" to 7310)) {
                 server.enqueueJson(sponsoredPrepareResponse("txn-refused-$code"))
                 server.enqueue(executeErrorResponse(400, name, code))

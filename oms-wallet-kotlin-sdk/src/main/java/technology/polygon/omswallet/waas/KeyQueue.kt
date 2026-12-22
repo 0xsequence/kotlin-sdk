@@ -15,8 +15,7 @@ import java.util.concurrent.TimeoutException
  * credential refreshes (GetCredential) take turns the same way. Requests signed with different
  * credentials (a new sign-in creates a new key) do not wait for each other.
  *
- * WaaS accepts a credential's nonce only above the last one it accepted, with an atomic conditional
- * write (`:nonce > LastNonce`, waas v1.2.0 data/credential.go:741,837,894), so concurrent requests
+ * WaaS accepts a credential's nonce only above the last one it accepted, so concurrent requests
  * that reach it out of order are rejected with 7206. A request draws its nonce from the credential's
  * single nonce store, signs, and is sent within its turn, so its nonce is above that of every
  * request that turned before it and none of them is rejected. Requests from other processes or

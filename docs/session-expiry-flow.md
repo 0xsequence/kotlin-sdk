@@ -107,8 +107,8 @@ background refresh starts only when the credential's queue is empty and is
 skipped otherwise; an awaited refresh waits for its turn within its 30-second
 deadline. Requests from another process, device, or SDK version with the same
 credential are not ordered with these, so one can still reach WaaS after a
-request with a later nonce; WaaS then rejects it in its credential middleware,
-before running the method, with 7206 `PreconditionFailed` (HTTP 412), and the
+request with a later nonce; WaaS then rejects it before running the method,
+with 7206 `PreconditionFailed` (HTTP 412), and the
 signed transport signs it again with a fresh nonce and resends it, at most 2
 times. `CreateWallet`, `ClaimWallet` and `ImportWallet` are not resent: WaaS also
 answers 7206 when it stored the wallet but lost the race granting access to it.

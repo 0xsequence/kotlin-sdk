@@ -5333,7 +5333,7 @@ private val UPGRADE_BIND_BACKOFF_MILLIS = listOf(500L, 1_500L)
 
 /**
  * WaaS codes with which an Execute is refused before anything is submitted, on every network: the
- * credential middleware's refusals (7201, 7205, 7206, 7207), and InvalidRequest (7200),
+ * refusals of the credential itself (7201, 7205, 7206, 7207), and InvalidRequest (7200),
  * TransactionNotFound (7308), InvalidFeeOption (7310), GuardRejected (7315) and GuardUnavailable
  * (7316), which WaaS raises only before it claims the transaction as pending. After the claim WaaS
  * answers only TransactionBroadcastFailed (7311) or, for EVM, TransactionSimulationFailed (7314).

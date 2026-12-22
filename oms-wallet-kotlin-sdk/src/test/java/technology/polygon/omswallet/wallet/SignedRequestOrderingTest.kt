@@ -50,7 +50,7 @@ class SignedRequestOrderingTest {
     @Test
     fun concurrentSignedCallsGoOutOneAtATimeAndNoneIsRejectedForItsNonce() =
         runBlocking {
-            val waas = ConditionalWriteWaas()
+            val waas = NonceCheckingWaas()
             server.dispatcher = waas
             val client = walletClient(IncreasingNonceSigner())
 
@@ -73,7 +73,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -114,7 +114,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -157,7 +157,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -203,7 +203,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             server.dispatcher =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -271,7 +271,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             server.dispatcher =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -326,11 +326,10 @@ class SignedRequestOrderingTest {
             ).also { assertTrue(it.restorePersistedSession()) }
 
     /**
-     * Answers SignMessage like WaaS's credential middleware: a nonce not above the last accepted one
-     * is rejected with 7206 (the conditional write `:nonce > LastNonce`). Each request takes a moment,
-     * so overlapping requests show up in [maxInFlight].
+     * Answers SignMessage like WaaS: a nonce not above the last accepted one is rejected with 7206.
+     * Each request takes a moment, so overlapping requests show up in [maxInFlight].
      */
-    private class ConditionalWriteWaas(
+    private class NonceCheckingWaas(
         @Volatile var onRequest: () -> Unit = {},
     ) : Dispatcher() {
         private val inFlight = AtomicInteger()

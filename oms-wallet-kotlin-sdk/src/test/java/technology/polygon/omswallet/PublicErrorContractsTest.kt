@@ -1199,8 +1199,8 @@ class PublicErrorContractsTest {
     @Test
     fun snapshotsExecuteRefusedBeforeSubmissionAsRequestFailure() =
         runBlocking {
-            // WaaS raises these before Execute submits anything: its credential middleware rejects the
-            // signature (7201) or usage (7205), and 7207 comes only from checks that run before submission.
+            // WaaS raises these before Execute submits anything: it refuses the signature (7201) or the
+            // usage (7205) before running the method, and 7207 comes only from checks before submission.
             for ((status, name, code) in listOf(
                 Triple(400, "InvalidSignature", 7201),
                 Triple(429, "UsageLimitExceeded", 7205),
