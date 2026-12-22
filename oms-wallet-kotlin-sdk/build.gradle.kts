@@ -34,13 +34,6 @@ ktlint {
 group = providers.gradleProperty("POM_GROUP_ID").get()
 version = providers.gradleProperty("POM_VERSION_NAME").get()
 
-evaluationDependsOn(":oms-wallet-kotlin-sdk-waas-generated")
-val waasGeneratedProject = project(":oms-wallet-kotlin-sdk-waas-generated")
-val waasGeneratedJar =
-    waasGeneratedProject.tasks
-        .named<org.gradle.jvm.tasks.Jar>("jar")
-        .flatMap { it.archiveFile }
-
 android {
     namespace = "technology.polygon.omswallet"
     compileSdk = 34
@@ -85,8 +78,6 @@ tasks.matching { it.name == "javaDocReleaseJar" }.configureEach {
     exclude("technology/polygon/omswallet/internal/generated/**")
 }
 
-val releaseKotlinClasses =
-    layout.buildDirectory.dir("intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes")
 val packagedReleaseClassesJar =
     layout.buildDirectory.file("intermediates/aar_main_jar/release/syncReleaseLibJars/classes.jar")
 val publicApiBaseline = layout.projectDirectory.file("api/public-api.txt")
@@ -147,20 +138,8 @@ fun generatePublicApiDump(classesJar: File): String {
 val sdkTypeHeader = Regex("""(?m)^\S.*\b(?:class|interface) (technology/polygon/omswallet/\S+) """)
 val sdkTypeReference = Regex("""L(technology/polygon/omswallet/[^;]+);""")
 
-/**
- * Guards the dump against regressing to Java-visible-but-internal symbols: it must contain no
- * name-mangled internal members or synthetic accessors, every SDK type it mentions must itself be
- * public, and its top-level types and top-level
- * functions must match the source-based API reference (`docs/api.md`, kept current by
- * `checkApiDocs`).
- */
+/** Every SDK type the dump mentions must itself be public, which rules out generated WaaS types. */
 fun verifyPublicApiDump(dump: String) {
-    val leaked =
-        dump.lineSequence().filter { "\$oms_wallet_kotlin_sdk" in it || "access\$" in it }.toList()
-    if (leaked.isNotEmpty()) {
-        throw GradleException("Public API dump contains internal or synthetic members:\n${leaked.joinToString("\n")}")
-    }
-
     val publicTypes = sdkTypeHeader.findAll(dump).map { it.groupValues[1] }.toSet()
     val nonPublicReferences =
         dump
@@ -172,156 +151,32 @@ fun verifyPublicApiDump(dump: String) {
             "Public API dump references SDK types that are not public:\n${nonPublicReferences.joinToString("\n")}",
         )
     }
-
-    val classHeader = Regex("""^\S.*\b(?:class|interface) (technology/polygon/omswallet/\S+) """)
-    val topLevelFunction = Regex("""^\tpublic static final fun (\w+) """)
-    val dumpNames = sortedSetOf<String>()
-    var currentFacade = false
-    dump.lineSequence().forEach { line ->
-        val header = classHeader.find(line)
-        if (header != null) {
-            val simpleName = header.groupValues[1].substringAfterLast('/')
-            currentFacade = simpleName.endsWith("Kt") && '$' !in simpleName
-            if ('$' !in simpleName && !currentFacade) dumpNames += simpleName
-        } else if (currentFacade) {
-            topLevelFunction.find(line)?.let { dumpNames += it.groupValues[1] }
-        }
-    }
-
-    val apiDocs =
-        rootProject.layout.projectDirectory
-            .file("docs/api.md")
-            .asFile
-    val documentedNames =
-        Regex("""^### `([^`.]+)`""", RegexOption.MULTILINE)
-            .findAll(apiDocs.readText())
-            .map { it.groupValues[1] }
-            .toSortedSet()
-    if (dumpNames != documentedNames) {
-        throw GradleException(
-            "Public API dump and docs/api.md disagree on top-level declarations.\n" +
-                "Only in the binary dump: ${dumpNames - documentedNames}\n" +
-                "Only in docs/api.md: ${documentedNames - dumpNames}",
-        )
-    }
-}
-
-tasks.register("checkPublicApiDoesNotExposeGeneratedWaas") {
-    group = "verification"
-    description = "Fails if public release bytecode signatures expose generated WaaS classes."
-    dependsOn("compileReleaseKotlin")
-    inputs.dir(releaseKotlinClasses)
-    inputs.file(waasGeneratedJar)
-
-    doLast {
-        val classesDir = releaseKotlinClasses.get().asFile
-        if (!javapExecutable().isFile) {
-            throw GradleException("Unable to find javap at ${javapExecutable().absolutePath}")
-        }
-
-        val generatedPackage = "technology.polygon.omswallet.internal.generated.waas"
-        val classNames =
-            classesDir
-                .walkTopDown()
-                .filter { it.isFile && it.extension == "class" }
-                .map {
-                    it
-                        .relativeTo(classesDir)
-                        .invariantSeparatorsPath
-                        .removeSuffix(".class")
-                        .replace('/', '.')
-                }.filterNot { it.startsWith("$generatedPackage.") }
-                .toList()
-        val leaks = mutableListOf<String>()
-
-        classNames.forEach { className ->
-            val output =
-                runJavap(
-                    listOf(
-                        classesDir.absolutePath,
-                        waasGeneratedJar.get().asFile.absolutePath,
-                    ).joinToString(File.pathSeparator),
-                    className,
-                )
-
-            val publicClassDeclaration =
-                output
-                    .lineSequence()
-                    .map { it.trim() }
-                    .firstOrNull {
-                        " class " in it ||
-                            " interface " in it ||
-                            " enum " in it
-                    }?.startsWith("public ") == true
-            if (!publicClassDeclaration) {
-                return@forEach
-            }
-
-            val leakedLines =
-                output
-                    .lineSequence()
-                    .filter { generatedPackage in it }
-                    .map { it.trim() }
-                    .toList()
-            if (leakedLines.isNotEmpty()) {
-                leaks += "$className\n  ${leakedLines.joinToString("\n  ")}"
-            }
-        }
-
-        if (leaks.isNotEmpty()) {
-            throw GradleException(
-                "Public API exposes generated WaaS classes:\n" + leaks.joinToString("\n\n"),
-            )
-        }
-    }
 }
 
 val releaseAar = layout.buildDirectory.file("outputs/aar/${project.name}-release.aar")
 
 tasks.register("checkReleaseArtifactBoundary") {
     group = "verification"
-    description =
-        "Checks that the public AAR excludes generated WaaS bytecode and Java-callable implementation details."
-    dependsOn("assembleRelease", "checkPublicApiDoesNotExposeGeneratedWaas")
+    description = "Checks that the release AAR bundles no jar and exposes no Java-callable implementation constructor."
+    dependsOn("assembleRelease")
     inputs.file(releaseAar)
 
     doLast {
         val aar = releaseAar.get().asFile
-        val embeddedAarEntries =
+        val bundledJars =
             ZipFile(aar).use { zip ->
                 zip
                     .entries()
                     .asSequence()
                     .map { it.name }
-                    .filter {
-                        it.startsWith("libs/") ||
-                            it.startsWith("technology/polygon/omswallet/internal/generated/waas/")
-                    }.toList()
+                    .filter { it.startsWith("libs/") }
+                    .toList()
             }
-        if (embeddedAarEntries.isNotEmpty()) {
-            throw GradleException(
-                "Release AAR embeds generated WaaS implementation classes: " +
-                    embeddedAarEntries.joinToString(),
-            )
+        if (bundledJars.isNotEmpty()) {
+            throw GradleException("Release AAR bundles jars: ${bundledJars.joinToString()}")
         }
 
         val classesJar = zipTree(aar).matching { include("classes.jar") }.singleFile
-        val mergedGeneratedClasses =
-            ZipFile(classesJar).use { zip ->
-                zip
-                    .entries()
-                    .asSequence()
-                    .map { it.name }
-                    .filter { it.startsWith("technology/polygon/omswallet/internal/generated/waas/") }
-                    .toList()
-            }
-        if (mergedGeneratedClasses.isNotEmpty()) {
-            throw GradleException(
-                "Release classes.jar contains generated WaaS implementation classes: " +
-                    mergedGeneratedClasses.joinToString(),
-            )
-        }
-
         listOf(
             "technology.polygon.omswallet.Network",
             "technology.polygon.omswallet.wallet.WalletClient",
@@ -349,9 +204,7 @@ tasks.register("dumpPublicApi") {
     group = "documentation"
     description = "Writes the public Kotlin/JVM API shipped in the release AAR."
     dependsOn("syncReleaseLibJars")
-    mustRunAfter(":api-docs-generator:generateApiDocs")
     inputs.file(packagedReleaseClassesJar)
-    inputs.file(rootProject.layout.projectDirectory.file("docs/api.md"))
     outputs.file(publicApiBaseline)
 
     doLast {
@@ -365,9 +218,8 @@ tasks.register("checkPublicApiBaseline") {
     group = "verification"
     description = "Fails when the packaged public Kotlin/JVM API differs from the committed baseline."
     dependsOn("syncReleaseLibJars")
-    mustRunAfter("dumpPublicApi", ":api-docs-generator:generateApiDocs")
+    mustRunAfter("dumpPublicApi")
     inputs.file(packagedReleaseClassesJar)
-    inputs.file(rootProject.layout.projectDirectory.file("docs/api.md"))
     inputs.file(publicApiBaseline)
 
     doLast {

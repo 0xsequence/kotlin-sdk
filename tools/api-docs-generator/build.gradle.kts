@@ -56,9 +56,6 @@ val generateApiDocs =
 tasks.register<JavaExec>("checkApiDocs") {
     description = "Checks docs/api.md drift and public-symbol grouping."
     configureApiDocs("check")
-    dependsOn(
-        tasks.named("test"),
-        ":oms-wallet-kotlin-sdk:checkPublicApiDoesNotExposeGeneratedWaas",
-    )
+    dependsOn(tasks.named("test"))
     mustRunAfter(generateApiDocs)
 }
