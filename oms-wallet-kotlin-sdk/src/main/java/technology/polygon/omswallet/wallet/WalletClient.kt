@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -257,8 +258,14 @@ private class WalletScopeRuntime(
     /** The email link waiting for its code; tied to the session revision it started in. */
     var pendingEmailLink: PendingEmailLink? = null
 
-    /** The guest re-auth in flight, shared by everyone who needs the guest session to continue. */
-    var guestReauth: CompletableDeferred<Boolean>? = null
+    /** The guest re-auth in flight, shared by everyone who needs that sign-in to continue. */
+    var guestReauth: GuestReauth? = null
+
+    /** Held by the one guest sign-in or guest link that is running. */
+    val guestKeyMutex = Mutex()
+
+    /** A guest upgrade sent to WaaS whose outcome is not known yet. */
+    var unsettledGuestUpgrade: UnsettledGuestUpgrade? = null
 
     /** The single in-flight GetCredential refresh shared by concurrent callers. */
     var credentialRefresh: CredentialRefreshInFlight? = null
@@ -3120,7 +3127,7 @@ class WalletClient private constructor(
                 }
             }
         if (capPassed) {
-            if (awaitGuestReauth()) return check(true)
+            if (guestSessionContinues(locallyExpired.revision)) return check(true)
             throw OMSWalletSessionException(
                 code = OMSWalletErrorCode.SessionExpired,
                 operation = operation,
@@ -3135,7 +3142,7 @@ class WalletClient private constructor(
             }
 
             CredentialRefreshOutcome.Ended -> {
-                if (awaitGuestReauth()) return check(true)
+                if (guestSessionContinues(locallyExpired.revision)) return check(true)
                 throw OMSWalletSessionException(
                     code = OMSWalletErrorCode.SessionExpired,
                     operation = operation,
@@ -3269,6 +3276,10 @@ class WalletClient private constructor(
                     // GetCredential involves no wallet, so 7207 means WaaS revoked this credential: a guest
                     // signs in again with its key, and the session ends only if that fails.
                     endSessionRejectedByServer(requiredSessionRevision)
+                    return CredentialRefreshOutcome.Ended
+                }
+                // A guest session outlives a KeyNotFound or KeyExpired: it is signing in again.
+                if (throwable.errorKind in CREDENTIAL_ENDED && isGuestSession(requiredSessionRevision)) {
                     return CredentialRefreshOutcome.Ended
                 }
                 return CredentialRefreshOutcome.Unavailable(throwable)
@@ -3458,10 +3469,11 @@ class WalletClient private constructor(
      * [startOidcRedirectLink]) to keep the wallets beyond this device: the session switches to that
      * account.
      *
-     * Fails with `OMS_GUEST_WALLET_UNREACHABLE` only when WaaS reports the stored guest wallet gone
-     * (7300) or no longer the guest's (7301), as after an upgrade elsewhere: sign in with the linked
-     * account instead, or [deleteGuestAccount] to start a new guest. Any other failure to reach it
-     * is the usual request error and keeps the guest key and record; retry it.
+     * Fails with `OMS_GUEST_WALLET_UNREACHABLE`, like linking from a guest session, only when WaaS
+     * reports the guest wallet gone (7300) or no longer the guest's (7301). An account may own it
+     * already, so offer account sign-in before [deleteGuestAccount], which starts a new guest. Any
+     * other failure to reach it is the usual request error and keeps the guest key and record; retry
+     * it.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) {
@@ -3526,14 +3538,7 @@ class WalletClient private constructor(
                         } catch (throwable: WebRpcError) {
                             // Only WaaS saying the wallet is gone or not the guest's; other failures stay request errors.
                             if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
-                            throw OMSWalletSessionException(
-                                code = OMSWalletErrorCode.GuestWalletUnreachable,
-                                operation = operation,
-                                message =
-                                    "The guest wallet is not reachable with this device key. If the guest was upgraded, " +
-                                        "sign in with the linked account; deleteGuestAccount starts a new guest.",
-                                cause = throwable,
-                            )
+                            throw guestWalletUnreachable(operation, throwable)
                         }
                     } else {
                         val owned = walletsFromAuthResponse(auth, ownedSessionRevision).firstOrNull { it.type == walletType }
@@ -3610,7 +3615,7 @@ class WalletClient private constructor(
             val operation = OMSWalletOperation.WalletStartEmailLink
             val activeSession = requireActiveWalletSession(operation)
             synchronized(runtime.lifecycleLock) { runtime.pendingEmailLink = null }
-            val walletIds = linkWalletIds(activeSession)
+            val walletIds = linkWalletIds(activeSession, operation)
             val response = gateway.commitEmailVerifier(email, activeSession.revision, AuthPurpose.Link)
             synchronized(runtime.lifecycleLock) {
                 walletSession.requireRevision(activeSession.revision)
@@ -3680,7 +3685,7 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletLinkOidcIdToken) {
             val operation = OMSWalletOperation.WalletLinkOidcIdToken
             val activeSession = requireActiveWalletSession(operation)
-            val walletIds = linkWalletIds(activeSession)
+            val walletIds = linkWalletIds(activeSession, operation)
             val commitment =
                 gateway.commitOidcIdTokenVerifier(
                     idToken = idToken,
@@ -3737,7 +3742,7 @@ class WalletClient private constructor(
         val redirectAuthStore =
             requireNotNull(oidcRedirectAuthStore) { "OIDC redirect link requires an OIDC redirect auth store" }
         val activeSession = requireActiveWalletSession(operation)
-        val walletIds = linkWalletIds(activeSession)
+        val walletIds = linkWalletIds(activeSession, operation)
         val response =
             gateway.commitOidcRedirectVerifier(
                 identityType = RedirectWaasTypes.identityType(redirect.identityType),
@@ -3911,57 +3916,135 @@ class WalletClient private constructor(
         }
     }
 
+    private fun guestWalletUnreachable(
+        operation: OMSWalletOperation,
+        cause: Throwable,
+    ) = OMSWalletSessionException(
+        code = OMSWalletErrorCode.GuestWalletUnreachable,
+        operation = operation,
+        message =
+            "The guest wallet is not reachable with this device key. If the guest was upgraded, " +
+                "sign in with the linked account; deleteGuestAccount starts a new guest.",
+        cause = cause,
+    )
+
+    private fun isGuestSession(requiredSessionRevision: Long): Boolean =
+        synchronized(runtime.lifecycleLock) {
+            walletSession.revision() == requiredSessionRevision && walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+        }
+
+    private fun isStillGuest(signInId: Long): Boolean =
+        synchronized(runtime.lifecycleLock) {
+            walletSession.signInId() == signInId && walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+        }
+
+    private fun activeWalletIdOf(signInId: Long): String =
+        synchronized(runtime.lifecycleLock) {
+            walletSession.requireSignIn(signInId)
+            checkNotNull(walletSession.snapshot()?.walletId) { "No wallet selected" }
+        }
+
     /**
-     * Signs the guest in again with its key and binds the active wallet to the new sign-in. With
-     * [bindEveryWallet], for a link, it first binds every other wallet the guest owns, as the
-     * sign-in lists them, and returns them all, the active wallet last. A wallet WaaS reports gone or
-     * no longer the guest's (7300, 7301) is left out; any other failure fails the call, so a link
-     * never leaves a guest wallet behind. Runs outside the signed transport: its own requests take
-     * the credential's turns.
+     * Runs [request] for the sign-in [signInId], again when a wallet switch kept it from being sent.
+     * A sign-out or new sign-in fails it.
+     */
+    private suspend fun <T> onSignIn(
+        signInId: Long,
+        request: suspend (requiredSessionRevision: Long) -> T,
+    ): T {
+        while (true) {
+            val revision =
+                synchronized(runtime.lifecycleLock) {
+                    walletSession.requireSignIn(signInId)
+                    walletSession.revision()
+                }
+            try {
+                return request(revision)
+            } catch (throwable: Throwable) {
+                if (!throwable.hasInChain<SessionRevisionChangedException>()) throw throwable
+            }
+        }
+    }
+
+    /**
+     * Signs the guest in again with its key and binds the active wallet to the new sign-in; a wallet
+     * switched to meanwhile is bound and kept. With [linkOperation], for a link, it first binds every
+     * other wallet the guest owns, as the sign-in lists them, and returns them all. A wallet WaaS
+     * reports gone or no longer the guest's (7300, 7301) is left out, or fails the link as unreachable
+     * when it is the active one; any other failure fails the call, so a link never leaves a guest
+     * wallet behind. Runs outside the signed transport: its own requests take the credential's turns.
+     * Call it holding [WalletScopeRuntime.guestKeyMutex].
      */
     private suspend fun refreshGuestSession(
-        requiredSessionRevision: Long,
-        bindEveryWallet: Boolean = false,
+        signInId: Long,
+        linkOperation: OMSWalletOperation? = null,
     ): List<String> {
-        val activeWalletId =
-            synchronized(runtime.lifecycleLock) {
-                checkNotNull(walletSession.requireSnapshot(requiredSessionRevision).walletId) { "No wallet selected" }
-            }
         val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
-        val commitment = gateway.commitDeviceVerifier(requiredSessionRevision)
+        val commitment = onSignIn(signInId) { gateway.commitDeviceVerifier(it) }
         val sentAt = runtime.now()
-        val auth = gateway.completeDeviceAuth(commitment.verifier, lifetimeSeconds, requiredSessionRevision)
+        val auth = onSignIn(signInId) { gateway.completeDeviceAuth(commitment.verifier, lifetimeSeconds, it) }
         requireDeviceIdentity(auth)
         val bound = mutableListOf<String>()
-        if (bindEveryWallet) {
-            for (walletId in walletsFromAuthResponse(auth, requiredSessionRevision).map { it.id }.distinct()) {
+        if (linkOperation != null) {
+            val activeWalletId = activeWalletIdOf(signInId)
+            for (walletId in onSignIn(signInId) { walletsFromAuthResponse(auth, it) }.map { it.id }.distinct()) {
                 if (walletId == activeWalletId) continue
                 try {
-                    requestUseWallet(walletId, requiredSessionRevision)
+                    onSignIn(signInId) { requestUseWallet(walletId, it) }
                     bound += walletId
                 } catch (throwable: WebRpcError) {
                     if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
                 }
             }
         }
-        requestUseWallet(activeWalletId, requiredSessionRevision)
-        applyRenewedCredential(
-            signIn = SignInCompletion(auth, sentAt, lifetimeSeconds),
-            sessionAuth = OMSWalletGuestSessionAuth,
-            requiredSessionRevision = requiredSessionRevision,
-            change = SessionChange.ExpiryUpdated,
-        )
-        return bound + activeWalletId
+        var walletId: String
+        do {
+            walletId = activeWalletIdOf(signInId)
+            try {
+                onSignIn(signInId) { requestUseWallet(walletId, it) }
+            } catch (throwable: WebRpcError) {
+                if (linkOperation == null || throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
+                throw guestWalletUnreachable(linkOperation, throwable)
+            }
+        } while (walletId != activeWalletIdOf(signInId))
+        synchronized(runtime.lifecycleLock) {
+            walletSession.requireSignIn(signInId)
+            applyRenewedCredential(
+                signIn = SignInCompletion(auth, sentAt, lifetimeSeconds),
+                sessionAuth = OMSWalletGuestSessionAuth,
+                requiredSessionRevision = walletSession.revision(),
+                change = SessionChange.ExpiryUpdated,
+            )
+        }
+        return (bound + walletId).distinct()
     }
 
-    /** Stores the credential a sign-in of the session's own key returned, keeping the revision. */
+    /**
+     * Stores the credential a sign-in of the guest session's own key returned, keeping the revision.
+     * The record is saved first, so a failed save leaves the session as it was. A null [change] leaves
+     * publishing to the caller.
+     */
     private fun applyRenewedCredential(
         signIn: SignInCompletion,
         sessionAuth: OMSWalletSessionAuth,
         requiredSessionRevision: Long,
-        change: SessionChange,
+        change: SessionChange?,
     ) {
         synchronized(runtime.lifecycleLock) {
+            walletSession.requireRevision(requiredSessionRevision)
+            val current = walletSession.requireSnapshot(requiredSessionRevision)
+            if (current.auth !is OMSWalletGuestSessionAuth) throw SessionRevisionChangedException()
+            val renewed =
+                current.copy(
+                    expiresAt = signIn.auth.credential.expiresAt,
+                    auth = sessionAuth,
+                    expiryBounds = signIn.expiryBounds(),
+                )
+            try {
+                sessionStore?.save(renewed.copy(guestSigner = signer.usesGuest))
+            } catch (throwable: Throwable) {
+                throw OMSWalletStorageException(message = "Failed to persist wallet session", cause = throwable)
+            }
             val updated =
                 walletSession.replaceCredential(
                     expiresAt = signIn.auth.credential.expiresAt,
@@ -3970,14 +4053,9 @@ class WalletClient private constructor(
                     requiredRevision = requiredSessionRevision,
                 ) ?: throw SessionRevisionChangedException()
             markCredentialReadLocked(readAt = signIn.sentAt)
-            try {
-                sessionStore?.save(updated.copy(guestSigner = signer.usesGuest))
-            } catch (throwable: Throwable) {
-                throw OMSWalletStorageException(message = "Failed to persist wallet session", cause = throwable)
-            }
             clearLatestSessionExpiredEventLocked()
             scheduleSessionExpiryLocked(updated, requiredSessionRevision)
-            publishSessionChangeLocked(change)
+            change?.let(::publishSessionChangeLocked)
         }
     }
 
@@ -3990,67 +4068,89 @@ class WalletClient private constructor(
         snapshot: OMSWalletSessionSnapshot,
         requiredSessionRevision: Long,
     ): Boolean {
-        val walletId = snapshot.walletId
-        if (snapshot.auth !is OMSWalletGuestSessionAuth || !signer.usesGuest || walletId == null) return false
+        if (snapshot.auth !is OMSWalletGuestSessionAuth || !signer.usesGuest || snapshot.walletId == null) return false
         // A key that is gone would sign in as a new guest, who cannot reach this wallet.
         if (runCatching { signer.existingCredentialId() }.getOrNull() != snapshot.signerAddress) return false
-        if (runtime.guestReauth != null) return true
-        val attempt = CompletableDeferred<Boolean>()
-        runtime.guestReauth = attempt
+        if (walletSession.revision() != requiredSessionRevision) return false
+        val signInId = walletSession.signInId()
+        if (runtime.guestReauth?.signInId == signInId) return true
+        val reauth = GuestReauth(signInId)
+        runtime.guestReauth = reauth
         try {
             runtime.credentialRefreshLauncher.launch {
-                val continued =
-                    try {
-                        refreshGuestSession(requiredSessionRevision)
-                        true
-                    } catch (_: Throwable) {
-                        false
+                var continued = false
+                try {
+                    runtime.guestKeyMutex.withLock {
+                        continued =
+                            try {
+                                // An upgrade that finished first leaves a fresh account session.
+                                if (isStillGuest(signInId)) refreshGuestSession(signInId)
+                                synchronized(runtime.lifecycleLock) { walletSession.signInId() == signInId }
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        synchronized(runtime.lifecycleLock) {
+                            if (runtime.guestReauth === reauth) runtime.guestReauth = null
+                            if (!continued) endSessionAfterGuestReauthLocked(signInId)
+                        }
                     }
-                synchronized(runtime.lifecycleLock) {
-                    if (runtime.guestReauth === attempt) runtime.guestReauth = null
-                    if (!continued) endSessionAfterGuestReauthLocked(requiredSessionRevision)
+                } finally {
+                    reauth.continued.complete(continued)
                 }
-                attempt.complete(continued)
             }
         } catch (_: Throwable) {
             runtime.guestReauth = null
-            attempt.complete(false)
+            reauth.continued.complete(false)
             return false
         }
         return true
     }
 
-    private fun endSessionAfterGuestReauthLocked(requiredSessionRevision: Long) {
-        if (walletSession.revision() != requiredSessionRevision) return
+    /** Ends the session of [signInId] as expired, unless it is no longer the guest's. */
+    private fun endSessionAfterGuestReauthLocked(signInId: Long) {
+        if (!isStillGuest(signInId)) return
+        val revision = walletSession.revision()
         val snapshot = walletSession.snapshot() ?: return
-        if (!expireSessionLocked(snapshot, requiredSessionRevision, reauthenticateGuest = false)) {
+        if (!expireSessionLocked(snapshot, revision, reauthenticateGuest = false)) {
             clearSessionUnlocked(
                 clearOidcRedirectAuth = false,
                 operation = null,
                 throwOnFailure = false,
-                requiredSessionRevision = requiredSessionRevision,
+                requiredSessionRevision = revision,
             )
         }
     }
 
-    /** Waits for a guest re-auth in flight; true when the session continues. */
-    private suspend fun awaitGuestReauth(): Boolean {
-        val attempt = synchronized(runtime.lifecycleLock) { runtime.guestReauth } ?: return false
-        return attempt.await()
+    /** Waits for a guest re-auth in flight; true when the session of [requiredSessionRevision] continues. */
+    private suspend fun guestSessionContinues(requiredSessionRevision: Long): Boolean {
+        val reauth = synchronized(runtime.lifecycleLock) { runtime.guestReauth }
+        if (reauth != null) return reauth.continued.await()
+        // It may have finished already.
+        return synchronized(runtime.lifecycleLock) {
+            walletSession.revision() == requiredSessionRevision &&
+                walletSession.snapshot()?.isExpired(runtime.now()) == false
+        }
     }
 
     /**
      * The wallets a link adds the account to: the active wallet, or for a guest every wallet the
      * guest owns, after signing in again so the link passes WaaS's recent-sign-in (step-up) check.
+     * An upgrade whose outcome is unknown is checked first: a guest sign-in would take the key back.
      */
-    private suspend fun linkWalletIds(activeSession: ActiveWalletSession): List<String> {
-        val guest =
+    private suspend fun linkWalletIds(
+        activeSession: ActiveWalletSession,
+        operation: OMSWalletOperation,
+    ): List<String> {
+        val signInId =
             synchronized(runtime.lifecycleLock) {
                 walletSession.requireRevision(activeSession.revision)
-                walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+                walletSession.signInId()
             }
-        if (!guest) return listOf(activeSession.walletId)
-        return refreshGuestSession(activeSession.revision, bindEveryWallet = true)
+        if (!isStillGuest(signInId)) return listOf(activeSession.walletId)
+        return runtime.guestKeyMutex.withLock {
+            unsettledUpgradeOf(signInId)?.let { settleGuestUpgrade(it, operation) }
+            if (isStillGuest(signInId)) refreshGuestSession(signInId, operation) else listOf(activeSession.walletId)
+        }
     }
 
     /**
@@ -4064,39 +4164,188 @@ class WalletClient private constructor(
         activeSession: ActiveWalletSession,
         operation: OMSWalletOperation,
     ) {
-        val guest =
+        val signInId =
             synchronized(runtime.lifecycleLock) {
                 walletSession.requireRevision(activeSession.revision)
-                walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
+                walletSession.signInId()
             }
-        if (!guest) {
-            gateway.linkAccount(proof, walletIds, activeSession.revision)
-            return
+        if (isStillGuest(signInId)) {
+            val upgraded =
+                runtime.guestKeyMutex.withLock {
+                    val unsettled = unsettledUpgradeOf(signInId)
+                    if (unsettled != null && settleGuestUpgrade(unsettled, operation)) {
+                        return@withLock unsettled.verifier == proof.verifier
+                    }
+                    if (!isStillGuest(signInId)) return@withLock false
+                    upgradeGuest(signInId, walletIds, proof, authOf, operation)
+                    true
+                }
+            if (upgraded) return
         }
+        onSignIn(signInId) { gateway.linkAccount(proof, walletIds, it) }
+    }
+
+    private fun unsettledUpgradeOf(signInId: Long): UnsettledGuestUpgrade? =
+        runtime.unsettledGuestUpgrade?.takeIf { it.signInId == signInId }
+
+    /** Moves the guest's wallets, session and key to the verified account. */
+    private suspend fun upgradeGuest(
+        signInId: Long,
+        walletIds: List<String>,
+        proof: AccountLinkProof,
+        authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
+        operation: OMSWalletOperation,
+    ) {
         val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
 
-        suspend fun linkAndSwitch(ids: List<String>): SignInCompletion {
+        suspend fun linkAndSwitch(ids: List<String>) {
             val sentAt = runtime.now()
-            val auth = gateway.linkAndSwitchAccount(proof, ids, lifetimeSeconds, activeSession.revision)
-            return SignInCompletion(auth, sentAt, lifetimeSeconds)
+            val unsettled = UnsettledGuestUpgrade(signInId, proof.identityType, proof.verifier, sentAt, lifetimeSeconds, authOf)
+            // Marked before it is sent: only a refusal or a stored account session settles it.
+            runtime.unsettledGuestUpgrade = unsettled
+            val auth =
+                try {
+                    onSignIn(signInId) { gateway.linkAndSwitchAccount(proof, ids, lifetimeSeconds, it) }
+                } catch (throwable: CancellationException) {
+                    throw throwable
+                } catch (throwable: Throwable) {
+                    if (!isUpgradeOutcomeUnknown(throwable)) {
+                        runtime.unsettledGuestUpgrade = null
+                        throw throwable
+                    }
+                    // An answer that failed attestation fails the call; the next attempt asks WaaS again.
+                    if (throwable.toOMSWalletException(operation) is OMSWalletAttestationException) throw throwable
+                    val finished =
+                        try {
+                            settleGuestUpgrade(unsettled, operation)
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    if (finished) return
+                    throw throwable
+                }
+            finishGuestUpgrade(signInId, SignInCompletion(auth, sentAt, lifetimeSeconds), authOf(auth), false, operation)
         }
-        val signIn =
+        try {
+            linkAndSwitch(walletIds)
+        } catch (throwable: CancellationException) {
+            throw throwable
+        } catch (throwable: Throwable) {
+            // A guest sign-in after the upgrade would take the key back from the account.
+            if (!isStillGuest(signInId)) throw throwable
+            // A guest sign-in since the link started leaves its wallets unbound (`Unauthorized`).
+            val needsSignIn =
+                (throwable as? WebRpcError)?.errorKind == ErrorKind.UNAUTHORIZED ||
+                    throwable.toOMSWalletException(operation).code == OMSWalletErrorCode.StepUpRequired
+            if (!needsSignIn) throw throwable
+            linkAndSwitch(refreshGuestSession(signInId, operation))
+        }
+    }
+
+    /**
+     * Whether WaaS may have committed the upgrade that failed with [throwable]: no answer, a 5xx, an
+     * answer not proven to be WaaS's, or a commitment an earlier attempt already used.
+     */
+    private fun isUpgradeOutcomeUnknown(throwable: Throwable): Boolean {
+        if (throwable.hasInChain<SignedRequestNotSentException>() || throwable is SessionRevisionChangedException) return false
+        if (throwable !is WebRpcError) return true
+        return throwable.errorKind == ErrorKind.COMMITMENT_CONSUMED || throwable.code < 0 || throwable.status >= 500
+    }
+
+    /**
+     * Asks WaaS whose key signs this session, after an upgrade whose answer was lost, and finishes the
+     * upgrade if it is the account's. Returns whether it is. The requests are attested like the upgrade
+     * itself: believing a false answer would end with the guest key deleted.
+     */
+    private suspend fun settleGuestUpgrade(
+        unsettled: UnsettledGuestUpgrade,
+        operation: OMSWalletOperation,
+    ): Boolean {
+        val signInId = unsettled.signInId
+        val walletId = activeWalletIdOf(signInId)
+        onSignIn(signInId) { gateway.useWallet(walletId, it, attested = true) }
+        var caller: LinkedAccount? = null
+        var cursor: String? = null
+        do {
+            val (accounts, nextCursor) = onSignIn(signInId) { gateway.listAccounts(walletId, cursor, it, attested = true) }
+            caller = accounts.firstOrNull { it.isCaller }
+            cursor = nextCursor
+        } while (caller == null && cursor != null)
+        if (caller?.identity?.type == IdentityType.Device.wireValue) {
+            runtime.unsettledGuestUpgrade = null
+            return false
+        }
+        if (caller == null || caller.identity.type != unsettled.identityType.wireValue) {
+            throw OMSWalletResponseException(message = "ListAccounts response does not name the linked account")
+        }
+        val account = caller
+        val auth = onSignIn(signInId) { gateway.signInOfCaller(account, it) }
+        if (OMSWalletIsoTimestamps.parseEpochMillis(auth.credential.expiresAt) == null) {
+            throw OMSWalletResponseException(message = "Credential expiry response is invalid")
+        }
+        finishGuestUpgrade(
+            signInId = signInId,
+            signIn = SignInCompletion(auth, unsettled.sentAt, unsettled.lifetimeSeconds),
+            sessionAuth = unsettled.authOf(auth),
+            walletBound = walletId == activeWalletIdOf(signInId),
+            operation = operation,
+        )
+        return true
+    }
+
+    /**
+     * Makes the session the account's: stores it, binds the wallet, then publishes the sign-in. WaaS
+     * has switched the key, so a wallet that cannot be bound leaves the session the account's.
+     */
+    private suspend fun finishGuestUpgrade(
+        signInId: Long,
+        signIn: SignInCompletion,
+        sessionAuth: OMSWalletSessionAuth,
+        walletBound: Boolean,
+        operation: OMSWalletOperation,
+    ) {
+        synchronized(runtime.lifecycleLock) {
+            walletSession.requireSignIn(signInId)
+            // Stored before the wallet is bound, so a process killed now does not restore a guest.
+            applyRenewedCredential(signIn, sessionAuth, walletSession.revision(), change = null)
+            runtime.unsettledGuestUpgrade = null
+            runtime.pendingEmailLink = null
             try {
-                linkAndSwitch(walletIds)
+                guestAccountStore?.clear()
+            } catch (_: Throwable) {
+                // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
+            }
+        }
+        try {
+            // The switch leaves the session's wallet bindings dormant.
+            if (!walletBound) bindWalletAfterUpgrade(signInId, operation)
+        } finally {
+            synchronized(runtime.lifecycleLock) {
+                if (walletSession.signInId() == signInId) publishSessionChangeLocked(SessionChange.SignedIn)
+            }
+        }
+    }
+
+    private suspend fun bindWalletAfterUpgrade(
+        signInId: Long,
+        operation: OMSWalletOperation,
+    ) {
+        var resends = 0
+        while (true) {
+            val walletId = activeWalletIdOf(signInId)
+            try {
+                onSignIn(signInId) { requestUseWallet(walletId, it) }
+                if (walletId == activeWalletIdOf(signInId)) return
             } catch (throwable: CancellationException) {
                 throw throwable
             } catch (throwable: Throwable) {
-                if (throwable.toOMSWalletException(operation).code != OMSWalletErrorCode.StepUpRequired) throw throwable
-                linkAndSwitch(refreshGuestSession(activeSession.revision, bindEveryWallet = true))
+                val backoffMillis = UPGRADE_BIND_BACKOFF_MILLIS.getOrNull(resends++)
+                if (backoffMillis == null || throwable.toOMSWalletException(operation).retryable != true) throw throwable
+                delay(backoffMillis)
             }
-        applyRenewedCredential(signIn, authOf(signIn.auth), activeSession.revision, SessionChange.SignedIn)
-        try {
-            guestAccountStore?.clear()
-        } catch (_: Throwable) {
-            // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
         }
-        // The switch leaves the session's wallet bindings dormant.
-        requestUseWallet(activeSession.walletId, activeSession.revision)
     }
 
     private fun loginHintForProvider(
@@ -4645,6 +4894,24 @@ private data class WalletAuthCompletion(
     val credential: WalletCredential,
 )
 
+private class GuestReauth(
+    val signInId: Long,
+) {
+    val continued = CompletableDeferred<Boolean>()
+}
+
+/** A guest upgrade as it was sent, for finishing it when its answer is lost. */
+private class UnsettledGuestUpgrade(
+    val signInId: Long,
+    val identityType: IdentityType,
+    val verifier: String,
+    val sentAt: Long,
+    val lifetimeSeconds: UInt,
+    val authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
+)
+
+private inline fun <reified T : Throwable> Throwable.hasInChain(): Boolean = generateSequence(this) { it.cause }.any { it is T }
+
 /** A CompleteAuth response with its request's send time and requested lifetime in seconds. */
 private class SignInCompletion(
     val auth: WalletAuthCompletion,
@@ -5078,9 +5345,10 @@ private class WaasWalletGateway(
         walletId: String,
         cursor: String?,
         requiredSessionRevision: Long,
+        attested: Boolean = false,
     ): Pair<List<LinkedAccount>, String?> {
         val response =
-            signedClient(requiredSessionRevision).listAccounts(
+            signedClient(requiredSessionRevision, minimumAttestationVersion = if (attested) 2 else null).listAccounts(
                 ListAccountsRequest(walletId = walletId, page = cursor?.let { WaasPage(cursor = it) }),
             )
         return response.accounts.map { it.toModel() } to response.page?.cursor?.takeIf { it.isNotBlank() }
@@ -5089,8 +5357,9 @@ private class WaasWalletGateway(
     suspend fun useWallet(
         walletId: String,
         requiredSessionRevision: Long,
+        attested: Boolean = false,
     ): Wallet =
-        signedClient(requiredSessionRevision)
+        signedClient(requiredSessionRevision, minimumAttestationVersion = if (attested) 2 else null)
             .useWallet(
                 UseWalletRequest(
                     walletId = walletId,
@@ -5568,6 +5837,29 @@ private class WaasWalletGateway(
 
     suspend fun getCredential(requiredSessionRevision: Long): WaasCredentialInfo =
         signedClient(requiredSessionRevision).getCredential().credential
+
+    /** The sign-in of [caller], with its credential read by an attested GetCredential. */
+    suspend fun signInOfCaller(
+        caller: LinkedAccount,
+        requiredSessionRevision: Long,
+    ): WalletAuthCompletion =
+        WalletAuthCompletion(
+            wallets = emptyList(),
+            nextWalletsCursor = null,
+            claimableWallets = emptyList(),
+            email = caller.email,
+            identity =
+                Identity(
+                    type = IdentityType.fromWireValue(caller.identity.type),
+                    iss = caller.identity.issuer,
+                    sub = caller.identity.subject,
+                ),
+            credential =
+                signedClient(requiredSessionRevision, minimumAttestationVersion = 2)
+                    .getCredential()
+                    .credential
+                    .toWalletCredential(),
+        )
 
     suspend fun revokeAccess(
         walletId: String,
@@ -6464,6 +6756,11 @@ private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
 
 /** WaaS's answers to UseWallet for a wallet that is gone or in another scope (7300) or not the caller's (7301). */
 private val WALLET_NOT_REACHABLE = setOf(ErrorKind.WALLET_NOT_FOUND, ErrorKind.ACCOUNT_NOT_FOUND)
+
+private val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)
+
+/** Waits before each resend of the `UseWallet` that ends a guest upgrade. */
+private val UPGRADE_BIND_BACKOFF_MILLIS = listOf(500L, 1_500L)
 
 /**
  * WaaS codes with which an Execute is refused before anything is submitted, on every network: the

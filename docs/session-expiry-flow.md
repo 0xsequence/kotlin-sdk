@@ -117,7 +117,8 @@ answers 7206 when it stored the wallet but lost the race granting access to it.
 A guest session ends on the same triggers, but the SDK does not publish
 `Expired`: it signs in again with the guest key (device `CommitVerifier` and
 `CompleteAuth`), binds the active wallet again with `UseWallet`, and
-publishes `ExpiryUpdated`. One re-auth runs at a time, in the background; an
+publishes `ExpiryUpdated`. A wallet switched to meanwhile is bound and kept. One
+re-auth runs at a time, in the background, and never during a guest link; an
 operation that found the session locally expired waits for it and continues.
 When the re-auth fails, the session expires as any other. A request that WaaS
 rejects with 7202 or 7203 fails as a request error (`OMS_REQUEST_FAILED` with

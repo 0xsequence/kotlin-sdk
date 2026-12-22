@@ -28,9 +28,11 @@ import java.util.Collections
 /**
  * An in-memory WaaS that keeps the server's auth rules: an email OTP answer is
  * base64url(sha256(challenge + code)); a guest signs in with CommitVerifier and CompleteAuth on its
- * own device key and an empty answer; a caller reaches only wallets its identity owns; a link needs
- * a `link` commitment and a recent sign-in; device callers cannot unlink, nobody unlinks their own
- * identity; a revoked or expired credential is refused. Credentials are keyed by the signer's
+ * own device key and an empty answer; a caller reaches only wallets its identity owns, and only
+ * after binding them with UseWallet; a new sign-in leaves every binding dormant; a link needs a
+ * `link` commitment and a recent sign-in; an upgrade removes the device identity from its wallets; a
+ * commitment works once; device callers cannot unlink, nobody unlinks their own identity; a revoked
+ * or expired credential is refused; GetCredential does not name the identity. Credentials are keyed by the signer's
  * credential ID. [now] is the server clock.
  */
 internal class FakeWaas(
@@ -60,7 +62,10 @@ internal class FakeWaas(
         val email: String?,
         var expiresAt: Long,
         var revoked: Boolean = false,
-    )
+    ) {
+        /** Wallets this sign-in can use; a new sign-in starts with none. */
+        val bound = mutableSetOf<String>()
+    }
 
     private data class Commitment(
         val identityType: String,
@@ -89,6 +94,7 @@ internal class FakeWaas(
     private val owners = mutableMapOf<String, MutableList<Owner>>()
     private val credentials = mutableMapOf<String, Credential>()
     private val commitments = mutableMapOf<String, Commitment>()
+    private val consumedVerifiers = mutableSetOf<String>()
     private var counter = 0
     private val recipientKeyIds = mutableSetOf<String>()
 
@@ -110,6 +116,15 @@ internal class FakeWaas(
         identity: Identity,
         email: String? = null,
     ): String = synchronized(this) { createWallet(identity, email, "evm")["id"]!!.jsonPrimitive.content }
+
+    /** Carries out the next [method] request and answers it with a 503, as when the answer is lost. */
+    fun loseAnswer(method: String) {
+        overrides[method] = { request ->
+            overrides.remove(method)
+            synchronized(this) { answer(request) }
+            error("WebrpcServerPanic", -6, 503)
+        }
+    }
 
     /** Makes [credentialId]'s next link or unlink need a fresh sign-in (StepUpRequired). */
     fun requireStepUp(credentialId: String) {
@@ -171,7 +186,7 @@ internal class FakeWaas(
         if (caller.expiresAt <= now()) return error("KeyExpired", 7203, 400)
         return when (request.method) {
             "GetCredential" -> {
-                ok(buildJsonObject { put("credential", credentialInfo(caller)) })
+                ok(buildJsonObject { put("credential", JsonObject(credentialInfo(caller) - "identity")) })
             }
 
             "ListWallets" -> {
@@ -179,18 +194,7 @@ internal class FakeWaas(
             }
 
             "CreateWallet" -> {
-                ok(
-                    buildJsonObject {
-                        put(
-                            "wallet",
-                            createWallet(
-                                caller.identity,
-                                caller.email,
-                                body.string("networkFamily") ?: familyOf(body.string("type")),
-                            ),
-                        )
-                    },
-                )
+                bound(caller, createWallet(caller.identity, caller.email, body.string("networkFamily") ?: familyOf(body.string("type"))))
             }
 
             "UseWallet" -> {
@@ -202,15 +206,13 @@ internal class FakeWaas(
                     }
 
                     else -> {
-                        reachable(caller, walletId)?.let { ok(buildJsonObject { put("wallet", it) }) }
-                            ?: error("AccountNotFound", 7301, 404)
+                        owned(caller, walletId)?.let { bound(caller, it) } ?: error("AccountNotFound", 7301, 404)
                     }
                 }
             }
 
             "ClaimWallet" -> {
-                reachable(caller, body.string("walletId"))?.let { ok(buildJsonObject { put("wallet", it) }) }
-                    ?: error("Unauthorized", 7207, 401)
+                owned(caller, body.string("walletId"))?.let { bound(caller, it) } ?: error("Unauthorized", 7207, 401)
             }
 
             "SignMessage", "SignTypedData" -> {
@@ -265,14 +267,7 @@ internal class FakeWaas(
                 if (payload?.string("keyId") !in recipientKeyIds || encapsulatedKey?.size != X_WING_ENC_LENGTH) {
                     return error("InvalidRequest", 7200, 400)
                 }
-                ok(
-                    buildJsonObject {
-                        put(
-                            "wallet",
-                            createWallet(caller.identity, caller.email, body.string("networkFamily") ?: "evm", keyOrigin = "imported"),
-                        )
-                    },
-                )
+                bound(caller, createWallet(caller.identity, caller.email, body.string("networkFamily") ?: "evm", keyOrigin = "imported"))
             }
 
             "LinkAccount", "LinkAndSwitchAccount" -> {
@@ -315,6 +310,7 @@ internal class FakeWaas(
         if (identityType == "device") {
             if (commitment.authMode != "device" || credentialId == null) return error("InvalidRequest", 7200, 400)
             // The device verifier is the key itself: there is nothing to answer.
+            consumedVerifiers -= credentialId
             commitments[credentialId] = commitment.copy(challenge = "", callerCredentialId = credentialId)
             return ok(
                 buildJsonObject {
@@ -346,6 +342,13 @@ internal class FakeWaas(
         ) : Proof
 
         data object Refused : Proof
+
+        data object Consumed : Proof
+    }
+
+    private fun consume(verifier: String) {
+        commitments.remove(verifier)
+        consumedVerifiers += verifier
     }
 
     private fun verify(
@@ -354,12 +357,13 @@ internal class FakeWaas(
     ): Proof {
         val verifier = body.string("verifier")
         val commitment = verifier?.let(commitments::get)
+        if (verifier != null && commitment == null && verifier in consumedVerifiers) return Proof.Consumed
         if (commitment == null || commitment.identityType != body.string("identityType")) return Proof.Refused
         val answer = body.string("answer")
         return when (commitment.identityType) {
             "device" -> {
                 if (answer != "" || commitment.callerCredentialId != credentialId) return Proof.Refused
-                commitments.remove(verifier)
+                consume(verifier!!)
                 Proof.Verified(deviceIdentity(credentialId!!), null, commitment)
             }
 
@@ -370,12 +374,12 @@ internal class FakeWaas(
                         MessageDigest.getInstance("SHA-256").digest((commitment.challenge + sentCodes[email]).toByteArray()),
                     )
                 if (answer != expected) return Proof.Refused
-                commitments.remove(verifier)
+                consume(verifier!!)
                 Proof.Verified(emailIdentity(email), email, commitment)
             }
 
             else -> {
-                commitments.remove(verifier)
+                consume(verifier!!)
                 // An authorization code names its subject directly.
                 Proof.Verified(Identity(commitment.identityType, commitment.iss, answer.orEmpty()), null, commitment)
             }
@@ -387,7 +391,12 @@ internal class FakeWaas(
         credentialId: String?,
     ): MockResponse {
         credentialId ?: return error("InvalidRequest", 7200, 400)
-        val proof = verify(body, credentialId) as? Proof.Verified ?: return error("InvalidRequest", 7200, 400)
+        val proof =
+            when (val proof = verify(body, credentialId)) {
+                is Proof.Verified -> proof
+                Proof.Consumed -> return error("CommitmentConsumed", 7008, 400)
+                Proof.Refused -> return error("InvalidRequest", 7200, 400)
+            }
         if (proof.commitment.purpose == "link") return error("InvalidRequest", 7200, 400)
         val credential = bind(credentialId, proof.identity, proof.email, body.long("lifetime"))
         return ok(signInResponse(proof.identity, proof.email, credential))
@@ -401,16 +410,21 @@ internal class FakeWaas(
         if (caller.credentialId in stepUpRequired) return error("StepUpRequired", 7209, 401)
         val walletIds = body["walletIds"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
         if (walletIds.any { reachable(caller, it) == null }) return error("Unauthorized", 7207, 401)
-        val proof = verify(body, caller.credentialId) as? Proof.Verified ?: return error("InvalidRequest", 7200, 400)
+        val proof =
+            when (val proof = verify(body, caller.credentialId)) {
+                is Proof.Verified -> proof
+                Proof.Consumed -> return error("CommitmentConsumed", 7008, 400)
+                Proof.Refused -> return error("InvalidRequest", 7200, 400)
+            }
         if (proof.commitment.purpose != "link") return error("InvalidRequest", 7200, 400)
         walletIds.forEach { walletId ->
             val walletOwners = owners.getValue(walletId)
             if (walletOwners.none { it.identity == proof.identity }) walletOwners += Owner(proof.identity, proof.email, timestamp())
-            // The guest is replaced by the account on its wallets.
-            if (method == "LinkAndSwitchAccount") walletOwners.removeAll { it.identity == caller.identity }
         }
         if (method == "LinkAccount") return ok(buildJsonObject { put("ok", true) })
-        // The caller's key now signs in as the linked identity.
+        // The guest is replaced by the account: the device identity leaves every wallet it created,
+        // and its key now signs in as the linked identity, with nothing bound.
+        owners.values.forEach { walletOwners -> walletOwners.removeAll { it.identity == caller.identity } }
         val credential = bind(caller.credentialId, proof.identity, proof.email, body.long("lifetime"))
         return ok(signInResponse(proof.identity, proof.email, credential))
     }
@@ -421,8 +435,7 @@ internal class FakeWaas(
     ): MockResponse {
         if (caller.credentialId in stepUpRequired) return error("StepUpRequired", 7209, 401)
         val walletId = body.string("walletId")
-        if (reachable(caller, walletId) == null) return error("Unauthorized", 7207, 401)
-        if (caller.identity.type == "device") return error("InvalidRequest", 7200, 400)
+        if (caller.identity.type == "device" || reachable(caller, walletId) == null) return error("Unauthorized", 7207, 401)
         val identity = (body["identity"] as? JsonObject)?.toIdentity() ?: return error("InvalidRequest", 7200, 400)
         if (identity == caller.identity) return error("InvalidRequest", 7200, 400)
         if (owners.getValue(walletId!!).removeAll { it.identity == identity }.not()) return error("InvalidRequest", 7200, 400)
@@ -440,7 +453,7 @@ internal class FakeWaas(
                 credentialId = credentialId,
                 identity = identity,
                 email = email,
-                expiresAt = now() + (lifetimeSeconds?.times(1_000) ?: credentialLifetimeMillis),
+                expiresAt = now() + minOf(lifetimeSeconds?.times(1_000) ?: credentialLifetimeMillis, credentialLifetimeMillis),
             )
         credentials[credentialId] = credential
         stepUpRequired -= credentialId
@@ -488,10 +501,24 @@ internal class FakeWaas(
     private fun walletsOf(identity: Identity): List<JsonObject> =
         wallets.values.filter { wallet -> owners[wallet.string("id")].orEmpty().any { it.identity == identity } }
 
-    private fun reachable(
+    private fun owned(
         caller: Credential,
         walletId: String?,
     ): JsonObject? = walletsOf(caller.identity).firstOrNull { it.string("id") == walletId }
+
+    /** A wallet the caller owns and has bound to this sign-in. */
+    private fun reachable(
+        caller: Credential,
+        walletId: String?,
+    ): JsonObject? = owned(caller, walletId)?.takeIf { walletId in caller.bound }
+
+    private fun bound(
+        caller: Credential,
+        wallet: JsonObject,
+    ): MockResponse {
+        caller.bound += wallet.string("id")!!
+        return ok(buildJsonObject { put("wallet", wallet) })
+    }
 
     private fun credentialInfo(credential: Credential): JsonObject =
         buildJsonObject {

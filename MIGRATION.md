@@ -74,12 +74,14 @@ On wallets co-signed by a WaaS guard, preparing, signing and Execute can fail wi
 `importWallet` seals the private key with HPKE X-Wing (ML-KEM-768 with X25519,
 `WalletImportCipherSuite.MlKem768X25519Sha256Aes256Gcm`) instead of P-256. Code that calls
 `getWalletImportRecipientKey` and `importEncryptedWallet` itself passes its own cipher suite and
-is unchanged.
+keeps working. `WalletImportCipherSuite` gains `MlKem768X25519Sha256Aes256Gcm` and
+`MlKem768X25519Sha256ChaCha20Poly1305`, so exhaustive `when` expressions over it need the new
+branches.
 
 ### Recompile against this version
 
-New parameters and properties change the JVM signatures of `sendTronTransaction` and
-`callTronContract` (`maxBurn`), `CustomOidcProviderConfig` (`identityType`), `AccessGrant.Direct`
+New parameters and properties change the JVM signatures of the `OMSWallet` constructor
+(`attestationPolicy`), `sendTronTransaction` and `callTronContract` (`maxBurn`), `CustomOidcProviderConfig` (`identityType`), `AccessGrant.Direct`
 and `AccessGrant.Remote` (`identity`, the identity bound to the access entry), and
 `SmartSessionGrantUsage` (`uses`, `window`). Kotlin call sites with named arguments compile
 unchanged; code that constructs or destructures these data classes positionally must be updated.

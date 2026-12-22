@@ -296,6 +296,8 @@ if (result is CompleteAuthResult.WalletSelected) {
 Pass `provider` and `providerLabel` to `signInWithOidcIdToken` for custom
 ID-token providers when you want those labels stored in `omsWallet.wallet.session.auth`.
 
+An ID token works once: get a fresh one for each sign-in or link attempt.
+
 ### OIDC Redirect Auth
 
 Use redirect auth when the provider requires a browser authorization-code flow.
@@ -497,10 +499,12 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
 ```
 
 - Until it is upgraded by linking an account, the guest keeps its wallets across `signOut` and
-  later account sign-ins: the next `signInAsGuest` returns the same wallet for that wallet type. When WaaS reports the stored
-  wallet gone or no longer the guest's (7300 `WalletNotFound`, 7301 `AccountNotFound`), it fails with
-  `OMS_GUEST_WALLET_UNREACHABLE` instead of creating another one. Any other failure (a timeout, a
-  5xx) is the usual request error and keeps the guest; retry it.
+  later account sign-ins: the next `signInAsGuest` returns the same wallet for that wallet type.
+- `signInAsGuest`, and linking from a guest session, fail with `OMS_GUEST_WALLET_UNREACHABLE` when
+  WaaS reports the guest wallet gone or no longer the guest's (7300 `WalletNotFound`, 7301
+  `AccountNotFound`). An account may own it already, so offer account sign-in first;
+  `deleteGuestAccount` starts over as a new guest. The SDK never creates a replacement wallet. Any
+  other failure (a timeout, a 5xx) is the usual request error and keeps the guest; retry it.
 - When the guest credential ends or WaaS revokes it, the SDK signs in again with the same key without publishing
   `Expired` or `SignedOut`; listeners see only `ExpiryUpdated`. A call that WaaS rejected because
   the credential had ended fails with `OMS_REQUEST_FAILED`, not `OMS_SESSION_EXPIRED`; retry it.
@@ -513,7 +517,10 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
   it, and the stored guest record is cleared, so a later `signInAsGuest` starts a new guest. A
   wallet WaaS reports gone or no longer the guest's is left out. If any other guest wallet cannot be
   bound first, the link fails with the request error and nothing changes: the session, key and
-  record stay the guest's.
+  record stay the guest's. If the connection drops while the upgrade completes, the SDK checks
+  whether it went through and finishes it, or does so when the link is tried again. If only selecting
+  the wallet fails, the link call fails but the session is already the account's: call `useWallet`
+  with the wallet's ID.
 
 ### Linked Accounts
 

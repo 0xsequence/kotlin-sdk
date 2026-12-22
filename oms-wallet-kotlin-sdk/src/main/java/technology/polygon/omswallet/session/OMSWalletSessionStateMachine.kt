@@ -119,10 +119,20 @@ internal class OMSWalletSessionStateMachine {
     private var state: SessionState = SessionState.NoSession
     private var nextPendingWalletSelectionId: Long = 1L
     private var revision: Long = 0L
+    private var signInId: Long = 0L
 
     fun snapshot(): OMSWalletSessionSnapshot? = synchronized(lock) { state.snapshot() }
 
     fun revision(): Long = synchronized(lock) { revision }
+
+    /** Identifies the current sign-in: like [revision], but kept when the session switches wallets. */
+    fun signInId(): Long = synchronized(lock) { signInId }
+
+    fun requireSignIn(expectedSignInId: Long) {
+        synchronized(lock) {
+            if (signInId != expectedSignInId) throw SessionRevisionChangedException()
+        }
+    }
 
     fun requireRevision(expectedRevision: Long) {
         synchronized(lock) {
@@ -205,6 +215,7 @@ internal class OMSWalletSessionStateMachine {
     ): Long =
         synchronized(lock) {
             requiredRevision?.let(::requireCurrentRevision)
+            val switchesWallet = state is SessionState.ActiveSession
             val selected =
                 when (val current = state) {
                     is SessionState.AwaitingWalletSelection -> {
@@ -226,7 +237,7 @@ internal class OMSWalletSessionStateMachine {
                         error("No authenticated wallet selection in progress")
                     }
                 }
-            replaceState(selected)
+            replaceState(selected, keepsSignIn = switchesWallet)
             revision
         }
 
@@ -323,9 +334,13 @@ internal class OMSWalletSessionStateMachine {
         }
     }
 
-    private fun replaceState(nextState: SessionState) {
+    private fun replaceState(
+        nextState: SessionState,
+        keepsSignIn: Boolean = false,
+    ) {
         state = nextState
         revision += 1
+        if (!keepsSignIn) signInId += 1
     }
 
     private fun requireCurrentRevision(expectedRevision: Long) {
