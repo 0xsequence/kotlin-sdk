@@ -2,6 +2,7 @@ package technology.polygon.omswallet.waas
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,6 +51,8 @@ internal class SignedRequestGate {
                 // A turn that arrived as the deadline passed is kept: the deadline check before
                 // sending stops the request. Without the turn, nothing was taken and nothing is sent.
                 if (!holdsTurn) {
+                    // The caller's own timeout stays a cancellation.
+                    currentCoroutineContext().ensureActive()
                     throw SignedRequestNotSentException(TimeoutException("Signed request timed out waiting for its turn"))
                 }
             }
@@ -91,6 +94,7 @@ internal class SignedRequestGate {
             // A turn that arrived as the deadline passed is kept; the read's own deadline check stops it.
             if (holdsTurn) return
             leave(credentialId, turns)
+            currentCoroutineContext().ensureActive()
             if (throwable is TimeoutCancellationException) {
                 throw SignedRequestNotSentException(TimeoutException("Credential refresh timed out waiting for its turn"))
             }

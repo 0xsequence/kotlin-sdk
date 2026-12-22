@@ -1,10 +1,12 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -13,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -259,6 +262,38 @@ class SignedRequestOrderingTest {
             assertEquals(OMSWalletErrorCode.SessionExpired, (first as OMSWalletSessionException).code)
             assertTrue("got $second", second is OMSWalletSessionException)
             assertEquals(OMSWalletErrorCode.SessionMissing, (second as OMSWalletSessionException).code)
+            assertEquals(1, server.requestCount)
+        }
+
+    @Test
+    fun anAppTimeoutThatExpiresWhileACallWaitsForItsTurnStaysACancellation() =
+        runBlocking {
+            val arrived = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                ConditionalWriteWaas(onRequest = {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                })
+            val client = walletClient(IncreasingNonceSigner())
+            val held = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "held") }
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+
+            var thrown: Throwable? = null
+            val returned =
+                withTimeoutOrNull(200) {
+                    try {
+                        client.signMessage(network = Network.AMOY, message = "waiting")
+                    } catch (throwable: Throwable) {
+                        thrown = throwable
+                        throw throwable
+                    }
+                }
+            release.countDown()
+
+            assertTrue("got $thrown", thrown is CancellationException)
+            assertNull(returned)
+            assertEquals("0xsigned", held.await())
             assertEquals(1, server.requestCount)
         }
 
