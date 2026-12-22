@@ -18,6 +18,7 @@ import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.storage.StorageNames
 import java.math.BigInteger
 import java.util.Collections
 import java.util.UUID
@@ -61,13 +62,13 @@ class SharedScopeTest {
 
     @Test
     fun sessionScopeIsTheWalletApiOriginAndProjectNotTheKey() {
-        val scope = OMSWallet.scopedSessionSuffix("pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g")
+        val scope = StorageNames.fromPublishableKey("pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g").scope
 
         // A rotated key for the same project keeps the session.
-        assertEquals(scope, OMSWallet.scopedSessionSuffix("pk_sdbx_01m2mwxcn8p59_01m3rotatedkey0000000000000"))
+        assertEquals(scope, StorageNames.fromPublishableKey("pk_sdbx_01m2mwxcn8p59_01m3rotatedkey0000000000000").scope)
         // Another project, or another environment, is another session.
-        assertNotEquals(scope, OMSWallet.scopedSessionSuffix("pk_sdbx_01m9otherproject_01m2n33tshe52vt5jyjyt0kc6g"))
-        assertNotEquals(scope, OMSWallet.scopedSessionSuffix("pk_live_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g"))
+        assertNotEquals(scope, StorageNames.fromPublishableKey("pk_sdbx_01m9otherproject_01m2n33tshe52vt5jyjyt0kc6g").scope)
+        assertNotEquals(scope, StorageNames.fromPublishableKey("pk_live_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g").scope)
     }
 
     @Test

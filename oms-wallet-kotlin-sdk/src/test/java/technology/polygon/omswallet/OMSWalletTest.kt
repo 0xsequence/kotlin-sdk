@@ -11,6 +11,7 @@ import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.storage.StorageNames
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.EndorsementConfig
 import technology.polygon.omswallet.wallet.TEST_CREDENTIAL_ID
@@ -290,13 +291,15 @@ class OMSWalletTest {
     private fun scopedAndroidStorageIds(
         projectId: String,
         environment: OMSWalletEnvironment,
-    ): ScopedAndroidStorageIds =
-        ScopedAndroidStorageIds(
-            sessionFileName = OMSWallet.scopedSessionFileName(projectId, environment),
-            credentialKeyAlias = OMSWallet.scopedCredentialKeyAlias(projectId, environment),
-            credentialNonceStoreName = OMSWallet.scopedCredentialNonceStoreName(projectId, environment),
-            oidcRedirectAuthFileName = OMSWallet.scopedOidcRedirectAuthFileName(projectId, environment),
+    ): ScopedAndroidStorageIds {
+        val names = StorageNames(projectId, environment)
+        return ScopedAndroidStorageIds(
+            sessionFileName = names.sessionFile,
+            credentialKeyAlias = names.credentialKeyAlias,
+            credentialNonceStoreName = names.credentialNonceStore,
+            oidcRedirectAuthFileName = names.oidcRedirectAuthFile,
         )
+    }
 
     private fun assertScopedAndroidStorageIdsDiffer(
         first: ScopedAndroidStorageIds,

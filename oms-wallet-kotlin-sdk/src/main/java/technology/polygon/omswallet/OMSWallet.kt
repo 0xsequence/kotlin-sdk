@@ -10,6 +10,7 @@ import technology.polygon.omswallet.storage.AndroidGuestAccountStore
 import technology.polygon.omswallet.storage.AndroidOidcRedirectAuthStore
 import technology.polygon.omswallet.storage.AndroidSessionMetadataStore
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
+import technology.polygon.omswallet.storage.StorageNames
 import technology.polygon.omswallet.wallet.AndroidForegroundRunner
 import technology.polygon.omswallet.wallet.AndroidKeystoreP256CredentialSigner
 import technology.polygon.omswallet.wallet.CredentialSigner
@@ -20,8 +21,6 @@ import technology.polygon.omswallet.wallet.ImmediateForegroundRunner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletClient
-import java.net.URI
-import java.security.MessageDigest
 
 /**
  * Main entry point for OMS Wallet.
@@ -111,32 +110,31 @@ class OMSWallet private constructor(
         sessionStore =
             AndroidSessionMetadataStore(
                 context = context.applicationContext,
-                fileName = scopedSessionFileName(publishableKey),
+                fileName = StorageNames.fromPublishableKey(publishableKey).sessionFile,
             ),
         oidcRedirectAuthStore =
             AndroidOidcRedirectAuthStore(
                 context = context.applicationContext,
-                fileName = scopedOidcRedirectAuthFileName(publishableKey),
+                fileName = StorageNames.fromPublishableKey(publishableKey).oidcRedirectAuthFile,
             ),
         credentialSigner =
             AndroidKeystoreP256CredentialSigner(
                 context = context.applicationContext,
-                alias = scopedCredentialKeyAlias(publishableKey),
-                nonceStoreName = scopedCredentialNonceStoreName(publishableKey),
+                alias = StorageNames.fromPublishableKey(publishableKey).credentialKeyAlias,
+                nonceStoreName = StorageNames.fromPublishableKey(publishableKey).credentialNonceStore,
             ),
-        // The guest key has its own alias and nonces: signing in or out never replaces it.
         guestCredentialSigner =
             AndroidKeystoreP256CredentialSigner(
                 context = context.applicationContext,
-                alias = scopedCredentialKeyAlias(publishableKey) + GUEST_KEY_SUFFIX,
-                nonceStoreName = scopedCredentialNonceStoreName(publishableKey) + GUEST_KEY_SUFFIX,
+                alias = StorageNames.fromPublishableKey(publishableKey).guestCredentialKeyAlias,
+                nonceStoreName = StorageNames.fromPublishableKey(publishableKey).guestCredentialNonceStore,
             ),
         guestAccountStore =
             AndroidGuestAccountStore(
                 context = context.applicationContext,
-                fileName = scopedGuestAccountFileName(publishableKey),
+                fileName = StorageNames.fromPublishableKey(publishableKey).guestAccountFile,
             ),
-        projectScopeKey = scopedSessionSuffix(publishableKey),
+        projectScopeKey = StorageNames.fromPublishableKey(publishableKey).scope,
         walletImportTrustedPcr0s = null,
         attestationCheck = attestationCheckFor(publishableKey, attestationPolicy),
         foregroundRunner = AndroidForegroundRunner(),
@@ -203,79 +201,5 @@ class OMSWallet private constructor(
 
         private fun environmentFromPublishableKey(publishableKey: String): OMSWalletEnvironment =
             OMSWalletEnvironment.fromPublishableKey(publishableKey)
-
-        private fun scopedSessionFileName(publishableKey: String): String =
-            scopedSessionFileName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
-
-        private fun scopedCredentialKeyAlias(publishableKey: String): String =
-            scopedCredentialKeyAlias(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
-
-        private fun scopedCredentialNonceStoreName(publishableKey: String): String =
-            scopedCredentialNonceStoreName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
-
-        private const val GUEST_KEY_SUFFIX = "-guest"
-
-        private fun scopedGuestAccountFileName(publishableKey: String): String =
-            "oms-wallet-guest-${scopedSessionSuffix(
-                projectIdFromPublishableKey(publishableKey),
-                environmentFromPublishableKey(publishableKey),
-            )}.json"
-
-        private fun scopedOidcRedirectAuthFileName(publishableKey: String): String =
-            scopedOidcRedirectAuthFileName(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
-
-        /** The scope of [publishableKey]'s session: its wallet API origin and project, not the key itself. */
-        @JvmSynthetic
-        internal fun scopedSessionSuffix(publishableKey: String): String =
-            scopedSessionSuffix(projectIdFromPublishableKey(publishableKey), environmentFromPublishableKey(publishableKey))
-
-        internal fun scopedSessionFileName(
-            projectId: String,
-            environment: OMSWalletEnvironment,
-        ): String = "oms-wallet-session-${scopedSessionSuffix(projectId, environment)}.json"
-
-        internal fun scopedCredentialKeyAlias(
-            projectId: String,
-            environment: OMSWalletEnvironment,
-        ): String = "oms-wallet-credential-${scopedSessionSuffix(projectId, environment)}"
-
-        internal fun scopedCredentialNonceStoreName(
-            projectId: String,
-            environment: OMSWalletEnvironment,
-        ): String = "oms-wallet-credential-nonces-${scopedSessionSuffix(projectId, environment)}"
-
-        internal fun scopedOidcRedirectAuthFileName(
-            projectId: String,
-            environment: OMSWalletEnvironment,
-        ): String = "oms-wallet-oidc-redirect-auth-${scopedSessionSuffix(projectId, environment)}.json"
-
-        private fun scopedSessionSuffix(
-            projectId: String,
-            environment: OMSWalletEnvironment,
-        ): String {
-            val source =
-                buildString {
-                    append(normalizedWalletApiOrigin(environment.walletApiUrl))
-                    append('\u0000')
-                    append(projectId)
-                }
-            return MessageDigest
-                .getInstance("SHA-256")
-                .digest(source.toByteArray(Charsets.UTF_8))
-                .joinToString(separator = "") { "%02x".format(it) }
-        }
-
-        private fun normalizedWalletApiOrigin(walletApiUrl: String): String {
-            val uri = URI(walletApiUrl)
-            return URI(
-                uri.scheme?.lowercase(),
-                uri.userInfo,
-                uri.host?.lowercase(),
-                uri.port,
-                null,
-                null,
-                null,
-            ).toString()
-        }
     }
 }
