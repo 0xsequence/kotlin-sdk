@@ -10,7 +10,6 @@ import technology.polygon.omswallet.internal.generated.waas.AuthPurpose
 import technology.polygon.omswallet.internal.generated.waas.Ciphersuite
 import technology.polygon.omswallet.internal.generated.waas.CommitVerifierRequest
 import technology.polygon.omswallet.internal.generated.waas.CommitVerifierResponse
-import technology.polygon.omswallet.internal.generated.waas.CompleteAuthRequest
 import technology.polygon.omswallet.internal.generated.waas.CompleteAuthResponse
 import technology.polygon.omswallet.internal.generated.waas.ContractCallGrant
 import technology.polygon.omswallet.internal.generated.waas.ERC20TransferGrant
@@ -188,18 +187,6 @@ internal fun deviceCommitRequest(): CommitVerifierRequest =
         identityType = IdentityType.Device,
         authMode = AuthMode.Device,
         metadata = emptyMap(),
-    )
-
-internal fun deviceCompleteRequest(
-    verifier: String,
-    sessionLifetimeSeconds: UInt,
-): CompleteAuthRequest =
-    CompleteAuthRequest(
-        identityType = IdentityType.Device,
-        authMode = AuthMode.Device,
-        verifier = verifier,
-        answer = "",
-        lifetime = sessionLifetimeSeconds,
     )
 
 internal fun ListWalletsResponse.toModel(): WalletsPage =

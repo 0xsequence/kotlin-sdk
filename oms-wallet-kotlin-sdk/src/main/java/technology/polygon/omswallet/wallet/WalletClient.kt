@@ -162,7 +162,6 @@ import technology.polygon.omswallet.waas.WaasTransport
 import technology.polygon.omswallet.waas.WalletAuthCompletion
 import technology.polygon.omswallet.waas.WalletsPage
 import technology.polygon.omswallet.waas.deviceCommitRequest
-import technology.polygon.omswallet.waas.deviceCompleteRequest
 import technology.polygon.omswallet.waas.emailCommitRequest
 import technology.polygon.omswallet.waas.oidcIdTokenCommitRequest
 import technology.polygon.omswallet.waas.redirectCommitRequest
@@ -1330,11 +1329,6 @@ class WalletClient private constructor(
             .commitVerifier(request)
             .toVerifierCommitment()
 
-    private suspend fun completeAuth(
-        owner: SessionOwner,
-        request: CompleteAuthRequest,
-    ): WalletAuthCompletion = waas.attested(owner).completeAuth(request).toWalletAuthCompletion()
-
     /** Sends CompleteAuth; the session's lifetime counts from the send time the result keeps. */
     private suspend fun completeAuth(
         owner: SessionOwner,
@@ -1350,7 +1344,21 @@ class WalletClient private constructor(
                 answer = proof.answer,
                 lifetime = lifetimeSeconds,
             )
-        return SignInCompletion(completeAuth(owner, request), sentAt, lifetimeSeconds)
+        val auth = waas.attested(owner).completeAuth(request).toWalletAuthCompletion()
+        return SignInCompletion(auth, sentAt, lifetimeSeconds)
+    }
+
+    /** A guest's identity is its signing key, so there is nothing to prove beyond the signature. */
+    private suspend fun completeDeviceAuth(
+        owner: SessionOwner,
+        verifier: String,
+    ): SignInCompletion {
+        val proof = Proof(IdentityType.Device, AuthMode.Device, verifier, "")
+        val signIn = completeAuth(owner, proof, DEFAULT_SESSION_LIFETIME_SECONDS.toUInt())
+        if (signIn.auth.identity.type != IdentityType.Device) {
+            throw OMSWalletResponseException(message = "Guest sign-in returned a non-device identity")
+        }
+        return signIn
     }
 
     private suspend fun listWalletsPage(
@@ -2799,15 +2807,12 @@ class WalletClient private constructor(
                 )
             }
             val signingIn = beginSignIn(KeySlot.Guest, operation)
-            try {
+            endingSignInOnFailure(signingIn.login) {
                 val record = loadGuestRecord(operation)
-                val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
                 val commitment = commitVerifier(signingIn, deviceCommitRequest())
                 holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
-                val sentAt = runtime.now()
-                val auth = completeAuth(signingIn, deviceCompleteRequest(commitment.verifier, lifetimeSeconds))
-                requireDeviceIdentity(auth)
-                val signIn = SignInCompletion(auth, sentAt, lifetimeSeconds)
+                val signIn = completeDeviceAuth(signingIn, commitment.verifier)
+                val auth = signIn.auth
                 val choosing = verifySignIn(signingIn, signIn, OMSWalletGuestSessionAuth, walletType)
                 val storedWalletId = record?.walletIds?.get(walletType.wireValue)
                 val wallet =
@@ -2830,9 +2835,6 @@ class WalletClient private constructor(
                     saveGuestRecord(record, walletType, wallet.id, operation)
                     persistSelectedWallet(choosing.login, wallet)
                 }
-            } catch (throwable: Throwable) {
-                endFailedSignIn(signingIn.login)
-                throw throwable
             }
         }
 
@@ -3143,12 +3145,6 @@ class WalletClient private constructor(
             )
         }
 
-    private fun requireDeviceIdentity(auth: WalletAuthCompletion) {
-        if (auth.identity.type != IdentityType.Device) {
-            throw OMSWalletResponseException(message = "Guest sign-in returned a non-device identity")
-        }
-    }
-
     private fun loadGuestRecord(operation: OMSWalletOperation): GuestAccountRecord? {
         val record =
             try {
@@ -3232,11 +3228,9 @@ class WalletClient private constructor(
         login: Login,
         linkOperation: OMSWalletOperation? = null,
     ): List<String> {
-        val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
         val commitment = commitVerifier(login, deviceCommitRequest())
-        val sentAt = runtime.now()
-        val auth = completeAuth(login, deviceCompleteRequest(commitment.verifier, lifetimeSeconds))
-        requireDeviceIdentity(auth)
+        val signIn = completeDeviceAuth(login, commitment.verifier)
+        val auth = signIn.auth
         val bound = mutableListOf<String>()
         if (linkOperation != null) {
             val activeWalletId = activeWalletIdOf(login)
@@ -3262,7 +3256,7 @@ class WalletClient private constructor(
         } while (walletId != activeWalletIdOf(login))
         applyRenewedCredential(
             login = login,
-            signIn = SignInCompletion(auth, sentAt, lifetimeSeconds),
+            signIn = signIn,
             sessionAuth = OMSWalletGuestSessionAuth,
             change = SessionChange.ExpiryUpdated,
         )
