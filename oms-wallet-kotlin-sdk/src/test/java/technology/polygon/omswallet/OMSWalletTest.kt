@@ -104,17 +104,17 @@ class OMSWalletTest {
 
     @Test
     fun constructorRejectsInvalidPublishableKeys() {
-        val expected = "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard"
-        val secret = "$expected, got a secret key. Secret keys belong on a server only."
+        val expected = "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard."
+        val secret = "Invalid publishableKey: got a secret key. Secret keys belong on a server only."
         val cases =
             listOf(
-                "" to "$expected.",
-                "   " to "$expected.",
-                " pk_sdbx_project_key" to "$expected.",
-                "pk_sdbx_project_key\n" to "$expected.",
-                "pk_sdbx_pro ject_key" to "$expected.",
-                "pk_test_sdbx_project_key" to "$expected.",
-                "pk_sdbx_project" to "$expected.",
+                "" to expected,
+                "   " to expected,
+                " pk_sdbx_project_key" to expected,
+                "pk_sdbx_project_key\n" to expected,
+                "pk_sdbx_pro ject_key" to expected,
+                "pk_test_sdbx_project_key" to expected,
+                "pk_sdbx_project" to expected,
                 "sk_live_project_key" to secret,
                 " sk_live_project_key\n" to secret,
             )

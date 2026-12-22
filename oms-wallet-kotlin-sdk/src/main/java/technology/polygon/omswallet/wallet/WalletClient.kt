@@ -4653,7 +4653,8 @@ class WalletClient private constructor(
                         retryable = false,
                         message =
                             if (selectFeeOption === FeeOptionSelector.firstAvailable) {
-                                "The wallet cannot pay any of the offered fee options. Nothing was sent."
+                                "No offered fee option is covered by the balance found for this wallet. Nothing was sent. " +
+                                    "If the wallet has funds, try again."
                             } else {
                                 "No fee option was selected. Nothing was sent."
                             },

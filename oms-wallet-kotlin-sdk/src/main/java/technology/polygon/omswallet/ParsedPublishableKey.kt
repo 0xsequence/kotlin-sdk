@@ -26,7 +26,7 @@ internal data class ParsedPublishableKey(
  */
 internal fun parsePublishableKey(publishableKey: String): ParsedPublishableKey {
     if (publishableKey.trimStart().startsWith("sk_")) {
-        throw invalidPublishableKey(", got a secret key. Secret keys belong on a server only.")
+        throw OMSWalletValidationException(message = "Invalid publishableKey: got a secret key. Secret keys belong on a server only.")
     }
     if (publishableKey.any { it.isWhitespace() }) throw invalidPublishableKey()
     val route =
@@ -96,7 +96,5 @@ private val publishableKeyRoutes =
         PublishableKeyRoute("pk_live_", "https://api.polygon.technology", productionWalletImportPcr0s, productionEndorsement),
     )
 
-private fun invalidPublishableKey(detail: String = "."): OMSWalletValidationException =
-    OMSWalletValidationException(
-        message = "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard$detail",
-    )
+private fun invalidPublishableKey(): OMSWalletValidationException =
+    OMSWalletValidationException(message = "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard.")

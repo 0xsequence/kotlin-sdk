@@ -1479,7 +1479,8 @@ fun interface FeeOptionSelector {
     companion object {
         /**
          * Selects the first fee option whose available raw balance covers the
-         * quoted fee value. Returns null when no option has sufficient balance.
+         * quoted fee value. Returns null when no option has sufficient balance, including when the
+         * balance lookup failed.
          */
         val firstAvailable: FeeOptionSelector
     }

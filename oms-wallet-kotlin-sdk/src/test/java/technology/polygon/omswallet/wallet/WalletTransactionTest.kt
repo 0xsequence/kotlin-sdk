@@ -669,7 +669,10 @@ class WalletTransactionTest {
 
             assertTrue(error is OMSWalletException)
             assertEquals(OMSWalletErrorCode.FeeOptionNotSelected, (error as OMSWalletException).code)
-            assertEquals("The wallet cannot pay any of the offered fee options. Nothing was sent.", error.message)
+            assertEquals(
+                "No offered fee option is covered by the balance found for this wallet. Nothing was sent. If the wallet has funds, try again.",
+                error.message,
+            )
             assertEquals(false, error.retryable)
             assertNull(error.txnId)
             assertEquals(2, server.requestCount)
