@@ -1733,7 +1733,7 @@ class PublicErrorContractsTest {
 
     private fun createIndexerClient(transport: OMSWalletHttpClient = OMSWalletHttpClient()): IndexerClient =
         IndexerClient.create(
-            publishableKey = "test-publishable-key",
+            publishableKey = { "test-publishable-key" },
             environment = server.environment(),
             transport = transport,
         )

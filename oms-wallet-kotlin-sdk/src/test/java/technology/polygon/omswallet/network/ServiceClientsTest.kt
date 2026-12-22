@@ -75,7 +75,7 @@ class ServiceClientsTest {
                         chain.proceed(chain.request())
                     }.build()
             val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient(okHttpClient))
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient(okHttpClient))
 
             runCatching { client.getTronBalances(walletAddress = "TWallet", networks = listOf(TronNetwork.Nile)) }
 
@@ -144,7 +144,7 @@ class ServiceClientsTest {
 
             val environment =
                 server.environment()
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getBalances(
@@ -199,7 +199,7 @@ class ServiceClientsTest {
                     indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
                     solanaIndexerGatewayUrl = server.url("/v1/SolanaIndexerGateway/").toString(),
                 )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val result =
                 client.getSolanaBalances(
@@ -281,7 +281,7 @@ class ServiceClientsTest {
                 }
                 """.trimIndent(),
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val result =
                 client.getTronBalances(
@@ -350,7 +350,7 @@ class ServiceClientsTest {
     fun getTronBalancesDefaultsToMainnetAndNile() =
         runBlocking {
             server.enqueueJson("""{"balances":[],"errors":[]}""")
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val result = client.getTronBalances(walletAddress = TRON_WALLET)
             val request = requireNotNull(server.takeRequest())
@@ -370,7 +370,7 @@ class ServiceClientsTest {
             server.enqueueJson(
                 """{"balances":[{"network":"tron:shasta","accountAddress":"$TRON_WALLET","assetType":"native","name":"Tron","symbol":"TRX","decimals":6,"balance":"1","formattedBalance":"0.000001","verificationStatus":"unknown","verificationSource":"none"}],"errors":[]}""",
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val error = runCatching { client.getTronBalances(walletAddress = TRON_WALLET) }.exceptionOrNull()
 
@@ -390,7 +390,7 @@ class ServiceClientsTest {
                     .body("""{"error":"Unavailable","code":1000,"msg":"tron gateway down"}""")
                     .build(),
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val error = runCatching { client.getTronBalances(walletAddress = TRON_WALLET) }.exceptionOrNull()
 
@@ -417,7 +417,7 @@ class ServiceClientsTest {
         runBlocking {
             val environment =
                 server.environment()
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             listOf("", "0x12", "vitalik.eth", "0X" + "1".repeat(40), " 0x" + "1".repeat(40)).forEach { address ->
                 listOf<suspend () -> Any>(
@@ -467,7 +467,7 @@ class ServiceClientsTest {
                 """.trimIndent(),
             )
             val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val balances = client.getBalances(walletAddress = "0x5555555555555555555555555555555555555555")
             val history = client.getTransactionHistory(walletAddress = "0x5555555555555555555555555555555555555555")
@@ -493,7 +493,7 @@ class ServiceClientsTest {
 
             val environment =
                 server.environment()
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getBalances(
@@ -517,7 +517,7 @@ class ServiceClientsTest {
             )
             val environment =
                 server.environment()
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response: BalancesResult =
                 client.getBalances(
@@ -569,6 +569,36 @@ class ServiceClientsTest {
         )
 
     @Test
+    fun getBalancesRejectsAQuotedNumber() =
+        assertRejectsBalances(
+            """{"page":{"page":"0","pageSize":40,"more":false},"nativeBalances":[],"balances":[]}""",
+        )
+
+    @Test
+    fun getBalancesRejectsAQuotedBoolean() =
+        assertRejectsBalances(
+            """{"page":{"page":0,"pageSize":40,"more":"false"},"nativeBalances":[],"balances":[]}""",
+        )
+
+    @Test
+    fun getSolanaBalancesRejectsAnUnknownEnumValue() =
+        assertRejectsPayload(
+            """{"balances":[{"network":"solana:devnet","accountAddress":"owner","assetType":"native","name":"Solana","symbol":"SOL","decimals":9,"balance":"1","formattedBalance":"0.000000001","verificationStatus":"trusted","verificationSource":"none"}],"errors":[]}""",
+            OMSWalletOperation.IndexerGetSolanaBalances,
+        ) {
+            getSolanaBalances(walletAddress = "owner")
+        }
+
+    @Test
+    fun getTronBalancesRejectsAnUnknownEnumValue() =
+        assertRejectsPayload(
+            """{"balances":[{"network":"tron:nile","accountAddress":"owner","assetType":"fungible-token","contractAddress":"token","tokenStandard":"trc10","name":"Token","symbol":"TKN","decimals":6,"balance":"1","formattedBalance":"0.000001","verificationStatus":"unknown","verificationSource":"none"}],"errors":[]}""",
+            OMSWalletOperation.IndexerGetTronBalances,
+        ) {
+            getTronBalances(walletAddress = "owner")
+        }
+
+    @Test
     fun getTransactionHistoryRejectsMissingTransfers() =
         assertRejectsHistory(
             """{"transactions":[{"chainId":137,"results":[{"txnHash":"0xtxn","blockNumber":1,"blockHash":"0xblock","chainId":137,"timestamp":"2026-01-01T00:00:00Z"}]}]}""",
@@ -602,7 +632,7 @@ class ServiceClientsTest {
         request: suspend IndexerClient.() -> Unit,
     ) = runBlocking {
         server.enqueueJson(payload)
-        val client = IndexerClient.create("test-publishable-key", server.environment(), OMSWalletHttpClient())
+        val client = IndexerClient.create({ "test-publishable-key" }, server.environment(), OMSWalletHttpClient())
 
         val error = runCatching { client.request() }.exceptionOrNull()
 
@@ -651,7 +681,7 @@ class ServiceClientsTest {
 
             val environment =
                 server.environment()
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getTransactionHistory(
