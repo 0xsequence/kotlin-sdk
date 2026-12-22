@@ -219,7 +219,7 @@ internal fun WalletClient.applyRenewedCredential(
         if (active == null || login.grant?.auth !is OMSWalletGuestSessionAuth) throw SessionChangedException()
         val renewed = Grant(signIn.auth.credential.expiresAt, sessionAuth, signIn.expiryBounds())
         try {
-            holder.save(
+            holder.update(
                 active.snapshot().copy(expiresAt = renewed.expiresAt, auth = renewed.auth, expiryBounds = renewed.expiryBounds),
             )
         } catch (throwable: Throwable) {

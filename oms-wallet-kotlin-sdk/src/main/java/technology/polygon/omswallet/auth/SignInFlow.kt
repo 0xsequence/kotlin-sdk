@@ -13,9 +13,9 @@ import technology.polygon.omswallet.session.Grant
 import technology.polygon.omswallet.session.KeySlot
 import technology.polygon.omswallet.session.Login
 import technology.polygon.omswallet.session.OMSWalletSessionExpiryBounds
-import technology.polygon.omswallet.session.SessionEnd
 import technology.polygon.omswallet.session.SessionOwner
 import technology.polygon.omswallet.session.SessionState
+import technology.polygon.omswallet.session.endIfCurrent
 import technology.polygon.omswallet.session.endSessionLocked
 import technology.polygon.omswallet.session.markCredentialReadLocked
 import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
@@ -54,7 +54,7 @@ internal fun WalletClient.beginSignIn(
 /** Ends a sign-in that failed, unless it has since been replaced or has a wallet. */
 internal fun WalletClient.endFailedSignIn(login: Login) {
     holder.locked {
-        if (holder.state.login === login && holder.state !is SessionState.Active) holder.end(SessionEnd.Cleared)
+        if (holder.state.login === login && holder.state !is SessionState.Active) endIfCurrent(holder.state)
     }
 }
 

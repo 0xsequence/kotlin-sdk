@@ -8,6 +8,7 @@ import technology.polygon.omswallet.session.Login
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.session.SessionEnd
 import technology.polygon.omswallet.session.SessionState
+import technology.polygon.omswallet.session.endOf
 import technology.polygon.omswallet.session.endSessionLocked
 import technology.polygon.omswallet.session.existingKeyId
 import technology.polygon.omswallet.session.hasPassedLifetimeCap
@@ -37,7 +38,7 @@ internal fun WalletClient.restorePersistedSession(): Boolean {
     val isActive =
         holder.locked {
             if (runtime.initialized) return@locked holder.state is SessionState.Active
-            if (runtime.initializationCleanupPending) {
+            if (runtime.pendingDiscard != null) {
                 finishInvalidSessionCleanupLocked()
                 return@locked false
             }
@@ -45,7 +46,7 @@ internal fun WalletClient.restorePersistedSession(): Boolean {
                 try {
                     holder.storedSnapshot()
                 } catch (throwable: InvalidSessionMetadataException) {
-                    discardInvalidSessionLocked(slot = null)
+                    discardInvalidSessionLocked(login = null)
                     return@locked false
                 } catch (throwable: Throwable) {
                     throw restoreFailure(throwable)
@@ -84,7 +85,9 @@ internal fun WalletClient.restorePersistedSession(): Boolean {
                 snapshot.signerKeyType != key.signingAlgorithm ||
                 existingKeyId != snapshot.signerAddress
             ) {
-                discardInvalidSessionLocked(login.slot)
+                // A fresh Login without a grant: never verified here, so a guest key, the only way
+                // back to the guest's wallets, is kept.
+                discardInvalidSessionLocked(Login(login.slot).also { it.keyId = login.keyId })
                 return@locked false
             }
             holder.forgetExpiry()
@@ -104,18 +107,17 @@ internal fun WalletClient.restorePersistedSession(): Boolean {
 internal fun WalletClient.restoreFailure(cause: Throwable) =
     OMSWalletStorageException(message = "Failed to restore wallet session", cause = cause)
 
-/** Ends the sign-in of a stored record that cannot be restored, whose key slot is [slot] if it was read. */
-internal fun WalletClient.discardInvalidSessionLocked(slot: KeySlot?) {
-    runtime.initializationCleanupPending = true
-    // It was never verified here, so a guest key, the only way back to the guest's wallets, is kept.
-    slot?.let { holder.install(SessionState.SigningIn(Login(it))) }
+/** Ends the sign-in of a stored record that cannot be restored; [login] is null for an unreadable one. */
+internal fun WalletClient.discardInvalidSessionLocked(login: Login?) {
+    runtime.pendingDiscard = login?.let(SessionState::SigningIn) ?: SessionState.SignedOut
     finishInvalidSessionCleanupLocked()
 }
 
 /** A failed cleanup is retried by the next client of the scope. */
 internal fun WalletClient.finishInvalidSessionCleanupLocked() {
-    endSessionLocked()
-    runtime.initializationCleanupPending = false
+    val discarded = holder.install(checkNotNull(runtime.pendingDiscard))
+    endSessionLocked(how = endOf(discarded.login))
+    runtime.pendingDiscard = null
     runtime.initialized = true
 }
 

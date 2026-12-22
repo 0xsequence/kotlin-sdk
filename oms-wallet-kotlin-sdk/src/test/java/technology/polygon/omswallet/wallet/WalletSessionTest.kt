@@ -17,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -495,10 +496,12 @@ class WalletSessionTest {
     fun expiredSessionKeepsAKeyANewerSignInStoredWhileItsReadWasInFlight() {
         // Another sign-in replaces the shared key while this session's expiry read is at WaaS.
         val signer = ReplaceableCredentialSigner()
+        val redirects = InMemoryOidcRedirectAuthStore()
         server.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    signer.replaceKey("0x04" + "22".repeat(64))
+                    signer.replaceKey(NEWER_KEY)
+                    redirects.pending = newerRedirect()
                     return errorResponse(400, "KeyExpired", 7203)
                 }
             }
@@ -512,6 +515,7 @@ class WalletSessionTest {
                 projectId = "test-project-id",
                 environment = server.environment(),
                 sessionStore = InMemorySessionStore(snapshot),
+                oidcRedirectAuthStore = redirects,
                 credentialSigner = signer,
                 sessionExpiryScheduler = scheduler,
                 credentialRefreshLauncher = ImmediateCredentialRefreshLauncher,
@@ -525,8 +529,185 @@ class WalletSessionTest {
 
         assertNull(client.snapshotSession())
         assertEquals(listOf("Expired"), changes.kinds)
-        assertEquals("0x04" + "22".repeat(64), signer.existingCredentialId())
+        assertEquals(NEWER_KEY, signer.existingCredentialId())
         assertEquals(0, signer.clearCalls)
+        assertEquals(newerRedirect(), redirects.pending)
+    }
+
+    @Test
+    fun aSessionWhoseKeyAnotherSignInReplacedKeepsWhatThatSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            val client = shared.client()
+            client.restoreSession(activeSessionSnapshot())
+            val changes = client.recordSessionChanges()
+            shared.signInElsewhere()
+
+            val error = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.SessionMissing, (error as OMSWalletException).code)
+            assertEquals(listOf("SignedOut"), changes.kinds)
+            assertNull(client.snapshotSession())
+            shared.assertNewerSignInIsUntouched()
+        }
+
+    @Test
+    fun aRenewalNeitherOverwritesAnotherSignInsRecordNorRecreatesADeletedOne() {
+        for (deleted in listOf(false, true)) {
+            val shared = SharedSignInState(expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z"))
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        shared.signInElsewhere()
+                        if (deleted) shared.store.clear()
+                        return MockResponse.Builder().body(getCredentialResponseBody("2026-01-11T00:02:00Z")).build()
+                    }
+                }
+            val scheduler = RecordingSessionExpiryScheduler()
+            var currentTime = epochMillis("2026-01-01T00:00:00Z")
+            val client = shared.client(scheduler) { currentTime }
+            client.restoreSession(expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z"))
+
+            currentTime = epochMillis("2026-01-01T00:02:00Z")
+            scheduler.scheduledTasks.single().action()
+
+            assertEquals("2026-01-11T00:02:00Z", client.session?.expiresAt)
+            assertEquals(if (deleted) null else newerRecord(), shared.store.snapshot)
+        }
+    }
+
+    @Test
+    fun aWalletSwitchLeavesARecordAnotherSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        shared.signInElsewhere()
+                        return MockResponse
+                            .Builder()
+                            .body(
+                                walletResponseBody("wallet-def", "0xdef0000000000000000000000000000000000000"),
+                            ).build()
+                    }
+                }
+            val client = shared.client()
+            client.restoreSession(activeSessionSnapshot())
+
+            client.useWallet("wallet-def")
+
+            assertEquals("wallet-def", client.activeWallet?.id)
+            assertEquals(newerRecord(), shared.store.snapshot)
+        }
+
+    @Test
+    fun aFailedSignInKeepsWhatANewerSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(snapshot = null)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.target) {
+                            WaasApi.CommitVerifier.urlPath -> {
+                                MockResponse.Builder().body("""{"verifier":"v","loginHint":"","challenge":""}""").build()
+                            }
+
+                            WaasApi.CompleteAuth.urlPath -> {
+                                val body =
+                                    completeAuthResponseBody(
+                                        wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")),
+                                    )
+                                MockResponse.Builder().body(body).build()
+                            }
+
+                            else -> {
+                                shared.signInElsewhere()
+                                errorResponse(500, "Internal", 7500)
+                            }
+                        }
+                }
+            val client = shared.client()
+
+            val error =
+                runCatching {
+                    client.signInWithOidcIdToken(
+                        idToken = fakeJwt(exp = 1910000100L),
+                        issuer = "https://accounts.google.com",
+                        audience = "demo-web-client-id",
+                    )
+                }.exceptionOrNull()
+
+            assertTrue(error is OMSWalletException)
+            shared.assertNewerSignInIsUntouched()
+        }
+
+    @Test
+    fun aRestoreThatDiscardsARecordKeepsTheKeyAnotherSignInStored() {
+        // A failed cleanup is retried by the next restore, which still has to know whose key to delete.
+        for (clearFailures in listOf(0, 1)) {
+            val shared = SharedSignInState(activeSessionSnapshot(), clearFailures)
+            shared.signer.replaceKey(NEWER_KEY)
+            shared.redirects.pending = newerRedirect()
+
+            if (clearFailures > 0) {
+                assertThrows(OMSWalletStorageException::class.java) { shared.client().restorePersistedSession() }
+            }
+            assertEquals(false, shared.client().restorePersistedSession())
+
+            assertNull(shared.store.load())
+            assertEquals(NEWER_KEY, shared.signer.existingCredentialId())
+            assertEquals(0, shared.signer.clearCalls)
+            assertEquals(newerRedirect(), shared.redirects.pending)
+        }
+    }
+
+    /** The key and stores one app shares, which another of its clients or processes can sign in over. */
+    private inner class SharedSignInState(
+        snapshot: OMSWalletSessionSnapshot?,
+        private var clearFailures: Int = 0,
+    ) {
+        val signer = ReplaceableCredentialSigner()
+        val redirects = InMemoryOidcRedirectAuthStore()
+        val store = InMemorySessionStore(snapshot)
+        private val sessionStore =
+            object : OMSWalletSessionMetadataStore by store {
+                override fun clear() {
+                    check(clearFailures-- <= 0) { "clear failed" }
+                    store.clear()
+                }
+            }
+        private val scope = "shared-sign-in-" + System.identityHashCode(this)
+
+        fun client(
+            scheduler: RecordingSessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            now: () -> Long = System::currentTimeMillis,
+        ): WalletClient =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                sessionStore = sessionStore,
+                oidcRedirectAuthStore = redirects,
+                credentialSigner = signer,
+                sessionExpiryScheduler = scheduler,
+                credentialRefreshLauncher = ImmediateCredentialRefreshLauncher,
+                now = now,
+                projectScopeKey = scope,
+            )
+
+        fun signInElsewhere() {
+            signer.replaceKey(NEWER_KEY)
+            store.snapshot = newerRecord()
+            redirects.pending = newerRedirect()
+        }
+
+        fun assertNewerSignInIsUntouched() {
+            assertEquals(NEWER_KEY, signer.existingCredentialId())
+            assertEquals(0, signer.clearsAfterReplacement)
+            assertEquals(newerRecord(), store.snapshot)
+            assertEquals(newerRedirect(), redirects.pending)
+        }
     }
 
     @Test
@@ -2697,6 +2878,14 @@ private fun expiringSnapshot(
         expiryBounds = expiryBounds,
     )
 
+private val NEWER_KEY = "0x04" + "22".repeat(64)
+
+/** What a newer sign-in of the same app stored. */
+private fun newerRecord(): OMSWalletSessionSnapshot =
+    activeSessionSnapshot().copy(signerAddress = NEWER_KEY, wallet = testWallet("wallet-newer", "0xnewer"))
+
+private fun newerRedirect(): PendingOidcRedirectAuth = pendingOidcRedirectAuthFixture().copy(signerAddress = NEWER_KEY)
+
 private fun getCredentialResponseBody(expiresAt: String): String =
     WebRpcJson.encodeToString(WaasApi.GetCredential.Response(credentialFixture().copy(expiresAt = expiresAt)))
 
@@ -2881,8 +3070,13 @@ private class ReplaceableCredentialSigner : CredentialSigner {
     var clearCalls: Int = 0
         private set
 
+    @Volatile
+    var clearsAfterReplacement: Int = 0
+        private set
+
     fun replaceKey(credentialId: String) {
         key = credentialId
+        clearsAfterReplacement = 0
     }
 
     override fun credentialId(): String = key ?: TEST_CREDENTIAL_ID.also { key = it }
@@ -2897,6 +3091,7 @@ private class ReplaceableCredentialSigner : CredentialSigner {
 
     override fun clear() {
         clearCalls += 1
+        clearsAfterReplacement += 1
         key = null
     }
 }

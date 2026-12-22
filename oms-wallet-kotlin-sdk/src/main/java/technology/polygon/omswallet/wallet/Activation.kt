@@ -196,11 +196,12 @@ internal fun WalletClient.persistSelectedWallet(
     login: Login,
     wallet: Wallet,
 ): WalletActivationResult {
+    val switching = holder.state is SessionState.Active
     val active = holder.install(SessionState.Active(login, wallet))
     try {
         holder.forgetExpiry()
         try {
-            holder.save(active.snapshot())
+            if (switching) holder.update(active.snapshot()) else holder.save(active.snapshot())
         } catch (throwable: Throwable) {
             throw OMSWalletStorageException(
                 message = "Failed to persist wallet session",

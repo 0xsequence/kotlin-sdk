@@ -60,6 +60,11 @@ belongs to the session: a wallet operation keeps the state it was called in, and
 a guest upgrade keeps the `Login`. `install` is the only way into a state and
 `end` the only way out of a sign-in.
 
+Another client or process can sign in with the same key and stores. A sign-in the
+SDK ends after its key was replaced, or ends as expired, deletes only what still
+names its own key, and an update to a session never recreates a deleted record or
+overwrites another sign-in's.
+
 ## Credential Refresh
 
 `renew` (`session/Renewal.kt`) is the only refresh primitive. One `GetCredential`

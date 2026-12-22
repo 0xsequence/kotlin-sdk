@@ -340,7 +340,7 @@ internal suspend fun WalletClient.requestCredentialExpiry(
         login.grant = grant.copy(expiresAt = expiresAt)
         if (state is SessionState.Active) {
             try {
-                holder.save(state.snapshot())
+                holder.update(state.snapshot())
             } catch (_: Throwable) {
                 // The in-memory expiry is still current; the next refresh persists it again.
             }

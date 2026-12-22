@@ -37,8 +37,11 @@ internal fun WalletClient.signingCredentialId(owner: SessionOwner): String {
 internal fun WalletClient.existingKeyId(slot: KeySlot): String? = runCatching { holder.key(slot).existingCredentialId() }.getOrNull()
 
 /** Ends the current sign-in and deletes its record, failing when a part of it could not be deleted. */
-internal fun WalletClient.endSessionLocked(operation: OMSWalletOperation? = null) {
-    holder.end(SessionEnd.Cleared)?.let { failure ->
+internal fun WalletClient.endSessionLocked(
+    operation: OMSWalletOperation? = null,
+    how: SessionEnd = SessionEnd.Cleared,
+) {
+    holder.end(how)?.let { failure ->
         throw OMSWalletStorageException(
             operation = operation,
             message = "Failed to clear all wallet session data",
@@ -50,8 +53,14 @@ internal fun WalletClient.endSessionLocked(operation: OMSWalletOperation? = null
 /** Ends the sign-in of [owner] if it is still the current one, ignoring what cannot be cleaned up. */
 internal fun WalletClient.endIfCurrent(owner: SessionOwner) {
     holder.locked {
-        if (holder.isCurrent(owner)) holder.end(SessionEnd.Cleared)
+        if (holder.isCurrent(owner)) holder.end(endOf(holder.state.login))
     }
+}
+
+/** How the SDK ends [login] by itself: what replaced a key the signer no longer holds is left alone. */
+internal fun WalletClient.endOf(login: Login?): SessionEnd {
+    val keyId = login?.keyId ?: return SessionEnd.Cleared
+    return if (existingKeyId(login.slot) == keyId) SessionEnd.Cleared else SessionEnd.Replaced
 }
 
 internal suspend fun WalletClient.requireActiveWalletSession(
@@ -101,8 +110,8 @@ internal fun WalletClient.requireActiveCredentialLocked(state: SessionState) {
  * Ends a session whose signer no longer holds its key and throws. It ended on its own when its
  * stored record is still its own while the signer holds no key (an expiry or a rejection elsewhere
  * cleared the key) or its expiry passed: it ends as expired, keeping the record, and throws
- * `SessionExpired`. Otherwise another sign-in replaced its key: it is cleared and throws
- * `SessionMissing`.
+ * `SessionExpired`. Otherwise another sign-in replaced its key: what still names the old key is
+ * deleted and it throws `SessionMissing`.
  */
 internal fun WalletClient.endSessionWithMismatchedSignerLocked(
     state: SessionState,

@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import technology.polygon.omswallet.OMSWalletAttestationPolicy
 import technology.polygon.omswallet.session.SessionHolder
+import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.waas.KeyQueue
 import java.util.Timer
 import java.util.TimerTask
@@ -36,7 +37,9 @@ internal class WalletScopeRuntime(
     var publishableKey: String = publishableKey
 
     var initialized = false
-    var initializationCleanupPending = false
+
+    /** The state still to be ended for a stored record that cannot be restored, until that succeeds. */
+    var pendingDiscard: SessionState? = null
 
     /** Held by the one guest sign-in or guest link that is running. */
     val guestKeyMutex = Mutex()

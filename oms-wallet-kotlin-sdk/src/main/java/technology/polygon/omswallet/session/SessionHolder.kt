@@ -12,10 +12,13 @@ import technology.polygon.omswallet.wallet.SessionChangeDispatcher
 
 /** How a sign-in ends. */
 internal sealed interface SessionEnd {
-    /** Signed out, replaced, failed, invalid, or its key replaced: the record is deleted. */
+    /** Signed out, superseded, failed or invalid: the record, pending redirect and key are deleted. */
     data object Cleared : SessionEnd
 
-    /** Its credential ended: the record stays, and only this sign-in's key is deleted. */
+    /** Another sign-in replaced its key: only what still names this sign-in's key is deleted. */
+    data object Replaced : SessionEnd
+
+    /** Its credential ended: the record stays; only this sign-in's redirect and key are deleted. */
     class Expired(
         val session: OMSWalletExpiredSession?,
     ) : SessionEnd
@@ -123,11 +126,17 @@ internal class SessionHolder(
             }
         }
 
-        if (how is SessionEnd.Cleared) attempt { sessionStore?.clear() }
-        attempt { oidcRedirectAuthStore?.clear() }
-        attempt { releaseKey(ending, ownOnly = how is SessionEnd.Expired) }
+        // Only Cleared deletes whatever is there; another sign-in may have stored since.
+        val ownOnly = how != SessionEnd.Cleared
+
+        fun isOwn(signerAddress: String?) = signerAddress != null && signerAddress == ending?.keyId
+        if (how !is SessionEnd.Expired) {
+            attempt { if (!ownOnly || isOwn(sessionStore?.load()?.signerAddress)) sessionStore?.clear() }
+        }
+        attempt { if (!ownOnly || isOwn(oidcRedirectAuthStore?.load()?.signerAddress)) oidcRedirectAuthStore?.clear() }
+        attempt { releaseKey(ending, ownOnly) }
         when (how) {
-            SessionEnd.Cleared -> {
+            SessionEnd.Cleared, SessionEnd.Replaced -> {
                 forgetExpiry()
                 publish(SessionChange.SignedOut)
             }
@@ -161,6 +170,11 @@ internal class SessionHolder(
     /** Stores [snapshot] as the current sign-in's record. */
     fun save(snapshot: OMSWalletSessionSnapshot) {
         sessionStore?.save(snapshot.copy(guestSigner = state.login?.slot == KeySlot.Guest))
+    }
+
+    /** Rewrites the current sign-in's record; one deleted or stored by another sign-in is left alone. */
+    fun update(snapshot: OMSWalletSessionSnapshot) {
+        if (sessionStore?.load()?.signerAddress == state.login?.keyId) save(snapshot)
     }
 
     fun onSessionChange(listener: (OMSWalletSessionChangeEvent) -> Unit): () -> Unit {
