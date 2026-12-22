@@ -18,6 +18,7 @@ import technology.polygon.omswallet.internal.generated.waas.decodeWebRpcError
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
+import technology.polygon.omswallet.session.SessionOwner
 import technology.polygon.omswallet.wallet.AttestationEndorsement
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletImportBase64
@@ -63,17 +64,17 @@ internal class WaasTransport(
     private val environment: OMSWalletEnvironment,
     private val transport: OMSWalletHttpClient,
     private val authorizeSignedRequest: (
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         allowCredentialCreation: Boolean,
         endpoint: String,
         body: String,
     ) -> SignedRequestAuthorization,
     /** Returns whether the session continues after its credential was rejected. */
     private val onSessionCredentialRejected: (credentialId: String) -> Boolean,
-    private val onSessionCredentialAccepted: (requiredSessionRevision: Long) -> Unit,
-    private val onSessionCredentialUnauthorized: (requiredSessionRevision: Long) -> Unit,
+    private val onSessionCredentialAccepted: (owner: SessionOwner) -> Unit,
+    private val onSessionCredentialUnauthorized: (owner: SessionOwner) -> Unit,
     private val keyQueue: KeyQueue,
-    private val signingCredentialId: () -> String,
+    private val signingCredentialId: (owner: SessionOwner) -> String,
     private val attestation: WaasAttestationCheck?,
     private val signedRequestTimeoutMillis: Long,
 ) {
@@ -99,40 +100,40 @@ internal class WaasTransport(
 
     /** A [deadline] that started before the request, such as an awaited refresh's, bounds it too. */
     fun signed(
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         allowCredentialCreation: Boolean = false,
         deadline: SignedRequestDeadline? = null,
-    ): WaasClient = client(requiredSessionRevision, allowCredentialCreation, attestation = null, deadline = deadline)
+    ): WaasClient = client(owner, allowCredentialCreation, attestation = null, deadline = deadline)
 
     /**
      * Calls whose answers are verified against an enclave attestation that binds the signature header
      * (user-data version 2), as sign-in requires. A client without an attestation check refuses them.
      */
     fun attested(
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         allowCredentialCreation: Boolean = false,
     ): WaasClient =
         client(
-            requiredSessionRevision,
+            owner,
             allowCredentialCreation,
             attestation
                 ?: throw OMSWalletAttestationException(message = "WaaS attestation is not configured for this client"),
         )
 
     private fun client(
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         allowCredentialCreation: Boolean,
         attestation: WaasAttestationCheck?,
         deadline: SignedRequestDeadline? = null,
     ): WaasClient =
         WaasClient(
             baseUrl = environment.walletApiBaseUrl(),
-            transport = signedTransport(requiredSessionRevision, allowCredentialCreation, attestation, deadline),
+            transport = signedTransport(owner, allowCredentialCreation, attestation, deadline),
         )
 
     /** A non-null [attestation] sends a fresh nonce and verifies the answer against it. */
     private fun signedTransport(
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         allowCredentialCreation: Boolean,
         attestation: WaasAttestationCheck?,
         callerDeadline: SignedRequestDeadline?,
@@ -141,13 +142,13 @@ internal class WaasTransport(
             val endpoint = resolveEndpoint(path)
             val requestPath = WaasApi.basePath + endpoint
             val deadline = callerDeadline ?: SignedRequestDeadline(signedRequestTimeoutMillis)
-            queuedSignedRequest(requiredSessionRevision, endpoint, deadline) {
+            queuedSignedRequest(owner, endpoint, deadline) {
                 val signed =
                     resendingRejectedNonce(endpoint) {
                         val authorization =
                             beforeSend {
                                 withContext(Dispatchers.IO) {
-                                    authorizeSignedRequest(requiredSessionRevision, allowCredentialCreation, endpoint, body)
+                                    authorizeSignedRequest(owner, allowCredentialCreation, endpoint, body)
                                 }
                             }
                         val timeoutMillis = deadline.remainingMillisBeforeSend()
@@ -234,7 +235,7 @@ internal class WaasTransport(
      * turn is over so a background refresh can start.
      */
     private suspend fun queuedSignedRequest(
-        requiredSessionRevision: Long,
+        owner: SessionOwner,
         endpoint: String,
         deadline: SignedRequestDeadline,
         block: suspend () -> Pair<WebRpcHttpResponse, SessionCredentialAnswer?>,
@@ -243,11 +244,11 @@ internal class WaasTransport(
             if (endpoint == WaasApi.GetCredential.path) {
                 block()
             } else {
-                keyQueue.inTurn(signingCredentialId(), deadline, block)
+                keyQueue.inTurn(signingCredentialId(owner), deadline, block)
             }
         when (answer) {
-            SessionCredentialAnswer.Accepted -> onSessionCredentialAccepted(requiredSessionRevision)
-            SessionCredentialAnswer.Unauthorized -> onSessionCredentialUnauthorized(requiredSessionRevision)
+            SessionCredentialAnswer.Accepted -> onSessionCredentialAccepted(owner)
+            SessionCredentialAnswer.Unauthorized -> onSessionCredentialUnauthorized(owner)
             null -> Unit
         }
         return response

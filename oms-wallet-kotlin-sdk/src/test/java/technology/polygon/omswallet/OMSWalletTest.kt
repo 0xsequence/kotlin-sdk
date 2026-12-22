@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
-import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.StorageNames
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
@@ -154,7 +153,6 @@ class OMSWalletTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = testEnvironment(),
-                    walletSession = OMSWalletSessionStateMachine(),
                     sessionStore = StubSessionMetadataStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                 ),
@@ -184,7 +182,6 @@ class OMSWalletTest {
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = testEnvironment(),
-                    walletSession = OMSWalletSessionStateMachine(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(),
                 ),

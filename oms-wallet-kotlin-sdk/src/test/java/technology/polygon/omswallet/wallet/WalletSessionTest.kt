@@ -1142,7 +1142,8 @@ class WalletSessionTest {
 
     @Test
     fun pendingWalletSelectionExpiryReportsSessionWithoutWallet() {
-        server.enqueue(errorResponse(400, "KeyExpired", 7203))
+        server.enqueueEmailAuthStart()
+        server.enqueueJson(completeAuthResponseBody(wallets = emptyList(), credentialExpiresAt = "2026-01-01T00:02:00Z"))
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val client =
@@ -1158,14 +1159,10 @@ class WalletSessionTest {
                 now = { currentTime },
             )
         // Authenticated, but the app has not completed manual wallet selection yet.
-        client.restoreSession(
-            OMSWalletSessionSnapshot(
-                signerAddress = TEST_CREDENTIAL_ID,
-                signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                expiresAt = "2026-01-01T00:02:00Z",
-                auth = emailSessionAuth(),
-            ),
-        )
+        runBlocking {
+            client.startEmailAuth("user@example.com")
+            client.completeEmailAuth("123456", walletSelection = WalletSelectionBehavior.Manual)
+        }
         assertNull(client.activeWallet)
         assertNull(client.session)
 
@@ -1389,38 +1386,6 @@ class WalletSessionTest {
         assertNull(client.activeWallet)
         assertNull(client.snapshotSession())
         assertNull(store.snapshot)
-    }
-
-    @Test
-    fun hasPendingSignInIsTrueForInMemoryPendingAuth() {
-        val client =
-            WalletClient.create(
-                attestationCheck = AcceptingAttestationCheck,
-                publishableKey = "test-publishable-key",
-                projectId = "test-project-id",
-                environment = testEnvironment(),
-                sessionStore = InMemorySessionStore(),
-                credentialSigner = TrackingCredentialSigner(),
-            )
-        client.restoreSession(
-            // Pending auth exposes no wallet or public session even when expiry and auth are present.
-            OMSWalletSessionSnapshot(
-                challenge = "challenge",
-                verifier = "verifier-123",
-                signerAddress = TEST_CREDENTIAL_ID,
-                signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                expiresAt = "2099-01-01T00:00:00Z",
-                auth = emailSessionAuth(),
-            ),
-        )
-
-        assertTrue(client.hasPendingSignIn)
-        assertEquals(
-            TEST_CREDENTIAL_ID,
-            client.signerAddress,
-        )
-        assertNull(client.activeWallet)
-        assertNull(client.session)
     }
 
     @Test
@@ -1670,7 +1635,7 @@ class WalletSessionTest {
             assertTrue(client.restorePersistedSession())
             assertTrue(scheduler.scheduledTasks.any { it.delayMillis == MINUTE_MILLIS })
 
-            // The user switches wallets before the restore read's retry runs, which starts a new revision.
+            // The user switches wallets before the restore read's retry runs, which starts a new session state.
             val other = walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")
             waas.activatedWallet = other
             client.useWallet(other.id)
@@ -1951,7 +1916,7 @@ class WalletSessionTest {
         }
 
     /**
-     * Starts signMessage, selects the same wallet again (a new session revision with the same
+     * Starts signMessage, selects the same wallet again (a new session state with the same
      * credential) while WaaS holds the request, then runs [beforeAnswer] and lets WaaS answer.
      */
     private suspend fun WalletClient.signMessageAcrossWalletSwitch(

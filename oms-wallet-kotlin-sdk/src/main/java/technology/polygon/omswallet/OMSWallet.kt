@@ -5,7 +5,6 @@ import okhttp3.OkHttpClient
 import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
-import technology.polygon.omswallet.session.OMSWalletSessionStateMachine
 import technology.polygon.omswallet.storage.AndroidGuestAccountStore
 import technology.polygon.omswallet.storage.AndroidOidcRedirectAuthStore
 import technology.polygon.omswallet.storage.AndroidSessionMetadataStore
@@ -28,7 +27,6 @@ internal class OMSWalletParts(
     val projectId: String = parsePublishableKey(publishableKey).projectId,
     val environment: OMSWalletEnvironment = parsePublishableKey(publishableKey).environment,
     val okHttpClient: OkHttpClient = OkHttpClient(),
-    val walletSession: OMSWalletSessionStateMachine? = null,
     val sessionStore: OMSWalletSessionMetadataStore? = null,
     val oidcRedirectAuthStore: OidcRedirectAuthStore? = null,
     val credentialSigner: CredentialSigner? = null,
@@ -56,7 +54,6 @@ class OMSWallet private constructor(
             projectId = parts.projectId,
             environment = parts.environment,
             transport = transport,
-            walletSession = parts.walletSession,
             sessionStore = parts.sessionStore,
             oidcRedirectAuthStore = parts.oidcRedirectAuthStore,
             credentialSigner = parts.credentialSigner,

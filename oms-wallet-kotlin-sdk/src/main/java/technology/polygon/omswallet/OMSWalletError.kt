@@ -4,7 +4,7 @@ import kotlinx.coroutines.CancellationException
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
-import technology.polygon.omswallet.session.SessionRevisionChangedException
+import technology.polygon.omswallet.session.SessionChangedException
 import technology.polygon.omswallet.waas.SignedRequestNotSentException
 
 internal const val NO_ACTIVE_SESSION_MESSAGE: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest."
@@ -605,7 +605,7 @@ private fun WebRpcTransportException.sdkFailure(operation: OMSWalletOperation): 
     val failure =
         (cause as? OMSWalletAttestationException)
             ?: (cause as? OMSWalletSessionException)?.takeIf { it.code == OMSWalletErrorCode.SessionExpired }
-            ?: unsent?.takeIf { it is OMSWalletException || it is SessionRevisionChangedException }
+            ?: unsent?.takeIf { it is OMSWalletException || it is SessionChangedException }
     return failure?.toOMSWalletException(operation)
 }
 

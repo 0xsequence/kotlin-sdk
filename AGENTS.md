@@ -194,8 +194,8 @@ result.
   edit it casually. The upstream source of truth is the
   `https://github.com/0xsequence/waas` project; update this generated client
   from upstream as needed.
-- `WalletClient.kt`, `waas/SignedTransport.kt`, `WalletRequestSigner.kt`,
-  `WalletAuthChallenge.kt`, `AndroidKeystoreP256CredentialSigner.kt`,
+- `WalletClient.kt`, `session/SessionState.kt`, `session/SessionHolder.kt`, `waas/SignedTransport.kt`,
+  `WalletRequestSigner.kt`, `WalletAuthChallenge.kt`, `AndroidKeystoreP256CredentialSigner.kt`,
   `AndroidSessionMetadataStore.kt`, and `PersistedSessionRecord.kt` handle auth state, credentials, nonces, signing, and
   persisted sessions. Treat behavior changes here as security-sensitive and add regression tests.
 - Wallet auth, signing, access, session, and transaction tests live under

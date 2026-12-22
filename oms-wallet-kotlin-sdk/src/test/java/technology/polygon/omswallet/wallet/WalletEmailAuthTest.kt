@@ -114,6 +114,9 @@ class WalletEmailAuthTest {
             assertEquals(WalletSigningAlgorithm.ECDSA_P256_SHA256, session?.signerKeyType)
             assertNull(store.snapshot)
             assertEquals(0, store.saveCalls)
+            assertTrue(client.hasPendingSignIn)
+            assertNull(client.activeWallet)
+            assertNull(client.session)
         }
 
     @Test

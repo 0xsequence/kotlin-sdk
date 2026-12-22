@@ -50,13 +50,23 @@ and stale expiry paths are coordinated.
 - `signOut()` or a new auth flow clears or replaces stored session metadata,
   which cancels stale expired-session replay.
 
+## Session state
+
+`SessionHolder` is the only writer of a scope's session. The session is one
+`SessionState`: signed out, signing in, choosing a wallet, or active. Each
+sign-in step and wallet switch is a new state object, and one `Login` object
+stands for the sign-in across them, so `===` answers whether an operation still
+belongs to the session: a wallet operation keeps the state it was called in, and
+a guest upgrade keeps the `Login`. `install` is the only way into a state and
+`end` the only way out of a sign-in.
+
 ## Credential Refresh
 
 `refreshSessionCredential` in `WalletClient` is the only refresh primitive.
 Concurrent callers for the same session share one in-flight request, and a
-result is applied only while the session revision that started it is current
-(expiry updates do not bump the revision, so in-flight operations keep their
-ownership). Outcomes:
+result is applied only while the state that started it is current (an expiry
+update keeps the state, so in-flight operations keep their ownership).
+Outcomes:
 
 | Outcome | Cause | Effect |
 |---|---|---|
