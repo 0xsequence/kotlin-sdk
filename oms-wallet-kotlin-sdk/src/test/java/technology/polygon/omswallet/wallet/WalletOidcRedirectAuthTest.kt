@@ -7,7 +7,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +36,9 @@ import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.utils.OMSWalletBase64Url
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class WalletOidcRedirectAuthTest {
     private companion object {
@@ -1145,6 +1151,64 @@ class WalletOidcRedirectAuthTest {
             store.pending = pending.copy(linkWalletIds = listOf("wallet-active"))
             assertFalse(client.handleOidcRedirectLinkCallback(callback))
             assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun twoDeliveriesOfOneCallbackCompleteOneSignIn() =
+        runBlocking {
+            val completionArrived = CountDownLatch(1)
+            val releaseCompletion = CountDownLatch(1)
+            val completions = AtomicInteger()
+            val wallet = walletFixture("wallet-abc", "0xabc0000000000000000000000000000000000000")
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val body =
+                            when (request.target) {
+                                WaasApi.CommitVerifier.urlPath -> {
+                                    """{"verifier":"oidc-verifier-123","challenge":"challenge-123"}"""
+                                }
+
+                                WaasApi.CompleteAuth.urlPath -> {
+                                    completions.incrementAndGet()
+                                    completionArrived.countDown()
+                                    releaseCompletion.await(5, TimeUnit.SECONDS)
+                                    completeAuthResponseBody(wallets = listOf(wallet))
+                                }
+
+                                else -> {
+                                    walletResponseBody(walletId = wallet.id, address = wallet.address)
+                                }
+                            }
+                        return MockResponse
+                            .Builder()
+                            .code(200)
+                            .body(body)
+                            .build()
+                    }
+                }
+            val client = redirectClient(InMemoryOidcRedirectAuthStore())
+            val started =
+                client.startOidcRedirectAuth(
+                    provider =
+                        CustomOidcProviderConfig(
+                            issuer = "https://issuer.example",
+                            clientId = "client-123",
+                            authorizationUrl = "https://issuer.example/oauth/authorize",
+                            providerRedirectUri = "omsclientkotlindemo://auth/callback",
+                        ),
+                )
+            val callback = "omsclientkotlindemo://auth/callback?code=auth-code&state=${started.state}"
+
+            val first = async(Dispatchers.IO) { client.handleOidcRedirectCallback(callback) }
+            assertTrue(completionArrived.await(5, TimeUnit.SECONDS))
+            val second = client.handleOidcRedirectCallback(callback)
+            releaseCompletion.countDown()
+
+            assertEquals(OidcRedirectAuthResult.NoPendingAuth, second)
+            assertTrue(first.await() is OidcRedirectAuthResult.Completed)
+            assertEquals(1, completions.get())
+            assertEquals(wallet.id, client.activeWallet?.id)
         }
 
     @Test

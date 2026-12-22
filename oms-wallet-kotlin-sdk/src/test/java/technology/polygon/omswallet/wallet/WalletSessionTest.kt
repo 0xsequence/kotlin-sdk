@@ -37,6 +37,7 @@ import technology.polygon.omswallet.storage.PersistedSessionRecord
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.io.IOException
 import java.math.BigInteger
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -2433,6 +2434,134 @@ class WalletSessionTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun aRequestQueuedBeforeAWalletSwitchIsNotSent() =
+        runBlocking {
+            val waas = ExpiryTimerWaas(clock = { T0 }, credentialExpiresAt = "2026-01-11T00:00:00Z")
+            server.dispatcher = waas
+            val client = expiryTimerClient(InMemorySessionStore(), RecordingSessionExpiryScheduler()) { T0 }
+            client.signInWithEmail()
+            val switchArrived = CountDownLatch(1)
+            val releaseSwitch = CountDownLatch(1)
+            waas.activatedWallet = walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")
+            waas.onUseWallet = {
+                switchArrived.countDown()
+                releaseSwitch.await(5, TimeUnit.SECONDS)
+            }
+            val before = server.requestCount
+
+            val switch = async(Dispatchers.IO) { client.useWallet("wallet-def") }
+            assertTrue(switchArrived.await(5, TimeUnit.SECONDS))
+            // Undispatched, the call runs until it waits for the switch's turn.
+            val queued =
+                async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+                    runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
+                }
+            releaseSwitch.countDown()
+            switch.await()
+
+            val error = queued.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(before + 1, server.requestCount)
+            assertEquals("wallet-def", client.activeWallet?.id)
+        }
+
+    @Test
+    fun signOutReportsAStorageFailureAndStillSignsOut() {
+        val signer = TrackingCredentialSigner()
+        val store =
+            object : OMSWalletSessionMetadataStore by InMemorySessionStore(activeSessionSnapshot()) {
+                override fun clear() = throw IOException("clear failed")
+            }
+        val client =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = store,
+                credentialSigner = signer,
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            )
+        client.restoreSession(activeSessionSnapshot())
+        val changes = client.recordSessionChanges()
+
+        val error = runCatching { client.signOut() }.exceptionOrNull()
+
+        assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+        assertNull(client.session)
+        assertNull(client.activeWallet)
+        assertFalse(signer.hasCredential())
+        assertEquals(listOf("SignedOut"), changes.kinds)
+    }
+
+    @Test
+    fun aFailedCleanupOfAnInvalidRecordIsRetriedByTheNextClient() {
+        val records = InMemorySessionStore(activeSessionSnapshot().copy(signerAddress = "0xother-credential"))
+        var failures = 1
+        val store =
+            object : OMSWalletSessionMetadataStore by records {
+                override fun clear() {
+                    if (failures-- > 0) throw IOException("clear failed")
+                    records.clear()
+                }
+            }
+        val scope = "invalid-record-${UUID.randomUUID()}"
+
+        fun launch(): WalletClient =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = store,
+                credentialSigner = TrackingCredentialSigner(),
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                projectScopeKey = scope,
+            )
+        val first = launch()
+
+        val error = runCatching { first.restorePersistedSession() }.exceptionOrNull()
+
+        assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+        assertNotNull(records.snapshot)
+        assertFalse(launch().restorePersistedSession())
+        assertNull(records.snapshot)
+    }
+
+    @Test
+    fun operationsWaitingOnOneFailedExpiryReadShareIt() =
+        runBlocking {
+            val readArrived = CountDownLatch(1)
+            val releaseRead = CountDownLatch(1)
+            val reads = AtomicInteger()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        reads.incrementAndGet()
+                        readArrived.countDown()
+                        releaseRead.await(5, TimeUnit.SECONDS)
+                        return errorResponse(500, "InternalError", 5000)
+                    }
+                }
+            val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
+            val client =
+                expiryTimerClient(InMemorySessionStore(snapshot), RecordingSessionExpiryScheduler()) { T0 + MINUTE_MILLIS }
+            client.restoreSession(snapshot)
+
+            suspend fun sign() = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
+            val first = async(Dispatchers.IO) { sign() }
+            assertTrue(readArrived.await(5, TimeUnit.SECONDS))
+            // Undispatched, the call runs until it waits for the read in flight.
+            val second = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { sign() }
+            releaseRead.countDown()
+
+            val codes = listOf(first, second).map { (it.await().exceptionOrNull() as OMSWalletException).code }
+            assertEquals(listOf(OMSWalletErrorCode.RequestFailed, OMSWalletErrorCode.RequestFailed), codes)
+            assertEquals(1, reads.get())
+            assertEquals(snapshot, client.snapshotSession())
+        }
+
     private fun expiryTimerClient(
         store: OMSWalletSessionMetadataStore,
         scheduler: RecordingSessionExpiryScheduler,
@@ -2553,6 +2682,10 @@ private class ExpiryTimerWaas(
     val credentialAnswers = ConcurrentLinkedQueue<MockResponse>()
     val credentialReadTimes = CopyOnWriteArrayList<Long>()
 
+    /** Runs while WaaS handles UseWallet, before it answers. */
+    @Volatile
+    var onUseWallet: () -> Unit = {}
+
     /** Runs while WaaS handles SignMessage, before it answers. */
     @Volatile
     var onSignMessage: () -> Unit = {}
@@ -2572,6 +2705,7 @@ private class ExpiryTimerWaas(
             }
 
             WaasApi.UseWallet.urlPath -> {
+                onUseWallet()
                 okJson(walletResponseBody(walletId = activatedWallet.id, address = activatedWallet.address))
             }
 

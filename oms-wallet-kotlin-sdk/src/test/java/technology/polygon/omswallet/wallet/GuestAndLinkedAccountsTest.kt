@@ -194,6 +194,34 @@ class GuestAndLinkedAccountsTest {
         }
 
     @Test
+    fun aRedirectLinkIsRefusedAfterTheWalletChanged() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("first@example.com")
+            val linking = checkNotNull(client.activeWallet).id
+            val started =
+                client.startOidcRedirectLink(
+                    provider =
+                        CustomOidcProviderConfig(
+                            issuer = "https://issuer.example",
+                            clientId = "client-123",
+                            authorizationUrl = "https://issuer.example/oauth/authorize",
+                            providerRedirectUri = "omsclientkotlindemo://auth/callback",
+                        ),
+                )
+            val state = requireNotNull(queryParams(started.authorizationUrl)["state"])
+            assertNotEquals(linking, client.createWallet(WalletType.Ethereum).wallet.id)
+
+            val error =
+                runCatching {
+                    client.handleOidcRedirectLinkCallback("omsclientkotlindemo://auth/callback?code=code&state=$state")
+                }.exceptionOrNull() as OMSWalletException
+
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(emptyList<FakeWaas.Request>(), waas.requestsOf("LinkAccount"))
+        }
+
+    @Test
     fun aGuestCannotRevokeItsOwnAccess() =
         runBlocking {
             val client = client()
