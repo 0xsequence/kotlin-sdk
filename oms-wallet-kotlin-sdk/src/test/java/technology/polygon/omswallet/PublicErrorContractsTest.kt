@@ -125,7 +125,7 @@ class PublicErrorContractsTest {
     fun aRefusedResponseWithoutAnAttestationDocumentReportsItsHttpStatus() =
         runBlocking {
             val hint =
-                "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+                "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
             val cases =
                 listOf(
                     401 to " (HTTP 401). $hint",
@@ -303,7 +303,7 @@ class PublicErrorContractsTest {
     fun waasErrorMessagesCarryTheReasonAndTheUnauthorizedHint() =
         runBlocking {
             val hint =
-                "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+                "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
             val cases =
                 listOf(
                     Triple(

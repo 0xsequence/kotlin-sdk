@@ -3569,8 +3569,8 @@ class WalletClient private constructor(
      * [walletType] is used again on later guest sign-ins on this device; a new one is created the
      * first time.
      *
-     * The guest key signs in again by itself whenever the session's credential ends, so the session
-     * does not expire. Signing out keeps the guest key and its wallets for the next guest sign-in;
+     * The guest key signs in again by itself when the session's credential ends; the session
+     * expires only if that fails. Signing out keeps the guest key and its wallets for the next guest sign-in;
      * [deleteGuestAccount] discards them. Link an account ([startEmailLink], [linkOidcIdToken],
      * [startOidcRedirectLink]) to keep the wallets beyond this device: the session switches to that
      * account.

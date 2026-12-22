@@ -8,7 +8,7 @@ import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportExcep
 internal const val NO_ACTIVE_SESSION_MESSAGE: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest."
 
 private const val UNAUTHORIZED_HINT: String =
-    "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+    "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
 
 /** WaaS credential and session codes, where a 401 says nothing about the publishable key. */
 private val SESSION_ERROR_CODES: Set<Int> = (7201..7207).toSet() + ErrorKind.STEP_UP_REQUIRED.code

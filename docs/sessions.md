@@ -65,14 +65,13 @@ current expiry once the app is in the foreground (reading counts as use) and the
 so an ended session is noticed at its expiry as long as the device clock is accurate and the app is
 running in the foreground (the timer cannot fire while the app is suspended or not running). When a
 read cannot reach the wallet API, the SDK keeps the session and retries the read while the app is in
-the foreground, at most 15 minutes apart. Wallet API versions without sliding expiry clamp the requested
-lifetime to their 30-day maximum and have no idle timeout, so the default gives a fixed 30-day
-session there.
+the foreground, at most 15 minutes apart.
+
 Pass `sessionLifetimeSeconds` to `startEmailAuth`, `signInWithOidcIdToken`,
 `startOidcRedirectAuth`, or `handleOidcRedirectCallback` to request a different
 value from 1 through `WalletClient.MAX_SESSION_LIFETIME_SECONDS` (`15_552_000`
 seconds, 180 days). Invalid lifetimes are reported as
-`OMSWalletErrorCode.ValidationError`. The lifetime is a ceiling: with sliding expiry, the wallet
+`OMSWalletErrorCode.ValidationError`. The lifetime is a ceiling: the wallet
 API keeps a session alive with use, extending its expiry up to that ceiling.
 
 For email auth, `startEmailAuth` stores `sessionLifetimeSeconds` with the pending OTP attempt and

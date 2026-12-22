@@ -61,7 +61,7 @@ not an error: send methods return it with status `Failed`.
 
 | `OMSWalletErrorCode` | Meaning | Was anything sent? | What to do |
 |---|---|---|---|
-| `HttpError` | The wallet service or a gateway answered with an HTTP error | Sent; refused or unanswered | Retry when `retryable`. For a 401, check the publishable key and allowed origins |
+| `HttpError` | The wallet service or a gateway answered with an HTTP error | Sent; refused or unanswered | Retry when `retryable`. For a 401, check that the publishable key is correct and has no allowed origins |
 | `InvalidResponse` | The answer could not be read or trusted | Sent | Report it; reread state before repeating a write |
 | `RequestFailed` | The request failed; the message carries the reason | Usually sent; a refused transaction was not submitted | Fix the cause in the message; retry when `retryable` |
 | `AuthCommitmentConsumed` | The sign-in or link attempt was already used | Sent; refused | Start sign-in or link again |
