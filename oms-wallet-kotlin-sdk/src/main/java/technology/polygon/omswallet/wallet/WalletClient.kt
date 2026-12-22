@@ -164,7 +164,6 @@ import technology.polygon.omswallet.storage.InvalidSessionMetadataException
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
-import technology.polygon.omswallet.utils.OMSWalletTimestamps
 import technology.polygon.omswallet.utils.formatUnits
 import technology.polygon.omswallet.withHttpStatus
 import java.math.BigInteger
@@ -551,7 +550,7 @@ class WalletClient private constructor(
             sessionExpiryScheduler: SessionExpiryScheduler = TimerSessionExpiryScheduler,
             sessionChangeDispatcher: SessionChangeDispatcher = AndroidMainThreadSessionChangeDispatcher,
             credentialRefreshLauncher: CredentialRefreshLauncher = BackgroundCredentialRefreshLauncher,
-            now: () -> Long = OMSWalletTimestamps::nowMilliseconds,
+            now: () -> Long = System::currentTimeMillis,
             projectScopeKey: String? = null,
             walletImportTrustedPcr0s: Set<String>? = null,
             attestationCheck: WaasAttestationCheck? = null,
@@ -5022,7 +5021,6 @@ private fun typedDataJsonString(typedData: JsonElement): JsonElement =
 
 private data class VerifierCommitment(
     val verifier: String,
-    val loginHint: String?,
     val challenge: String,
 )
 
@@ -6294,7 +6292,6 @@ private class WaasWalletGateway(
     private fun technology.polygon.omswallet.internal.generated.waas.CommitVerifierResponse.toVerifierCommitment(): VerifierCommitment =
         VerifierCommitment(
             verifier = verifier,
-            loginHint = loginHint,
             challenge = challenge,
         )
 
@@ -6307,14 +6304,6 @@ private class WaasWalletGateway(
             identity = identity,
             credential = credential.toWalletCredential(),
         )
-
-    private fun WalletType.toWaas(): WaasWalletType =
-        when (this) {
-            WalletType.Ethereum -> WaasWalletType.Ethereum
-            WalletType.Solana -> WaasWalletType.Solana
-            WalletType.Tron -> WaasWalletType.Tron
-            WalletType.UNKNOWN_DEFAULT -> WaasWalletType.UNKNOWN_DEFAULT
-        }
 
     private fun WalletType.toNetworkFamily(): WaasNetworkFamily =
         when (this) {
@@ -6802,13 +6791,7 @@ private class WaasWalletGateway(
     }
 }
 
-private fun String.toWalletType(): WalletType =
-    when (this) {
-        WalletType.Ethereum.wireValue -> WalletType.Ethereum
-        WalletType.Solana.wireValue -> WalletType.Solana
-        WalletType.Tron.wireValue -> WalletType.Tron
-        else -> WalletType.UNKNOWN_DEFAULT
-    }
+private fun String.toWalletType(): WalletType = WalletType.entries.firstOrNull { it.wireValue == this } ?: WalletType.UNKNOWN_DEFAULT
 
 /** Shape-only `0x` + 40 hex check; EIP-55 checksum casing is not enforced. */
 @JvmSynthetic

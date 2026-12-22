@@ -220,22 +220,16 @@ class IndexerClient private constructor(
     ): SolanaBalancesResult {
         val operation = OMSWalletOperation.IndexerGetSolanaBalances
         val response =
-            postIndexerGatewayJson(
+            postNonEvmBalances(
                 operation = operation,
                 baseUrl = environment.solanaIndexerGatewayUrl,
                 webRpcHeaderValue = solanaIndexerGatewayWebrpcHeaderValue,
-                path = "/GetTokenBalancesDetails",
-                body =
-                    buildJsonObject {
-                        putJsonArray("networks") { networks.forEach { add(it.wireValue) } }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") { add(walletAddress) }
-                            omitNativeBalances?.let { put("omitNativeBalances", it) }
-                            putStringArrayIfNotEmpty("contractWhitelist", mintAddresses)
-                            putStringArrayIfNotEmpty("contractBlacklist", excludedMintAddresses)
-                        }
-                        put("omitMetadata", includeMetadata == false)
-                    }.toString(),
+                networks = networks.map { it.wireValue },
+                walletAddress = walletAddress,
+                includeMetadata = includeMetadata,
+                omitNativeBalances = omitNativeBalances,
+                contractWhitelist = mintAddresses,
+                contractBlacklist = excludedMintAddresses,
             )
         return decodeIndexerResponse(response, operation) { root ->
             SolanaBalancesResult(
@@ -264,22 +258,16 @@ class IndexerClient private constructor(
     ): TronBalancesResult {
         val operation = OMSWalletOperation.IndexerGetTronBalances
         val response =
-            postIndexerGatewayJson(
+            postNonEvmBalances(
                 operation = operation,
                 baseUrl = environment.tronIndexerGatewayUrl,
                 webRpcHeaderValue = tronIndexerGatewayWebrpcHeaderValue,
-                path = "/GetTokenBalancesDetails",
-                body =
-                    buildJsonObject {
-                        putJsonArray("networks") { networks.forEach { add(it.wireValue) } }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") { add(walletAddress) }
-                            omitNativeBalances?.let { put("omitNativeBalances", it) }
-                            putStringArrayIfNotEmpty("contractWhitelist", contractAddresses)
-                            putStringArrayIfNotEmpty("contractBlacklist", excludedContractAddresses)
-                        }
-                        put("omitMetadata", includeMetadata == false)
-                    }.toString(),
+                networks = networks.map { it.wireValue },
+                walletAddress = walletAddress,
+                includeMetadata = includeMetadata,
+                omitNativeBalances = omitNativeBalances,
+                contractWhitelist = contractAddresses,
+                contractBlacklist = excludedContractAddresses,
             )
         return decodeIndexerResponse(response, operation) { root ->
             TronBalancesResult(
@@ -289,6 +277,36 @@ class IndexerClient private constructor(
             )
         }
     }
+
+    /** The request the Solana and Tron gateways share. */
+    private suspend fun postNonEvmBalances(
+        operation: OMSWalletOperation,
+        baseUrl: String,
+        webRpcHeaderValue: String,
+        networks: List<String>,
+        walletAddress: String,
+        includeMetadata: Boolean,
+        omitNativeBalances: Boolean?,
+        contractWhitelist: List<String>,
+        contractBlacklist: List<String>,
+    ): OMSWalletHttpResponse =
+        postIndexerGatewayJson(
+            operation = operation,
+            baseUrl = baseUrl,
+            webRpcHeaderValue = webRpcHeaderValue,
+            path = "/GetTokenBalancesDetails",
+            body =
+                buildJsonObject {
+                    putJsonArray("networks") { networks.forEach { add(it) } }
+                    putJsonObject("filter") {
+                        putJsonArray("accountAddresses") { add(walletAddress) }
+                        omitNativeBalances?.let { put("omitNativeBalances", it) }
+                        putStringArrayIfNotEmpty("contractWhitelist", contractWhitelist)
+                        putStringArrayIfNotEmpty("contractBlacklist", contractBlacklist)
+                    }
+                    put("omitMetadata", !includeMetadata)
+                }.toString(),
+        )
 
     private fun requireWalletAddress(
         walletAddress: String,
@@ -348,6 +366,25 @@ class IndexerClient private constructor(
         return response
     }
 
+    private fun invalidResponse(
+        response: OMSWalletHttpResponse,
+        operation: OMSWalletOperation,
+        message: String,
+        cause: Throwable,
+    ): OMSWalletResponseException =
+        OMSWalletResponseException(
+            operation = operation,
+            status = response.statusCode,
+            upstreamError =
+                OMSWalletUpstreamError(
+                    service = OMSWalletUpstreamService.Indexer,
+                    message = message,
+                    status = response.statusCode,
+                ),
+            message = message,
+            cause = cause,
+        )
+
     private fun parseIndexerJsonObject(
         response: OMSWalletHttpResponse,
         operation: OMSWalletOperation,
@@ -355,19 +392,7 @@ class IndexerClient private constructor(
         try {
             parseJsonObject(response.body)
         } catch (throwable: Throwable) {
-            val message = "Invalid JSON response from ${operation.id}"
-            throw OMSWalletResponseException(
-                operation = operation,
-                status = response.statusCode,
-                upstreamError =
-                    OMSWalletUpstreamError(
-                        service = OMSWalletUpstreamService.Indexer,
-                        message = message,
-                        status = response.statusCode,
-                    ),
-                message = message,
-                cause = throwable,
-            )
+            throw invalidResponse(response, operation, "Invalid JSON response from ${operation.id}", throwable)
         }
 
     private fun <T> decodeIndexerResponse(
@@ -382,19 +407,7 @@ class IndexerClient private constructor(
         } catch (throwable: OMSWalletResponseException) {
             throw throwable
         } catch (throwable: Throwable) {
-            val message = "Invalid response from ${operation.id}"
-            throw OMSWalletResponseException(
-                operation = operation,
-                status = response.statusCode,
-                upstreamError =
-                    OMSWalletUpstreamError(
-                        service = OMSWalletUpstreamService.Indexer,
-                        message = message,
-                        status = response.statusCode,
-                    ),
-                message = message,
-                cause = throwable,
-            )
+            throw invalidResponse(response, operation, "Invalid response from ${operation.id}", throwable)
         }
 
     private fun defaultGatewayHeaders(webRpcHeaderValue: String): Map<String, String> =

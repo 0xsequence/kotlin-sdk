@@ -370,36 +370,15 @@ internal suspend fun <T> runOMSWalletOperation(
         block()
     } catch (throwable: CancellationException) {
         throw throwable
-    } catch (throwable: OMSWalletException) {
-        if (throwable.operation == operation || throwable.isNestedTransactionBoundary()) {
-            throw throwable
-        }
-        throw throwable.withOperation(operation)
-    } catch (throwable: WebRpcError) {
-        throw throwable.toOMSWalletException(operation)
-    } catch (throwable: WebRpcTransportException) {
-        val sdkFailure = throwable.sdkFailure(operation)
-        if (sdkFailure != null) {
-            throw sdkFailure
-        }
-        throw OMSWalletRequestException(
-            operation = operation,
-            upstreamError = throwable.toWaasUpstreamError(),
-            message = throwable.message ?: "WebRPC transport failed",
-            cause = throwable,
-        )
-    } catch (throwable: IllegalArgumentException) {
-        throw OMSWalletValidationException(
-            operation = operation,
-            message = throwable.message ?: "Validation failed",
-            cause = throwable,
-        )
-    } catch (throwable: IllegalStateException) {
-        throw OMSWalletSessionException(
-            operation = operation,
-            message = throwable.message ?: NO_ACTIVE_SESSION_MESSAGE,
-            cause = throwable,
-        )
+    } catch (throwable: Throwable) {
+        // Any other failure is not the SDK's to classify and reaches the caller unchanged.
+        val classified =
+            when (throwable) {
+                is OMSWalletException -> !throwable.isNestedTransactionBoundary()
+                is WebRpcError, is WebRpcTransportException, is IllegalArgumentException, is IllegalStateException -> true
+                else -> false
+            }
+        throw if (classified) throwable.toOMSWalletException(operation) else throwable
     }
 
 private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMSWalletException {

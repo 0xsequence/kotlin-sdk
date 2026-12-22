@@ -47,18 +47,7 @@ android {
 
     defaultConfig {
         minSdk = 24
-        consumerProguardFiles("proguard-rules.pro")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
-        }
     }
 
     compileOptions {
@@ -80,9 +69,6 @@ dependencies {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     exclude("**/generated/**")
-    doLast {
-        delete(destinationDirectory.dir("technology/polygon/omswallet/generated"))
-    }
 }
 
 tasks.withType<org.gradle.jvm.tasks.Jar>().configureEach {
