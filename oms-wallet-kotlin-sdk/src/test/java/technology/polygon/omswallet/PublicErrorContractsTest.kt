@@ -1061,6 +1061,25 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun addressAlreadyImportedReportsStatus409WhateverStatusWaasAnswersWith() =
+        runBlocking {
+            server.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(400)
+                    .body("""{"error":"AddressAlreadyImported","code":7313,"msg":"Address already imported","status":400}""")
+                    .build(),
+            )
+            val client = createRestoredWalletClient()
+
+            val failure = publicError { client.useWallet("wallet-imported") }
+
+            assertEquals("OMS_WALLET_ADDRESS_ALREADY_IMPORTED", failure.code)
+            assertEquals(409, failure.status)
+            assertEquals(false, failure.retryable)
+        }
+
+    @Test
     fun snapshotsTransactionLocalValidationErrorsWithoutUpstreamDetails() =
         runBlocking {
             server.enqueueJson(prepareTransactionResponse(txnId = "txn-no-fee-options", feeOptions = "[]", sponsored = false))

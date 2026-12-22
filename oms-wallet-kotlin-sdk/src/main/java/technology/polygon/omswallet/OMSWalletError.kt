@@ -384,95 +384,64 @@ internal suspend fun <T> runOMSWalletOperation(
     }
 
 private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMSWalletException {
-    val normalizedStatus = normalizedStatus()
-    val upstreamError = toWaasUpstreamError(normalizedStatus)
-    val normalizedMessage = errorMessage(normalizedStatus)
-    emailCodeFailure(operation, normalizedStatus, upstreamError)?.let { return it }
+    val status = normalizedStatus()
+    val upstreamError = toWaasUpstreamError(status)
+    val emailCode = emailCodeFailure(operation)
+    val (code, retryable) =
+        when {
+            emailCode != null -> {
+                emailCode.first to false
+            }
 
-    return when {
-        errorKind == ErrorKind.ADDRESS_ALREADY_IMPORTED || error == "AddressAlreadyImported" -> {
-            OMSWalletRequestException(
-                code = OMSWalletErrorCode.WalletAddressAlreadyImported,
-                operation = operation,
-                status = 409,
-                retryable = false,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            errorKind == ErrorKind.ADDRESS_ALREADY_IMPORTED || error == "AddressAlreadyImported" -> {
+                OMSWalletErrorCode.WalletAddressAlreadyImported to false
+            }
 
-        errorKind == ErrorKind.STEP_UP_REQUIRED -> {
-            OMSWalletRequestException(
-                code = OMSWalletErrorCode.StepUpRequired,
-                operation = operation,
-                status = normalizedStatus,
-                retryable = false,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            errorKind == ErrorKind.STEP_UP_REQUIRED -> {
+                OMSWalletErrorCode.StepUpRequired to false
+            }
 
-        errorKind == ErrorKind.GUARD_REJECTED || errorKind == ErrorKind.GUARD_UNAVAILABLE -> {
-            OMSWalletRequestException(
-                code = if (errorKind == ErrorKind.GUARD_REJECTED) OMSWalletErrorCode.GuardRejected else OMSWalletErrorCode.GuardUnavailable,
-                operation = operation,
-                status = normalizedStatus,
-                retryable = errorKind == ErrorKind.GUARD_UNAVAILABLE,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            errorKind == ErrorKind.GUARD_REJECTED -> {
+                OMSWalletErrorCode.GuardRejected to false
+            }
 
-        errorKind == ErrorKind.COMMITMENT_CONSUMED -> {
-            OMSWalletRequestException(
-                code = OMSWalletErrorCode.AuthCommitmentConsumed,
-                operation = operation,
-                status = normalizedStatus,
-                retryable = false,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            errorKind == ErrorKind.GUARD_UNAVAILABLE -> {
+                OMSWalletErrorCode.GuardUnavailable to true
+            }
 
-        isHttpWebRpcError(normalizedStatus) -> {
-            OMSWalletRequestException(
-                code = OMSWalletErrorCode.HttpError,
-                operation = operation,
-                status = normalizedStatus,
-                retryable = normalizedStatus != null && normalizedStatus >= 500,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            errorKind == ErrorKind.COMMITMENT_CONSUMED -> {
+                OMSWalletErrorCode.AuthCommitmentConsumed to false
+            }
 
-        errorKind == ErrorKind.WEBRPC_BAD_RESPONSE ||
-            (errorKind == ErrorKind.UNKNOWN && code == ErrorKind.UNKNOWN.code) -> {
-            OMSWalletResponseException(
-                operation = operation,
-                status = normalizedStatus,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
-        }
+            isHttpWebRpcError(status) -> {
+                OMSWalletErrorCode.HttpError to (status != null && status >= 500)
+            }
 
-        else -> {
-            OMSWalletRequestException(
-                operation = operation,
-                status = normalizedStatus,
+            errorKind == ErrorKind.WEBRPC_BAD_RESPONSE || (errorKind == ErrorKind.UNKNOWN && code == ErrorKind.UNKNOWN.code) -> {
+                return OMSWalletResponseException(
+                    operation = operation,
+                    status = status,
+                    upstreamError = upstreamError,
+                    message = errorMessage(status),
+                    cause = this,
+                )
+            }
+
+            else -> {
                 // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
-                retryable = normalizedStatus == null || normalizedStatus >= 500 || errorKind == ErrorKind.PRECONDITION_FAILED,
-                upstreamError = upstreamError,
-                message = normalizedMessage,
-                cause = this,
-            )
+                OMSWalletErrorCode.RequestFailed to
+                    (status == null || status >= 500 || errorKind == ErrorKind.PRECONDITION_FAILED)
+            }
         }
-    }
+    return OMSWalletRequestException(
+        code = code,
+        operation = operation,
+        status = if (code == OMSWalletErrorCode.WalletAddressAlreadyImported) 409 else status,
+        retryable = retryable,
+        upstreamError = upstreamError,
+        message = emailCode?.second ?: errorMessage(status),
+        cause = this,
+    )
 }
 
 /**
@@ -636,9 +605,8 @@ private fun WebRpcTransportException.sdkFailure(operation: OMSWalletOperation): 
     val failure =
         (cause as? OMSWalletAttestationException)
             ?: (cause as? OMSWalletSessionException)?.takeIf { it.code == OMSWalletErrorCode.SessionExpired }
-            ?: (unsent as? OMSWalletException)
-            ?: (unsent as? SessionRevisionChangedException)?.toOMSWalletException(operation)
-    return failure?.let { if (it.operation == operation) it else it.withOperation(operation) }
+            ?: unsent?.takeIf { it is OMSWalletException || it is SessionRevisionChangedException }
+    return failure?.toOMSWalletException(operation)
 }
 
 private fun WebRpcError.normalizedStatus(): Int? {
@@ -648,40 +616,27 @@ private fun WebRpcError.normalizedStatus(): Int? {
     return status
 }
 
-private fun WebRpcError.emailCodeFailure(
-    operation: OMSWalletOperation,
-    status: Int?,
-    upstreamError: OMSWalletUpstreamError,
-): OMSWalletRequestException? {
+/** The code and message for a refused emailed code, which only the calls that complete email auth report. */
+private fun WebRpcError.emailCodeFailure(operation: OMSWalletOperation): Pair<OMSWalletErrorCode, String>? {
     val startMethod =
         when (operation) {
             OMSWalletOperation.WalletCompleteEmailAuth -> "startEmailAuth"
             OMSWalletOperation.WalletCompleteEmailLink -> "startEmailLink"
             else -> return null
         }
-    val (code, message) =
-        when (errorKind) {
-            ErrorKind.ANSWER_INCORRECT -> {
-                OMSWalletErrorCode.CodeIncorrect to "The code is incorrect. Check it and try again."
-            }
-
-            ErrorKind.CHALLENGE_EXPIRED, ErrorKind.TOO_MANY_ATTEMPTS -> {
-                OMSWalletErrorCode.CodeExpired to "This code can no longer be used. Call $startMethod to send a new one."
-            }
-
-            else -> {
-                return null
-            }
+    return when (errorKind) {
+        ErrorKind.ANSWER_INCORRECT -> {
+            OMSWalletErrorCode.CodeIncorrect to "The code is incorrect. Check it and try again."
         }
-    return OMSWalletRequestException(
-        code = code,
-        operation = operation,
-        status = status,
-        retryable = false,
-        upstreamError = upstreamError,
-        message = message,
-        cause = this,
-    )
+
+        ErrorKind.CHALLENGE_EXPIRED, ErrorKind.TOO_MANY_ATTEMPTS -> {
+            OMSWalletErrorCode.CodeExpired to "This code can no longer be used. Call $startMethod to send a new one."
+        }
+
+        else -> {
+            null
+        }
+    }
 }
 
 private fun WebRpcError.errorMessage(status: Int?): String {
