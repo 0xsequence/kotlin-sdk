@@ -57,7 +57,6 @@ class AndroidKeystoreP256CredentialSignerInstrumentedTest {
 
     @Test
     fun clearIfCredentialIdKeepsAKeyAnotherSignerStoredUnderTheSameAlias() {
-        // This signer cached the old key's ID; the check must read the Keystore, not the cache.
         val oldId = signer.credentialId()
         val other =
             AndroidKeystoreP256CredentialSigner(
