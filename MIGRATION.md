@@ -69,6 +69,20 @@ it `OMS_TRANSACTION_EXECUTION_UNCONFIRMED`. A first Execute refused with 7200 `I
 On wallets co-signed by a WaaS guard, preparing, signing and Execute can fail with the new
 `OMS_GUARD_REJECTED` (7315) or `OMS_GUARD_UNAVAILABLE` (7316, retryable).
 
+### Wrong address checksums are refused
+
+A mixed-case EVM address whose EIP-55 checksum does not match now fails with
+`OMSWalletValidationException` before anything is signed or sent. This covers Ethereum send
+recipients, contract call addresses and `address` arguments, and smart session grant addresses,
+including the values of `address` parameter constraints. All-lowercase and all-uppercase addresses
+are still accepted. Copy a refused address again from its source.
+
+### Indexer network errors
+
+`BalancesResult` and `TransactionHistoryResult` gain `errors`, a list of `IndexerNetworkError` for
+the networks that failed to answer. Their balances or transactions are missing from the result, so
+check `errors` before treating a missing balance as zero.
+
 ### Wallet import seals with X-Wing
 
 `importWallet` seals the private key with HPKE X-Wing (ML-KEM-768 with X25519,

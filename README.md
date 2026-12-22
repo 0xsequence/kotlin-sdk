@@ -848,6 +848,11 @@ result.balances.forEach(::println)
 `balance.contractInfo` and `balance.tokenMetadata` carry token contract details and
 NFT/token metadata; pass `includeMetadata = false` to omit them.
 
+The call succeeds when some networks fail to answer. `errors` lists them as
+`IndexerNetworkError(chainId, reason)`; their balances are missing from the result, not zero.
+`errors` is empty when all networks answered. `getTransactionHistory` reports failed networks the
+same way, and their transactions are missing.
+
 `getBalances` and `getTransactionHistory` accept a `TokenBalancesPageRequest` with `page` and
 `pageSize`, plus the indexer's optional cursor fields `column`, `before`, `after`, and `sort`
 (`SortBy` with `SortOrder.DESC` or `SortOrder.ASC`). Omitted fields are not sent. The returned
@@ -879,6 +884,13 @@ val txResult = omsWallet.wallet.sendTransaction(
     ),
 )
 ```
+
+EVM addresses that receive funds, are called or are granted access are checked before anything is
+signed or sent: Ethereum send recipients, contract addresses, `address` values in contract call
+arguments (also inside arrays and tuples), and the token, recipient, contract and `address`
+parameter constraint values of smart session grants. A mixed-case address whose EIP-55 checksum
+does not match fails with `OMSWalletValidationException`. All-lowercase and all-uppercase
+addresses carry no checksum and are accepted.
 
 For ABI-style contract calls, use `callContract`. Pass the bare function name as
 `method` (for example `"transfer"`, not `"transfer(address,uint256)"`); the wallet

@@ -2355,24 +2355,7 @@ data class BalancesResult(
     val nativeBalances: List<NativeTokenBalance> = emptyList(),
     /** Networks that failed to answer. Their balances are missing from this result, not zero. */
     val errors: List<IndexerNetworkError> = emptyList(),
-) {
-    constructor(
-        status: Int,
-        page: TokenBalancesPage?,
-        balances: List<ContractTokenBalance>,
-        nativeBalances: List<NativeTokenBalance> = emptyList(),
-    )
-
-    /**
-     * Copies this result and keeps `errors`.
-     */
-    fun copy(
-        status: Int = this.status,
-        page: TokenBalancesPage? = this.page,
-        balances: List<ContractTokenBalance> = this.balances,
-        nativeBalances: List<NativeTokenBalance> = this.nativeBalances,
-    ): BalancesResult
-}
+)
 ```
 
 ### `TransactionTransfer`
@@ -2417,22 +2400,7 @@ data class TransactionHistoryResult(
     val transactions: List<Transaction>,
     /** Networks that failed to answer. Their transactions are missing from this result. */
     val errors: List<IndexerNetworkError> = emptyList(),
-) {
-    constructor(
-        status: Int,
-        page: TokenBalancesPage?,
-        transactions: List<Transaction>,
-    )
-
-    /**
-     * Copies this result and keeps `errors`.
-     */
-    fun copy(
-        status: Int = this.status,
-        page: TokenBalancesPage? = this.page,
-        transactions: List<Transaction> = this.transactions,
-    ): TransactionHistoryResult
-}
+)
 ```
 
 ## Networks, types, and errors
