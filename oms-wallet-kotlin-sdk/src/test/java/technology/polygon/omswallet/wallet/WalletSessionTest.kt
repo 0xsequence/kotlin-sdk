@@ -2602,6 +2602,48 @@ class WalletSessionTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun anOperationWaitingOnAnExpiryReadDoesNotMoveToANewerSession() =
+        runBlocking {
+            val readArrived = CountDownLatch(1)
+            val releaseRead = CountDownLatch(1)
+            val waas = ExpiryTimerWaas(clock = { T0 }, credentialExpiresAt = "2026-01-11T00:00:00Z")
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        if (request.target != WaasApi.GetCredential.urlPath) return waas.dispatch(request)
+                        readArrived.countDown()
+                        releaseRead.await(5, TimeUnit.SECONDS)
+                        return okJson(getCredentialResponseBody("2026-01-11T00:00:00Z"))
+                    }
+                }
+            val signer = RotatingKeySigner()
+            val snapshot = expiringSnapshot(expiresAt = "2025-12-31T00:00:00Z").copy(signerAddress = signer.credentialId())
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = signer,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                    now = { T0 },
+                )
+            client.restoreSession(snapshot)
+
+            val waiting = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "hello") } }
+            assertTrue(readArrived.await(5, TimeUnit.SECONDS))
+            client.signOut()
+            client.signInWithEmail()
+            val before = server.requestCount
+            releaseRead.countDown()
+
+            val error = waiting.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(before, server.requestCount)
+        }
+
     private fun expiryTimerClient(
         store: OMSWalletSessionMetadataStore,
         scheduler: RecordingSessionExpiryScheduler,

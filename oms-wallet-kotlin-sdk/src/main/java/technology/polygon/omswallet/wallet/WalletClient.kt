@@ -3149,7 +3149,11 @@ class WalletClient private constructor(
         runtime.credentialRefreshAttemptedAt = null
     }
 
-    /** Runs a session check; when it finds the session locally expired, refreshes the expiry first. */
+    /**
+     * Runs a session check; when it finds the session locally expired, refreshes the expiry first.
+     * The operation stays with the session it was called in: the checks made after the refresh fail
+     * once that session was replaced or switched wallets.
+     */
     private suspend fun <T> refreshingLocalExpiry(
         operation: OMSWalletOperation?,
         check: (LocalExpiry) -> T,
@@ -3159,6 +3163,14 @@ class WalletClient private constructor(
                 return check(LocalExpiry.Read)
             } catch (expired: LocallyExpiredSession) {
                 expired
+            }
+        fun checkAgain(expiry: LocalExpiry): T =
+            synchronized(runtime.lifecycleLock) {
+                // The check itself reports a session that ended, and a stale pending selection.
+                if (walletSession.snapshot() != null && operation != OMSWalletOperation.PendingWalletSelection) {
+                    walletSession.requireRevision(locallyExpired.revision)
+                }
+                check(expiry)
             }
         // Past its lifetime cap the session has ended, whatever WaaS would say.
         val capPassed =
@@ -3172,7 +3184,7 @@ class WalletClient private constructor(
                 }
             }
         if (capPassed) {
-            if (guestSessionContinues(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
+            if (guestSessionContinues(locallyExpired.revision)) return checkAgain(LocalExpiry.Confirmed)
             throw OMSWalletSessionException(
                 code = OMSWalletErrorCode.SessionExpired,
                 operation = operation,
@@ -3187,7 +3199,7 @@ class WalletClient private constructor(
             }
 
             CredentialRefreshOutcome.Ended -> {
-                if (guestSessionContinues(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
+                if (guestSessionContinues(locallyExpired.revision)) return checkAgain(LocalExpiry.Confirmed)
                 throw OMSWalletSessionException(
                     code = OMSWalletErrorCode.SessionExpired,
                     operation = operation,
@@ -3196,14 +3208,14 @@ class WalletClient private constructor(
             }
 
             CredentialRefreshOutcome.Refreshed -> {
-                if (isGuestSession(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
+                if (isGuestSession(locallyExpired.revision)) return checkAgain(LocalExpiry.Confirmed)
             }
 
             else -> {
                 Unit
             }
         }
-        return check(LocalExpiry.End)
+        return checkAgain(LocalExpiry.End)
     }
 
     private fun launchCredentialRefresh(
