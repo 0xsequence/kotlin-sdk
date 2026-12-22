@@ -1562,20 +1562,24 @@ class WalletClient private constructor(
                 return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             }
 
-            val callback = OidcRedirectAuth.parseCallbackUrl(callbackUrl)
-            if (!callback.hasOidcResponse) {
+            // A malformed escape makes an unrelated link not a callback; in this redirect's own it is refused.
+            val parsed = runCatching { OidcRedirectAuth.parseCallbackUrl(callbackUrl) }
+            if (parsed.getOrNull()?.hasOidcResponse == false) {
                 return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             }
+            val nothingPending =
+                if (parsed.isSuccess) OidcRedirectAuthResult.NoPendingAuth else OidcRedirectAuthResult.NotOidcRedirectCallback
 
-            val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation OidcRedirectAuthResult.NoPendingAuth
-            val pending =
-                loadPendingOidcRedirectAuth(redirectAuthStore)
-                    ?: return@runOMSWalletOperation OidcRedirectAuthResult.NoPendingAuth
+            val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation nothingPending
+            val pending = loadPendingOidcRedirectAuth(redirectAuthStore) ?: return@runOMSWalletOperation nothingPending
             // A link callback is for handleOidcRedirectLinkCallback.
             if (pending.linkWalletIds != null) return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
-            if (!OidcRedirectAuth.matchesRedirectUri(callbackUrl, pending.redirectUri)) {
+            // A URL with a malformed escape in its query does not parse as a URI, so match what precedes it.
+            val matchedUrl = if (parsed.isSuccess) callbackUrl else callbackUrl.substringBefore('?')
+            if (!OidcRedirectAuth.matchesRedirectUri(matchedUrl, pending.redirectUri)) {
                 return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             }
+            val callback = parsed.getOrThrow()
 
             val state = callback.state ?: return@runOMSWalletOperation OidcRedirectAuthResult.NotOidcRedirectCallback
             val stateMatches =
@@ -3815,12 +3819,14 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) {
             val operation = OMSWalletOperation.WalletHandleOidcRedirectLinkCallback
             if (callbackUrl.isNullOrBlank()) return@runOMSWalletOperation false
-            val callback = OidcRedirectAuth.parseCallbackUrl(callbackUrl)
-            if (!callback.hasOidcResponse) return@runOMSWalletOperation false
+            val parsed = runCatching { OidcRedirectAuth.parseCallbackUrl(callbackUrl) }
+            if (parsed.getOrNull()?.hasOidcResponse == false) return@runOMSWalletOperation false
             val redirectAuthStore = oidcRedirectAuthStore ?: return@runOMSWalletOperation false
             val pending = loadPendingOidcRedirectAuth(redirectAuthStore) ?: return@runOMSWalletOperation false
             val walletIds = pending.linkWalletIds ?: return@runOMSWalletOperation false
-            if (!OidcRedirectAuth.matchesRedirectUri(callbackUrl, pending.redirectUri)) return@runOMSWalletOperation false
+            val matchedUrl = if (parsed.isSuccess) callbackUrl else callbackUrl.substringBefore('?')
+            if (!OidcRedirectAuth.matchesRedirectUri(matchedUrl, pending.redirectUri)) return@runOMSWalletOperation false
+            val callback = parsed.getOrThrow()
             val state = callback.state ?: return@runOMSWalletOperation false
             if (runCatching { OidcRedirectAuth.validateState(state, pending) }.isFailure) return@runOMSWalletOperation false
             val consumed =

@@ -1295,6 +1295,64 @@ class WalletOidcRedirectAuthTest {
         }
 
     @Test
+    fun redirectCallbackHandlersIgnoreUnrelatedLinksWithMalformedEscapes() =
+        runBlocking {
+            val store = InMemoryOidcRedirectAuthStore()
+            val client = redirectClient(store)
+            val unrelated = "otherapp://open?q=100%"
+
+            suspend fun assertIgnored() {
+                assertEquals(OidcRedirectAuthResult.NotOidcRedirectCallback, client.handleOidcRedirectCallback(unrelated))
+                assertFalse(client.handleOidcRedirectLinkCallback(unrelated))
+            }
+
+            assertIgnored()
+            store.pending = pendingOidcRedirectAuthFixture()
+            assertIgnored()
+            store.pending = pendingOidcRedirectAuthFixture().copy(linkWalletIds = listOf("wallet-active"))
+            assertIgnored()
+            assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun redirectCallbackHandlersRefuseMalformedEscapesInTheirOwnCallback() =
+        runBlocking {
+            val store = InMemoryOidcRedirectAuthStore()
+            val client = redirectClient(store)
+            val callback = "omsclientkotlindemo://auth/callback?code=%zz&state=state"
+
+            suspend fun assertRefused(handle: suspend () -> Unit) {
+                val before = store.pending
+                val failure = runCatching { handle() }.exceptionOrNull()
+                assertEquals(OMSWalletErrorCode.ValidationError, (failure as OMSWalletException).code)
+                assertEquals(before, store.pending)
+            }
+
+            store.pending = pendingOidcRedirectAuthFixture()
+            assertRefused { client.handleOidcRedirectCallback(callback) }
+            assertFalse(client.handleOidcRedirectLinkCallback(callback))
+            store.pending = pendingOidcRedirectAuthFixture().copy(linkWalletIds = listOf("wallet-active"))
+            assertRefused { client.handleOidcRedirectLinkCallback(callback) }
+            assertEquals(OidcRedirectAuthResult.NotOidcRedirectCallback, client.handleOidcRedirectCallback(callback))
+            assertEquals(0, server.requestCount)
+        }
+
+    private fun redirectClient(store: InMemoryOidcRedirectAuthStore): WalletClient =
+        WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
+            publishableKey = "test-publishable-key",
+            projectId = "test-project-id",
+            environment =
+                OMSWalletEnvironment(
+                    walletApiUrl = server.url("/v1/Waas/").toString(),
+                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
+                ),
+            transport = OMSWalletHttpClient(),
+            oidcRedirectAuthStore = store,
+            credentialSigner = TrackingCredentialSigner(),
+        )
+
+    @Test
     fun matchesRedirectUriSupportsCustomSchemesWithoutAuthority() {
         assertTrue(
             OidcRedirectAuth.matchesRedirectUri(
