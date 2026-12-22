@@ -642,6 +642,22 @@ class WalletSessionTest {
         }
 
     @Test
+    fun signingInWithAnUnreadableIdTokenKeepsTheCurrentSession() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            val client = shared.client()
+            assertTrue(client.restorePersistedSession())
+
+            val error =
+                runCatching {
+                    client.signInWithOidcIdToken(idToken = "not-a-token", issuer = "https://accounts.google.com", audience = "aud")
+                }.exceptionOrNull()
+
+            assertTrue(error is OMSWalletException)
+            assertNotNull(client.session)
+        }
+
+    @Test
     fun aRestoreThatDiscardsARecordKeepsTheKeyAnotherSignInStored() {
         // A failed cleanup is retried by the next restore, which still has to know whose key to delete.
         for (clearFailures in listOf(0, 1)) {

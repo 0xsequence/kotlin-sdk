@@ -380,9 +380,10 @@ class WalletClient private constructor(
     ): CompleteAuthResult =
         runOMSWalletOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) {
             val lifetimeSeconds = requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
+            val commitRequest = oidcIdTokenCommitRequest(idToken, issuer, audience)
             val signingIn = beginSignIn(KeySlot.Session)
             endingSignInOnFailure(signingIn.login) {
-                val commitment = commitVerifier(signingIn, oidcIdTokenCommitRequest(idToken, issuer, audience))
+                val commitment = commitVerifier(signingIn, commitRequest)
                 holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
                 val signIn = completeAuth(signingIn, idTokenProof(commitment.verifier, idToken), lifetimeSeconds)
                 completeWalletAuth(
