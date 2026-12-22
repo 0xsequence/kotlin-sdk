@@ -412,7 +412,7 @@ private class SignedRequestGate {
  * A signed request failed before its HTTP call started (at the gate, while signing, or because its
  * deadline passed), so WaaS never received it.
  */
-private class SignedRequestNotSentException(
+internal class SignedRequestNotSentException(
     cause: Throwable,
 ) : Exception(cause.message, cause)
 

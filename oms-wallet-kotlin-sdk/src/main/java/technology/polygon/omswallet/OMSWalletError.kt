@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
+import technology.polygon.omswallet.session.SessionRevisionChangedException
+import technology.polygon.omswallet.wallet.SignedRequestNotSentException
 
 internal const val NO_ACTIVE_SESSION_MESSAGE: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest."
 
@@ -624,17 +626,20 @@ private fun OMSWalletException.withOperation(operation: OMSWalletOperation): OMS
     }
 
 /**
- * SDK failures raised inside a WaaS transport: attestation failures, and the session-expired
- * error raised when WaaS rejects the active session's credential (7202 KeyNotFound or 7203
- * KeyExpired). The generated client wraps both in [WebRpcTransportException].
+ * SDK failures raised inside a WaaS transport, which the generated client wraps in
+ * [WebRpcTransportException]: attestation failures, the session-expired error raised when WaaS
+ * rejects the active session's credential (7202 KeyNotFound or 7203 KeyExpired), and whatever the
+ * SDK itself failed with before the request was sent.
  */
-private fun WebRpcTransportException.sdkFailure(operation: OMSWalletOperation): OMSWalletException? =
-    (
+private fun WebRpcTransportException.sdkFailure(operation: OMSWalletOperation): OMSWalletException? {
+    val unsent = (cause as? SignedRequestNotSentException)?.cause
+    val failure =
         (cause as? OMSWalletAttestationException)
             ?: (cause as? OMSWalletSessionException)?.takeIf { it.code == OMSWalletErrorCode.SessionExpired }
-    )?.let { failure ->
-        if (failure.operation == operation) failure else failure.withOperation(operation)
-    }
+            ?: (unsent as? OMSWalletException)
+            ?: (unsent as? SessionRevisionChangedException)?.toOMSWalletException(operation)
+    return failure?.let { if (it.operation == operation) it else it.withOperation(operation) }
+}
 
 private fun WebRpcError.normalizedStatus(): Int? {
     if (error == "WebrpcRequestFailed" && code == ErrorKind.WEBRPC_REQUEST_FAILED.code && status == 400) {
