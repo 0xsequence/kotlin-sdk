@@ -1352,7 +1352,8 @@ suspend fun startOidcRedirectLink(
 ### `WalletClient.handleOidcRedirectLinkCallback`
 
 Completes a redirect `startOidcRedirectLink` started. Returns false when `callbackUrl` is not
-that redirect's callback. A guest session switches to the linked account.
+that redirect's callback or that callback is already being handled. A guest session switches to
+the linked account.
 
 ```kotlin
 suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean

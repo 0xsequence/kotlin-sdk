@@ -1337,6 +1337,21 @@ class WalletOidcRedirectAuthTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun aRedirectCallbackAlreadyBeingHandledIsNotHandledAgain() =
+        runBlocking {
+            val pending = pendingOidcRedirectAuthFixture().copy(consumed = true)
+            val store = InMemoryOidcRedirectAuthStore(pending)
+            val client = redirectClient(store)
+            val state = OidcRedirectAuth.encodeState(nonce = pending.nonce, scope = pending.projectId)
+            val callback = "${pending.redirectUri}?code=code&state=$state"
+
+            assertEquals(OidcRedirectAuthResult.NoPendingAuth, client.handleOidcRedirectCallback(callback))
+            store.pending = pending.copy(linkWalletIds = listOf("wallet-active"))
+            assertFalse(client.handleOidcRedirectLinkCallback(callback))
+            assertEquals(0, server.requestCount)
+        }
+
     private fun redirectClient(store: InMemoryOidcRedirectAuthStore): WalletClient =
         WalletClient.create(
             attestationCheck = AcceptingAttestationCheck,

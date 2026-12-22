@@ -3817,7 +3817,8 @@ class WalletClient private constructor(
 
     /**
      * Completes a redirect [startOidcRedirectLink] started. Returns false when [callbackUrl] is not
-     * that redirect's callback. A guest session switches to the linked account.
+     * that redirect's callback or that callback is already being handled. A guest session switches to
+     * the linked account.
      */
     suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean =
         runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) {
@@ -3843,9 +3844,7 @@ class WalletClient private constructor(
                         cause = throwable,
                     )
                 }
-            if (!consumed) {
-                throw OMSWalletSessionException(operation = operation, message = "No pending OIDC redirect link")
-            }
+            if (!consumed) return@runOMSWalletOperation false
             try {
                 callback.error?.let { error ->
                     throw OMSWalletValidationException(
