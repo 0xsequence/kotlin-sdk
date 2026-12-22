@@ -4588,7 +4588,13 @@ class WalletClient private constructor(
             }
             // Sign-in requests run before WaaS has verified the credential.
             val usesSessionCredential = !snapshot?.expiresAt.isNullOrBlank()
-            val nonce = signer.nextNonce()
+            // The nonce is stored before it is used; a failed write is the device's storage, not the session.
+            val nonce =
+                try {
+                    signer.nextNonce()
+                } catch (throwable: Exception) {
+                    throw OMSWalletStorageException(message = "Failed to persist the request nonce", cause = throwable)
+                }
             val preimage =
                 WalletRequestSigner.buildWalletRequestPreimage(
                     endpoint = endpoint,

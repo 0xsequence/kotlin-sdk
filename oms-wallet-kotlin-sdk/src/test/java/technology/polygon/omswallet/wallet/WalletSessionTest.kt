@@ -26,8 +26,10 @@ import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletSession
 import technology.polygon.omswallet.OMSWalletSessionChangeEvent
+import technology.polygon.omswallet.OMSWalletStorageException
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
+import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionExpiryBounds
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -35,6 +37,7 @@ import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.PersistedSessionRecord
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.io.IOException
+import java.math.BigInteger
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -1821,11 +1824,53 @@ class WalletSessionTest {
 
             val error = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
 
-            assertTrue((error as OMSWalletException).code != OMSWalletErrorCode.SessionExpired)
+            assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
             assertEquals(snapshot, client.snapshotSession())
             assertTrue(signer.hasCredential())
             assertEquals(listOf<String>(), changes.kinds)
             assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun aNonceThatCannotBeStoredIsAStorageErrorForEveryCall() =
+        runBlocking {
+            val snapshot = expiringSnapshot(expiresAt = "2099-01-01T00:00:00Z")
+            val signer = NonceFailingCredentialSigner()
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = signer,
+                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(snapshot)
+            server.enqueueJson(
+                """{"txnId":"txn-nonce","status":"quoted","feeOptions":[],"sponsored":true,"expiresAt":"2099-01-01T00:00:00Z"}""",
+            )
+            val prepared =
+                runCatching {
+                    client.sendTransaction(
+                        Network.POLYGON,
+                        SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO),
+                        // The nonce store fails between Prepare and Execute.
+                        selectFeeOption = {
+                            signer.failNonce = true
+                            null
+                        },
+                    )
+                }.exceptionOrNull()
+            val signed = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            listOf(prepared, signed).forEach { error ->
+                assertTrue("got $error", error is OMSWalletStorageException)
+                assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+            }
+            assertEquals(1, server.requestCount)
+            assertEquals(snapshot, client.snapshotSession())
         }
 
     @Test
