@@ -170,6 +170,12 @@ result.
 - `WalletClient`, request signing, auth completion, wallet selection, fee
   selection, and transaction status polling are central library behavior; prefer
   small, tested changes there.
+- `wallet/WalletClient.kt` holds the public wallet operations and their KDoc.
+  What they share is in internal extensions beside it: `session/` (state, its one
+  writer, access checks, credential renewal), `auth/` (sign-in, redirect, guest
+  upgrade and linking), and in `wallet/` restore, activation, transactions and
+  the per-project scope. Sign-in and link methods differ only in data: each
+  builds a `Proof` for the shared CompleteAuth or link step.
 - Treat returned wallet-auth action objects such as `PendingWalletSelection` as
   public SDK operation boundaries. Wrap their network-backed actions with
   `runOMSWalletOperation` and the matching `PendingWalletSelection...` operation so
@@ -194,7 +200,7 @@ result.
   edit it casually. The upstream source of truth is the
   `https://github.com/0xsequence/waas` project; update this generated client
   from upstream as needed.
-- `WalletClient.kt`, `session/SessionState.kt`, `session/SessionHolder.kt`, `waas/SignedTransport.kt`,
+- `WalletClient.kt`, `session/`, `auth/`, `wallet/SessionRestore.kt`, `waas/SignedTransport.kt`,
   `WalletRequestSigner.kt`, `WalletAuthChallenge.kt`, `AndroidKeystoreP256CredentialSigner.kt`,
   `AndroidSessionMetadataStore.kt`, and `PersistedSessionRecord.kt` handle auth state, credentials, nonces, signing, and
   persisted sessions. Treat behavior changes here as security-sensitive and add regression tests.

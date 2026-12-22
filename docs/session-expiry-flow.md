@@ -52,7 +52,7 @@ and stale expiry paths are coordinated.
 
 ## Session state
 
-`SessionHolder` is the only writer of a scope's session. The session is one
+`SessionHolder` (`session/SessionHolder.kt`) is the only writer of a scope's session. The session is one
 `SessionState`: signed out, signing in, choosing a wallet, or active. Each
 sign-in step and wallet switch is a new state object, and one `Login` object
 stands for the sign-in across them, so `===` answers whether an operation still
@@ -62,7 +62,7 @@ a guest upgrade keeps the `Login`. `install` is the only way into a state and
 
 ## Credential Refresh
 
-`renew` in `WalletClient` is the only refresh primitive. One `GetCredential`
+`renew` (`session/Renewal.kt`) is the only refresh primitive. One `GetCredential`
 runs per session state at a time, concurrent callers share it, and its result
 is applied only while that state is current (an expiry update keeps the state,
 so in-flight operations keep their ownership). It runs apart from its callers:
