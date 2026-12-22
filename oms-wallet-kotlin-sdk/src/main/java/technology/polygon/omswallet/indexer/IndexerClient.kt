@@ -28,6 +28,7 @@ import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.models.BalancesResult
 import technology.polygon.omswallet.models.ContractTokenBalance
 import technology.polygon.omswallet.models.ContractVerificationStatus
+import technology.polygon.omswallet.models.IndexerNetworkError
 import technology.polygon.omswallet.models.IndexerNetworkType
 import technology.polygon.omswallet.models.MetadataOptions
 import technology.polygon.omswallet.models.NativeTokenBalance
@@ -111,11 +112,17 @@ class IndexerClient private constructor(
             )
 
         return decodeIndexerResponse(response, operation) { root ->
+            val errors = LinkedHashSet<IndexerNetworkError>()
+            val nativeBalances =
+                flattenGatewayResults(root.requiredObjectArray("nativeBalances"), errors, rowsReportErrors = true)
+                    .map { it.toNativeTokenBalance() }
+            val balances = flattenGatewayResults(root.requiredObjectArray("balances"), errors).map { it.toTokenBalance() }
             BalancesResult(
                 status = response.statusCode,
                 page = root.objectOrNull("page")?.toTokenBalancesPage(),
-                balances = flattenGatewayResults(root.requiredObjectArray("balances")).map { it.toTokenBalance() },
-                nativeBalances = flattenGatewayResults(root.requiredObjectArray("nativeBalances")).map { it.toNativeTokenBalance() },
+                balances = balances,
+                nativeBalances = nativeBalances,
+                errors = errors.toList(),
             )
         }
     }
@@ -177,10 +184,13 @@ class IndexerClient private constructor(
             )
 
         return decodeIndexerResponse(response, operation) { root ->
+            val errors = LinkedHashSet<IndexerNetworkError>()
+            val transactions = flattenGatewayResults(root.requiredObjectArray("transactions"), errors).map { it.toTransaction() }
             TransactionHistoryResult(
                 status = response.statusCode,
                 page = root.objectOrNull("page")?.toTokenBalancesPage(),
-                transactions = flattenGatewayResults(root.requiredObjectArray("transactions")).map { it.toTransaction() },
+                transactions = transactions,
+                errors = errors.toList(),
             )
         }
     }
@@ -781,10 +791,32 @@ class IndexerClient private constructor(
     private fun JsonObject.requiredStringArray(name: String): List<String> =
         stringArrayOrNull(name) ?: throw IllegalArgumentException("Missing or invalid $name")
 
-    private fun flattenGatewayResults(groups: List<JsonObject>): List<JsonObject> =
+    /**
+     * The results of every group, with each reported error added to [errors] in response order. A group
+     * with an error may omit its results. With [rowsReportErrors], a row with an error is left out.
+     */
+    private fun flattenGatewayResults(
+        groups: List<JsonObject>,
+        errors: MutableSet<IndexerNetworkError>,
+        rowsReportErrors: Boolean = false,
+    ): List<JsonObject> =
         groups.flatMap { group ->
-            group.requiredObjectArray("results")
+            val groupError = group.toIndexerNetworkError()?.also(errors::add)
+            val results =
+                if (groupError == null) {
+                    group.requiredObjectArray("results")
+                } else {
+                    group.optionalObjectArray("results").orEmpty()
+                }
+            if (!rowsReportErrors) {
+                results
+            } else {
+                results.filter { row -> row.toIndexerNetworkError()?.also(errors::add) == null }
+            }
         }
+
+    private fun JsonObject.toIndexerNetworkError(): IndexerNetworkError? =
+        optionalNonEmptyString("errorReason")?.let { IndexerNetworkError(requiredLong("chainId"), it) }
 
     private fun JsonObjectBuilder.putPage(page: TokenBalancesPageRequest) {
         putJsonObject("page") {

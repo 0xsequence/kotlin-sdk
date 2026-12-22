@@ -24,6 +24,7 @@ import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.models.BalancesResult
+import technology.polygon.omswallet.models.IndexerNetworkError
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.SolanaNetworkError
 import technology.polygon.omswallet.models.SolanaTokenProgram
@@ -33,12 +34,14 @@ import technology.polygon.omswallet.models.SortBy
 import technology.polygon.omswallet.models.SortOrder
 import technology.polygon.omswallet.models.TokenBalancesPage
 import technology.polygon.omswallet.models.TokenBalancesPageRequest
+import technology.polygon.omswallet.models.Transaction
 import technology.polygon.omswallet.models.TronBalance
 import technology.polygon.omswallet.models.TronTokenStandard
 import technology.polygon.omswallet.models.TronVerificationStatus
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
+import technology.polygon.omswallet.wallet.enqueueJson
 import technology.polygon.omswallet.wallet.testEnvironment
 import technology.polygon.omswallet.wallet.testWallet
 import java.util.concurrent.TimeUnit
@@ -435,6 +438,59 @@ class ServiceClientsTest {
             indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
             tronIndexerGatewayUrl = server.url("/v1/TronIndexerGateway/").toString(),
         )
+
+    @Test
+    fun balancesAndHistoryReportNetworksThatFailedToAnswer() =
+        runBlocking {
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 40, "more": false},
+                  "nativeBalances": [
+                    {"chainId": 137, "results": [
+                      {"accountAddress": "0xwallet", "chainId": 137, "name": "Polygon", "symbol": "POL", "balance": "5"},
+                      {"chainId": 137, "errorReason": "native unavailable"}
+                    ]},
+                    {"chainId": 8453, "errorReason": "network unavailable", "results": null}
+                  ],
+                  "balances": [
+                    {"chainId": 8453, "errorReason": "network unavailable"},
+                    {"chainId": 42161, "errorReason": "partial", "results": [
+                      {"contractType": "ERC20", "contractAddress": "0xtoken", "accountAddress": "0xwallet",
+                       "tokenID": "0", "balance": "7", "blockHash": "0xblock", "blockNumber": 1, "chainId": 42161}
+                    ]},
+                    {"chainId": 10, "errorReason": "", "results": []}
+                  ]
+                }
+                """.trimIndent(),
+            )
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 40, "more": false},
+                  "transactions": [{"chainId": 8453, "errorReason": "network unavailable", "results": []}]
+                }
+                """.trimIndent(),
+            )
+            val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
+            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+
+            val balances = client.getBalances(walletAddress = "0xwallet")
+            val history = client.getTransactionHistory(walletAddress = "0xwallet")
+
+            assertEquals(listOf("5"), balances.nativeBalances.map { it.balance })
+            assertEquals(listOf("7"), balances.balances.map { it.balance })
+            assertEquals(
+                listOf(
+                    IndexerNetworkError(137, "native unavailable"),
+                    IndexerNetworkError(8453, "network unavailable"),
+                    IndexerNetworkError(42161, "partial"),
+                ),
+                balances.errors,
+            )
+            assertEquals(emptyList<Transaction>(), history.transactions)
+            assertEquals(listOf(IndexerNetworkError(8453, "network unavailable")), history.errors)
+        }
 
     @Test
     fun getBalancesDefaultsToMainnetsWhenNetworksAreOmitted() =

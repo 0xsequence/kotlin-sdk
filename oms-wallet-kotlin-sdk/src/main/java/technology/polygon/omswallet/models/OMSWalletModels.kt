@@ -544,11 +544,20 @@ data class ContractTokenBalance(
     val tokenMetadata: TokenMetadata? = null,
 ) : TokenBalance
 
+/** A network that failed to answer an indexer request. */
+data class IndexerNetworkError(
+    val chainId: Long,
+    val reason: String,
+)
+
+/** EVM balances and partial network errors returned by the gateway. */
 data class BalancesResult(
     val status: Int,
     val page: TokenBalancesPage?,
     val balances: List<ContractTokenBalance>,
     val nativeBalances: List<NativeTokenBalance> = emptyList(),
+    /** Networks that failed to answer. Their balances are missing from this result, not zero. */
+    val errors: List<IndexerNetworkError> = emptyList(),
 )
 
 data class TransactionTransfer(
@@ -580,4 +589,6 @@ data class TransactionHistoryResult(
     val status: Int,
     val page: TokenBalancesPage?,
     val transactions: List<Transaction>,
+    /** Networks that failed to answer. Their transactions are missing from this result. */
+    val errors: List<IndexerNetworkError> = emptyList(),
 )

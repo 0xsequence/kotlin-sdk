@@ -530,16 +530,18 @@ public final class technology/polygon/omswallet/models/AuthorizedRemoteAccess {
 }
 
 public final class technology/polygon/omswallet/models/BalancesResult {
-	public fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;)V
-	public synthetic fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Ltechnology/polygon/omswallet/models/TokenBalancesPage;
 	public final fun component3 ()Ljava/util/List;
 	public final fun component4 ()Ljava/util/List;
-	public final fun copy (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;)Ltechnology/polygon/omswallet/models/BalancesResult;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/BalancesResult;ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/BalancesResult;
+	public final fun component5 ()Ljava/util/List;
+	public final fun copy (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ltechnology/polygon/omswallet/models/BalancesResult;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/BalancesResult;ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/BalancesResult;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBalances ()Ljava/util/List;
+	public final fun getErrors ()Ljava/util/List;
 	public final fun getNativeBalances ()Ljava/util/List;
 	public final fun getPage ()Ltechnology/polygon/omswallet/models/TokenBalancesPage;
 	public final fun getStatus ()I
@@ -718,6 +720,19 @@ public final class technology/polygon/omswallet/models/FeeToken {
 	public final fun getSymbol ()Ljava/lang/String;
 	public final fun getTokenId ()Ljava/lang/String;
 	public final fun getType ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class technology/polygon/omswallet/models/IndexerNetworkError {
+	public fun <init> (JLjava/lang/String;)V
+	public final fun component1 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (JLjava/lang/String;)Ltechnology/polygon/omswallet/models/IndexerNetworkError;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/IndexerNetworkError;JLjava/lang/String;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/IndexerNetworkError;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChainId ()J
+	public final fun getReason ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1411,13 +1426,16 @@ public final class technology/polygon/omswallet/models/Transaction {
 }
 
 public final class technology/polygon/omswallet/models/TransactionHistoryResult {
-	public fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;)V
+	public fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Ltechnology/polygon/omswallet/models/TokenBalancesPage;
 	public final fun component3 ()Ljava/util/List;
-	public final fun copy (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;)Ltechnology/polygon/omswallet/models/TransactionHistoryResult;
-	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/TransactionHistoryResult;ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/TransactionHistoryResult;
+	public final fun component4 ()Ljava/util/List;
+	public final fun copy (ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;)Ltechnology/polygon/omswallet/models/TransactionHistoryResult;
+	public static synthetic fun copy$default (Ltechnology/polygon/omswallet/models/TransactionHistoryResult;ILtechnology/polygon/omswallet/models/TokenBalancesPage;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ltechnology/polygon/omswallet/models/TransactionHistoryResult;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getErrors ()Ljava/util/List;
 	public final fun getPage ()Ltechnology/polygon/omswallet/models/TokenBalancesPage;
 	public final fun getStatus ()I
 	public final fun getTransactions ()Ljava/util/List;
