@@ -294,9 +294,7 @@ class ApiDocsGeneratorTest {
                     ),
             )
         val groups =
-            requiredGroups.mapIndexed { index, name ->
-                PresentationGroup(name, if (index == 0) listOf("pkg.Client" to "Client") else emptyList())
-            }
+            listOf(PresentationGroup("Group", listOf("pkg.Client" to "Client")))
 
         val rendered = renderApiDocs(symbols, groups)
 
@@ -309,9 +307,7 @@ class ApiDocsGeneratorTest {
     @Test
     fun `requires one shared summary for grouped overloads`() {
         val groups =
-            requiredGroups.mapIndexed { index, name ->
-                PresentationGroup(name, if (index == 0) listOf("pkg.Client#send" to "Client.send") else emptyList())
-            }
+            listOf(PresentationGroup("Group", listOf("pkg.Client#send" to "Client.send")))
 
         val matching =
             mapOf(
@@ -368,12 +364,7 @@ class ApiDocsGeneratorTest {
         KotlinPsiApiExtractor().use { extractor ->
             val symbols = extractor.extract(root)
             val groups =
-                requiredGroups.mapIndexed { index, name ->
-                    PresentationGroup(
-                        name,
-                        if (index == 0) listOf("technology.polygon.omswallet.Network" to "Network") else emptyList(),
-                    )
-                }
+                listOf(PresentationGroup("Group", listOf("technology.polygon.omswallet.Network" to "Network")))
 
             val rendered = renderApiDocs(symbols, groups)
 
@@ -408,19 +399,15 @@ class ApiDocsGeneratorTest {
         KotlinPsiApiExtractor().use { extractor ->
             val symbols = extractor.extract(root)
             val groups =
-                requiredGroups.mapIndexed { index, name ->
+                listOf(
                     PresentationGroup(
-                        name,
-                        if (index == 0) {
-                            listOf(
-                                "technology.polygon.omswallet.Factory" to "Factory",
-                                "technology.polygon.omswallet.Client" to "Client",
-                            )
-                        } else {
-                            emptyList()
-                        },
-                    )
-                }
+                        "Group",
+                        listOf(
+                            "technology.polygon.omswallet.Factory" to "Factory",
+                            "technology.polygon.omswallet.Client" to "Client",
+                        ),
+                    ),
+                )
 
             val rendered = renderApiDocs(symbols, groups)
 
@@ -456,9 +443,7 @@ class ApiDocsGeneratorTest {
         KotlinPsiApiExtractor().use { extractor ->
             val symbols = extractor.extract(root)
             val groups =
-                requiredGroups.mapIndexed { index, name ->
-                    PresentationGroup(name, if (index == 0) listOf("technology.polygon.omswallet.Client" to "Client") else emptyList())
-                }
+                listOf(PresentationGroup("Group", listOf("technology.polygon.omswallet.Client" to "Client")))
 
             val rendered = renderApiDocs(symbols, groups)
 
@@ -486,16 +471,14 @@ class ApiDocsGeneratorTest {
     @Test
     fun `rejects unassigned and missing configured symbols`() {
         val symbols = mapOf("pkg.Client" to ApiSymbol("pkg.Client", mutableListOf(ApiDeclaration("class Client", null))))
-        val emptyGroups = requiredGroups.map { PresentationGroup(it, emptyList()) }
+        val emptyGroups = listOf(PresentationGroup("Group", emptyList()))
         assertContains(
             assertFailsWith<ApiDocsException> { renderApiDocs(symbols, emptyGroups) }.message.orEmpty(),
             "unassigned",
         )
 
         val missingGroups =
-            requiredGroups.mapIndexed { index, name ->
-                PresentationGroup(name, if (index == 0) listOf("pkg.Missing" to "Missing") else emptyList())
-            }
+            listOf(PresentationGroup("Group", listOf("pkg.Missing" to "Missing")))
         assertContains(
             assertFailsWith<ApiDocsException> { renderApiDocs(emptyMap(), missingGroups) }.message.orEmpty(),
             "missing",

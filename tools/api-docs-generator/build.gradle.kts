@@ -36,14 +36,9 @@ fun JavaExec.configureApiDocs(mode: String) {
     inputs.file(presentationConfig)
     if (mode == "generate") {
         outputs.file(apiDocument)
-    } else if (mode == "check") {
+    } else {
         inputs.file(apiDocument)
     }
-}
-
-tasks.register<JavaExec>("listApiDocsSymbols") {
-    description = "Lists source-visible public symbols in source order."
-    configureApiDocs("list")
 }
 
 val generateApiDocs =
