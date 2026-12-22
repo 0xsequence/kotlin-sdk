@@ -804,65 +804,21 @@ class WalletClient private constructor(
         providerLabel: String? = null,
     ): CompleteAuthResult =
         runOMSWalletOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) {
-            completeOidcIdTokenAuth(
-                idToken = idToken,
-                issuer = issuer,
-                audience = audience,
-                walletType = walletType,
-                walletSelection = walletSelection,
-                provider = provider,
-                providerLabel = providerLabel,
-                sessionLifetimeSeconds =
-                    requireWaasSessionLifetimeSeconds(
-                        sessionLifetimeSeconds,
-                    ),
-            )
-        }
-
-    private suspend fun completeOidcIdTokenAuth(
-        idToken: String,
-        issuer: String,
-        audience: String,
-        walletType: WalletType,
-        walletSelection: WalletSelectionBehavior,
-        provider: String?,
-        providerLabel: String?,
-        sessionLifetimeSeconds: UInt,
-    ): CompleteAuthResult {
-        val signingIn = beginSignIn(KeySlot.Session)
-        try {
-            val response = commitVerifier(signingIn, oidcIdTokenCommitRequest(idToken, issuer, audience))
-            holder.locked { commitSignInLocked(signingIn, response.challenge, response.verifier) }
-            val sentAt = runtime.now()
-            val auth =
-                completeAuth(
-                    signingIn,
-                    CompleteAuthRequest(
-                        identityType = IdentityType.OIDC,
-                        authMode = AuthMode.IDToken,
-                        verifier = response.verifier,
-                        answer = idToken,
-                        lifetime = sessionLifetimeSeconds,
-                    ),
+            val lifetimeSeconds = requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
+            val signingIn = beginSignIn(KeySlot.Session)
+            endingSignInOnFailure(signingIn.login) {
+                val commitment = commitVerifier(signingIn, oidcIdTokenCommitRequest(idToken, issuer, audience))
+                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+                val signIn = completeAuth(signingIn, idTokenProof(commitment.verifier, idToken), lifetimeSeconds)
+                completeWalletAuth(
+                    signIn = signIn,
+                    walletType = walletType,
+                    walletSelection = walletSelection,
+                    sessionAuth = oidcIdTokenSessionAuth(issuer, provider, providerLabel, signIn.auth),
+                    signingIn = signingIn,
                 )
-            return completeWalletAuth(
-                signIn = SignInCompletion(auth, sentAt, sessionLifetimeSeconds),
-                walletType = walletType,
-                walletSelection = walletSelection,
-                sessionAuth =
-                    oidcIdTokenSessionAuth(
-                        issuer = issuer,
-                        provider = provider,
-                        providerLabel = providerLabel,
-                        completeAuth = auth,
-                    ),
-                signingIn = signingIn,
-            )
-        } catch (throwable: Throwable) {
-            endFailedSignIn(signingIn.login)
-            throw throwable
+            }
         }
-    }
 
     /**
      * Starts a redirect sign-in: open the returned authorization URL, then pass the callback URL to
@@ -3067,7 +3023,7 @@ class WalletClient private constructor(
                 )
             linkAccount(
                 walletIds = walletIds,
-                proof = Proof(IdentityType.OIDC, AuthMode.IDToken, commitment.verifier, idToken),
+                proof = idTokenProof(commitment.verifier, idToken),
                 authOf = { oidcIdTokenSessionAuth(issuer, null, null, it) },
                 activeSession = activeSession,
                 operation = operation,
@@ -4250,6 +4206,11 @@ private class Proof(
     val verifier: String,
     val answer: String,
 )
+
+private fun idTokenProof(
+    verifier: String,
+    idToken: String,
+) = Proof(IdentityType.OIDC, AuthMode.IDToken, verifier, idToken)
 
 /** Email sign-in and email link alike: WaaS checks sha256(challenge + code). */
 private fun emailProof(
