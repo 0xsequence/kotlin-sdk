@@ -59,20 +59,9 @@ class PendingWalletSelection internal constructor(
      */
     suspend fun selectWallet(walletId: String): WalletActivationResult {
         val operation = OMSWalletOperation.PendingWalletSelectionSelectWallet
-        return runOMSWalletOperation(operation) {
-            lockSelection(operation)
-            try {
-                if (wallets.none { it.id == walletId }) {
-                    throw OMSWalletSelectionException(
-                        code = OMSWalletErrorCode.WalletSelectionUnavailable,
-                        operation = operation,
-                        message = "Selected wallet is not one of the available options",
-                    )
-                }
-                selectWalletAction(walletId)
-            } finally {
-                selectionMutex.unlock()
-            }
+        return locked(operation) {
+            requireOption(wallets, walletId, operation)
+            selectWalletAction(walletId)
         }
     }
 
@@ -80,17 +69,10 @@ class PendingWalletSelection internal constructor(
      * Creates a new wallet for [walletType], selects it, and persists it as the
      * active wallet session.
      */
-    suspend fun createAndSelectWallet(reference: String? = null): WalletActivationResult {
-        val operation = OMSWalletOperation.PendingWalletSelectionCreateAndSelectWallet
-        return runOMSWalletOperation(operation) {
-            lockSelection(operation)
-            try {
-                createAndSelectWalletAction(reference)
-            } finally {
-                selectionMutex.unlock()
-            }
+    suspend fun createAndSelectWallet(reference: String? = null): WalletActivationResult =
+        locked(OMSWalletOperation.PendingWalletSelectionCreateAndSelectWallet) {
+            createAndSelectWalletAction(reference)
         }
-    }
 
     /**
      * Claims one of [claimableWallets], selects it, and persists it as the
@@ -98,29 +80,42 @@ class PendingWalletSelection internal constructor(
      */
     suspend fun claimAndSelectWallet(walletId: String): WalletActivationResult {
         val operation = OMSWalletOperation.PendingWalletSelectionClaimAndSelectWallet
-        return runOMSWalletOperation(operation) {
-            lockSelection(operation)
+        return locked(operation) {
+            requireOption(claimableWallets, walletId, operation)
+            claimAndSelectWalletAction(walletId)
+        }
+    }
+
+    /** Runs [action] as [operation], refusing it while another action of this selection runs. */
+    private suspend fun locked(
+        operation: OMSWalletOperation,
+        action: suspend () -> WalletActivationResult,
+    ): WalletActivationResult =
+        runOMSWalletOperation(operation) {
+            if (!selectionMutex.tryLock()) {
+                throw OMSWalletSelectionException(
+                    code = OMSWalletErrorCode.WalletSelectionInFlight,
+                    operation = operation,
+                    message = "Pending wallet selection already has an action in flight",
+                )
+            }
             try {
-                if (claimableWallets.none { it.id == walletId }) {
-                    throw OMSWalletSelectionException(
-                        code = OMSWalletErrorCode.WalletSelectionUnavailable,
-                        operation = operation,
-                        message = "Selected wallet is not one of the available options",
-                    )
-                }
-                claimAndSelectWalletAction(walletId)
+                action()
             } finally {
                 selectionMutex.unlock()
             }
         }
-    }
 
-    private fun lockSelection(operation: OMSWalletOperation) {
-        if (!selectionMutex.tryLock()) {
+    private fun requireOption(
+        options: List<Wallet>,
+        walletId: String,
+        operation: OMSWalletOperation,
+    ) {
+        if (options.none { it.id == walletId }) {
             throw OMSWalletSelectionException(
-                code = OMSWalletErrorCode.WalletSelectionInFlight,
+                code = OMSWalletErrorCode.WalletSelectionUnavailable,
                 operation = operation,
-                message = "Pending wallet selection already has an action in flight",
+                message = "Selected wallet is not one of the available options",
             )
         }
     }
