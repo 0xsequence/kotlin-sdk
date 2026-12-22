@@ -18,9 +18,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.bouncycastle.crypto.digests.KeccakDigest
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletAttestationPolicy
@@ -151,6 +153,7 @@ import technology.polygon.omswallet.models.WalletKeyOrigin
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
+import technology.polygon.omswallet.network.OMSWalletJson
 import technology.polygon.omswallet.runOMSWalletOperation
 import technology.polygon.omswallet.session.OMSWalletSessionExpiryBounds
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -2570,6 +2573,7 @@ class WalletClient private constructor(
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletSendTransaction)
             activeSession.requireWalletType(WalletType.Ethereum)
             require(request.value.signum() >= 0) { "Transaction value must be non-negative" }
+            requireValidAddressChecksum(request.to, "to")
             val prepared =
                 gateway.prepareEthereumTransaction(
                     walletId = activeSession.walletId,
@@ -2739,6 +2743,8 @@ class WalletClient private constructor(
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletCallContract)
             activeSession.requireWalletType(WalletType.Ethereum)
             requireContractMethodName(method)
+            requireValidAddressChecksum(contractAddress, "contractAddress")
+            args?.forEachIndexed { index, arg -> requireValidAbiAddressChecksums(arg.type, arg.value, "args[$index]") }
             val prepared =
                 gateway.prepareEthereumContractCall(
                     walletId = activeSession.walletId,
@@ -5799,7 +5805,7 @@ private class WaasWalletGateway(
                     AuthorizeRemoteAccessRequest(
                         credentialId = credentialId,
                         walletId = walletId,
-                        grants = Grants(entries = grants.map { it.toWaas() }),
+                        grants = Grants(entries = grants.mapIndexed { index, grant -> grant.toWaas(index) }),
                         expiry = expiresAt,
                         chainId = network.id.toString(),
                         sessionId = sessionId,
@@ -6391,10 +6397,13 @@ private class WaasWalletGateway(
             custom = custom,
         )
 
-    private fun SmartSessionGrant.toWaas(): Grant =
+    private fun SmartSessionGrant.toWaas(index: Int): Grant =
         when (this) {
             is SmartSessionGrant.NativeTransfer -> {
-                to?.forEach { require(it.isEthereumHexAddress()) { "Invalid native transfer recipient" } }
+                to?.forEachIndexed { recipient, address ->
+                    require(address.isEthereumHexAddress()) { "Invalid native transfer recipient" }
+                    requireValidAddressChecksum(address, "grants[$index].to[$recipient]")
+                }
                 require(limit.signum() >= 0) { "Native transfer limit must be non-negative" }
                 Grant(
                     kind = GrantKind.NativeTransfer,
@@ -6405,6 +6414,8 @@ private class WaasWalletGateway(
             is SmartSessionGrant.Erc20Transfer -> {
                 require(token.isEthereumHexAddress()) { "Invalid ERC-20 token address" }
                 require(to?.isEthereumHexAddress() != false) { "Invalid ERC-20 recipient" }
+                requireValidAddressChecksum(token, "grants[$index].token")
+                to?.let { requireValidAddressChecksum(it, "grants[$index].to") }
                 require(limit.signum() >= 0) { "ERC-20 transfer limit must be non-negative" }
                 Grant(
                     kind = GrantKind.ERC20Transfer,
@@ -6420,6 +6431,12 @@ private class WaasWalletGateway(
 
             is SmartSessionGrant.ContractCall -> {
                 require(to.isEthereumHexAddress()) { "Invalid contract address" }
+                requireValidAddressChecksum(to, "grants[$index].to")
+                params?.forEachIndexed { paramIndex, param ->
+                    if (param.type == "address") {
+                        requireValidAddressChecksum(param.value, "grants[$index].params[$paramIndex].value")
+                    }
+                }
                 Grant(
                     kind = GrantKind.ContractCall,
                     contractCall =
@@ -6677,6 +6694,71 @@ private fun String.toWalletType(): WalletType =
 /** Shape-only `0x` + 40 hex check; EIP-55 checksum casing is not enforced. */
 @JvmSynthetic
 internal fun String.isEthereumHexAddress(): Boolean = length == 42 && startsWith("0x") && drop(2).all { it.digitToIntOrNull(16) != null }
+
+/**
+ * Throws if [value] is a mixed-case EVM address whose casing is not its EIP-55 checksum. All other
+ * strings pass, including single-case addresses and strings that are not addresses.
+ */
+@JvmSynthetic
+internal fun requireValidAddressChecksum(
+    value: String,
+    field: String,
+) {
+    val digits = if (value.startsWith("0x") || value.startsWith("0X")) value.substring(2) else value
+    if (digits.length != 40 || !digits.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return
+    if (digits.none { it in 'a'..'f' } || digits.none { it in 'A'..'F' }) return
+
+    val lowercase = digits.lowercase()
+    val keccak = KeccakDigest(256)
+    keccak.update(lowercase.toByteArray(Charsets.US_ASCII), 0, lowercase.length)
+    val hash = ByteArray(keccak.digestSize).also { keccak.doFinal(it, 0) }
+    val checksummed =
+        lowercase
+            .mapIndexed { index, digit ->
+                val nibble = (hash[index / 2].toInt() shr if (index % 2 == 0) 4 else 0) and 0x0f
+                if (nibble >= 8) digit.uppercaseChar() else digit
+            }.joinToString("")
+    require(digits == checksummed) {
+        "$field is not a valid address: the checksum of $value does not match. Copy the address again from its source."
+    }
+}
+
+/** Applies [requireValidAddressChecksum] to every address in a contract call argument. */
+private fun requireValidAbiAddressChecksums(
+    type: String,
+    value: JsonElement,
+    field: String,
+) {
+    when {
+        type == "tuple" -> {
+            (value as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { child ->
+                val childType = (child["type"] as? JsonPrimitive)?.content ?: return@forEach
+                requireValidAbiAddressChecksums(childType, child["value"] ?: return@forEach, field)
+            }
+        }
+
+        type == "tuple[]" -> {
+            (value as? JsonArray)?.forEach { requireValidAbiAddressChecksums("tuple", it, field) }
+        }
+
+        type == "address" || type.startsWith("address[") -> {
+            if (value is JsonArray) {
+                value.forEach { requireValidAbiAddressChecksums(type, it, field) }
+            } else if (value is JsonPrimitive && value.isString) {
+                // WaaS also reads an address array from a string that holds a JSON array.
+                val array =
+                    value.content
+                        .takeIf { type != "address" && it.trimStart().startsWith("[") }
+                        ?.let { runCatching { OMSWalletJson.json.parseToJsonElement(it) }.getOrNull() as? JsonArray }
+                if (array != null) {
+                    requireValidAbiAddressChecksums(type, array, field)
+                } else {
+                    requireValidAddressChecksum(value.content, field)
+                }
+            }
+        }
+    }
+}
 
 internal fun interface SessionExpiryScheduler {
     fun schedule(

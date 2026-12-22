@@ -19,6 +19,7 @@ import technology.polygon.omswallet.internal.generated.waas.ListAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.Page
 import technology.polygon.omswallet.internal.generated.waas.RevokeAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
+import technology.polygon.omswallet.models.ContractCallParamConstraint
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionRuleOperation
 import technology.polygon.omswallet.network.OMSWalletEnvironment
@@ -471,6 +472,45 @@ class WalletAccessTest {
             assertEquals(3u, typed.maxUses)
             assertEquals(3600u, typed.window?.durationSeconds)
             assertEquals(SmartSessionGrant.Unknown, grants[2])
+        }
+
+    @Test
+    fun smartSessionGrantsRefuseAWrongAddressChecksumBeforeAnyRequest() =
+        runBlocking {
+            val client = restoredWalletClient("1710000131")
+            val valid = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val invalid = "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val grants =
+                listOf(
+                    "to[1]" to SmartSessionGrant.NativeTransfer(listOf(valid, invalid), BigInteger.ONE),
+                    "token" to SmartSessionGrant.Erc20Transfer(token = invalid, limit = BigInteger.ONE),
+                    "to" to SmartSessionGrant.Erc20Transfer(token = valid, to = invalid, limit = BigInteger.ONE),
+                    "to" to SmartSessionGrant.ContractCall(to = invalid, signature = "ping()"),
+                    "params[1].value" to
+                        SmartSessionGrant.ContractCall(
+                            to = valid,
+                            signature = "transfer(address to,uint256 amount)",
+                            params =
+                                listOf(
+                                    ContractCallParamConstraint("amount", "uint256", SmartSessionRuleOperation.Lte, "10"),
+                                    ContractCallParamConstraint("to", "address", SmartSessionRuleOperation.Equal, invalid),
+                                ),
+                        ),
+                )
+
+            grants.forEach { (field, grant) ->
+                val error =
+                    runCatching {
+                        client.authorizeRemoteAccess("credential-1", Network.AMOY, listOf(grant), "2099-01-01T00:00:00Z")
+                    }.exceptionOrNull() as OMSWalletException
+                assertEquals(OMSWalletErrorCode.ValidationError, error.code)
+                assertEquals(
+                    "grants[0].$field is not a valid address: the checksum of $invalid does not match. " +
+                        "Copy the address again from its source.",
+                    error.message,
+                )
+            }
+            assertEquals(0, server.requestCount)
         }
 
     private fun restoredWalletClient(nonce: String): WalletClient =

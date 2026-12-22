@@ -2,6 +2,9 @@ package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -49,6 +52,64 @@ class WalletTransactionTest {
     fun tearDown() {
         server.close()
     }
+
+    @Test
+    fun sendAndContractCallRefuseAWrongAddressChecksumBeforeAnyRequest() =
+        runBlocking {
+            val client =
+                restoredTestWalletClient(
+                    environment =
+                        OMSWalletEnvironment(
+                            walletApiUrl = server.url("/v1/Waas/").toString(),
+                            indexerGatewayUrl = server.url("/indexer-gateway/").toString(),
+                        ),
+                    wallet = testWallet("wallet-main", "0x1111111111111111111111111111111111111111"),
+                    nonceValue = "1710000130",
+                )
+            val valid = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val invalid = "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+
+            fun address(value: String) = AbiArg(type = "address", value = JsonPrimitive(value))
+
+            fun tuple(value: String) = JsonArray(listOf(abiObject("address", JsonPrimitive(value))))
+
+            suspend fun call(
+                args: List<AbiArg>,
+                contractAddress: String = valid,
+            ) {
+                client.callContract(Network.AMOY, contractAddress, "transfer", args)
+            }
+            val refusals: List<Pair<String, suspend () -> Unit>> =
+                listOf(
+                    "to" to { client.sendTransaction(Network.AMOY, invalid, BigInteger.ONE) },
+                    "to" to { client.sendTransaction(Network.AMOY, SendTransactionRequest(invalid, BigInteger.ONE)) },
+                    "contractAddress" to { call(emptyList(), contractAddress = invalid) },
+                    "args[1]" to { call(listOf(address(valid), address(invalid))) },
+                    "args[0]" to {
+                        val nested = JsonArray(listOf(JsonArray(listOf(JsonPrimitive(valid), JsonPrimitive(invalid)))))
+                        call(listOf(AbiArg("address[2][]", nested)))
+                    },
+                    "args[0]" to { call(listOf(AbiArg("address[]", JsonPrimitive("""["$invalid"]""")))) },
+                    "args[0]" to { call(listOf(AbiArg("tuple", tuple(invalid)))) },
+                    "args[0]" to { call(listOf(AbiArg("tuple[]", JsonArray(listOf(tuple(valid), tuple(invalid)))))) },
+                )
+
+            refusals.forEach { (field, refusal) ->
+                val error = runCatching { refusal() }.exceptionOrNull() as OMSWalletException
+                assertEquals(OMSWalletErrorCode.ValidationError, error.code)
+                assertEquals(
+                    "$field is not a valid address: the checksum of $invalid does not match. " +
+                        "Copy the address again from its source.",
+                    error.message,
+                )
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+    private fun abiObject(
+        type: String,
+        value: JsonElement,
+    ) = JsonObject(mapOf("type" to JsonPrimitive(type), "value" to value))
 
     @Test
     fun sendTransactionMatchesWaasRequestShape() =
