@@ -38,6 +38,7 @@ import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.io.IOException
 import java.math.BigInteger
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -2560,6 +2561,45 @@ class WalletSessionTest {
             assertEquals(listOf(OMSWalletErrorCode.RequestFailed, OMSWalletErrorCode.RequestFailed), codes)
             assertEquals(1, reads.get())
             assertEquals(snapshot, client.snapshotSession())
+        }
+
+    @Test
+    fun aSignatureInProgressBlocksNeitherReadersNorSignOut() =
+        runBlocking {
+            val signing = CountDownLatch(1)
+            val finishSigning = CountDownLatch(1)
+            val signer =
+                object : TrackingCredentialSigner() {
+                    override fun sign(preimage: String): String {
+                        signing.countDown()
+                        finishSigning.await(5, TimeUnit.SECONDS)
+                        return TEST_SIGNATURE
+                    }
+                }
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(activeSessionSnapshot()),
+                    credentialSigner = signer,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(activeSessionSnapshot())
+
+            val request = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "hello") } }
+            assertTrue(signing.await(5, TimeUnit.SECONDS))
+            CompletableFuture
+                .runAsync {
+                    client.session
+                    client.signOut()
+                }.get(2, TimeUnit.SECONDS)
+            finishSigning.countDown()
+
+            val error = request.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(0, server.requestCount)
         }
 
     private fun expiryTimerClient(

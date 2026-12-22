@@ -19,7 +19,8 @@ internal class SlottedCredentialSigner(
             field = value
         }
 
-    private val current: CredentialSigner
+    /** The key of the slot in use. */
+    val current: CredentialSigner
         get() = if (usesGuest) checkNotNull(guest) else main
 
     override val signingAlgorithm: WalletSigningAlgorithm

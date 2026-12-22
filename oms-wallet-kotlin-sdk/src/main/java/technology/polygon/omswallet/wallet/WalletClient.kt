@@ -4534,12 +4534,20 @@ class WalletClient private constructor(
         return stored != null && stored.signerAddress == snapshot.signerAddress
     }
 
+    /**
+     * Signs a request of the session at [requiredSessionRevision]. The nonce and signature are made
+     * outside the lifecycle lock, which the main-thread getters take, and the request is refused if
+     * the session changed meanwhile.
+     */
     private fun authorizeSignedRequest(
         requiredSessionRevision: Long,
         allowCredentialCreation: Boolean,
         endpoint: String,
         body: String,
-    ): SignedRequestAuthorization =
+    ): SignedRequestAuthorization {
+        val key: CredentialSigner
+        val credentialId: String
+        val usesSessionCredential: Boolean
         synchronized(runtime.lifecycleLock) {
             walletSession.requireRevision(requiredSessionRevision)
             val snapshot = walletSession.snapshot()
@@ -4557,36 +4565,40 @@ class WalletClient private constructor(
             ) {
                 endSessionWithMismatchedSignerLocked(snapshot, requiredSessionRevision, actualSignerAddress)
             }
+            key = signer.current
+            credentialId = actualSignerAddress
             // Sign-in requests run before WaaS has verified the credential.
-            val usesSessionCredential = !snapshot?.expiresAt.isNullOrBlank()
-            // The nonce is stored before it is used; a failed write is the device's storage, not the session.
-            val nonce =
-                try {
-                    signer.nextNonce()
-                } catch (throwable: Exception) {
-                    throw OMSWalletStorageException(message = "Failed to persist the request nonce", cause = throwable)
-                }
-            val preimage =
-                WalletRequestSigner.buildWalletRequestPreimage(
-                    endpoint = endpoint,
-                    nonce = nonce,
-                    scope = projectId,
-                    payload = body,
-                    requestPathPrefix = WaasApi.basePath,
-                )
-            SignedRequestAuthorization(
-                walletSignatureHeader =
-                    WalletRequestSigner.buildWalletSignatureHeader(
-                        signingAlgorithm = signer.signingAlgorithm,
-                        scope = projectId,
-                        credentialId = actualSignerAddress,
-                        nonce = nonce,
-                        signature = signer.sign(preimage),
-                    ),
-                usesSessionCredential = usesSessionCredential,
-                credentialId = actualSignerAddress,
-            )
+            usesSessionCredential = !snapshot?.expiresAt.isNullOrBlank()
         }
+        val header =
+            runCatching {
+                // The nonce is stored before it is used; a failed write is the device's storage, not the session.
+                val nonce =
+                    try {
+                        key.nextNonce()
+                    } catch (throwable: Exception) {
+                        throw OMSWalletStorageException(message = "Failed to persist the request nonce", cause = throwable)
+                    }
+                val preimage =
+                    WalletRequestSigner.buildWalletRequestPreimage(
+                        endpoint = endpoint,
+                        nonce = nonce,
+                        scope = projectId,
+                        payload = body,
+                        requestPathPrefix = WaasApi.basePath,
+                    )
+                WalletRequestSigner.buildWalletSignatureHeader(
+                    signingAlgorithm = key.signingAlgorithm,
+                    scope = projectId,
+                    credentialId = credentialId,
+                    nonce = nonce,
+                    signature = key.sign(preimage),
+                )
+            }
+        // Checked before a signing failure is reported: an ended session's key is already gone.
+        synchronized(runtime.lifecycleLock) { walletSession.requireRevision(requiredSessionRevision) }
+        return SignedRequestAuthorization(header.getOrThrow(), usesSessionCredential, credentialId)
+    }
 
     /**
      * Executes [prepared]. [enrichFeeOptions] adds the wallet's balances to the
