@@ -62,45 +62,48 @@ a guest upgrade keeps the `Login`. `install` is the only way into a state and
 
 ## Credential Refresh
 
-`refreshSessionCredential` in `WalletClient` is the only refresh primitive.
-Concurrent callers for the same session share one in-flight request, and a
-result is applied only while the state that started it is current (an expiry
-update keeps the state, so in-flight operations keep their ownership).
-Outcomes:
+`renew` in `WalletClient` is the only refresh primitive. One `GetCredential`
+runs per session state at a time, concurrent callers share it, and its result
+is applied only while that state is current (an expiry update keeps the state,
+so in-flight operations keep their ownership). It runs apart from its callers:
+cancelling one stops only that wait. Outcomes:
 
 | Outcome | Cause | Effect |
 |---|---|---|
-| Refreshed | `GetCredential` succeeded with a parseable `expiresAt` | The expiry replaces the session expiry (later or earlier), is saved to the session store, and reschedules the expiry task; its completion time becomes the last expiry read |
+| Renewed | `GetCredential` succeeded with a parseable `expiresAt` | The expiry replaces the session expiry (later or earlier), is saved to the session store, and reschedules the expiry task; its completion time becomes the last expiry read |
 | Ended | 7202 or 7203 (the transport ends the session), or 7207 (the refresh ends it) | The session ended and listeners were notified |
-| Unavailable | Network or any other error, or an `expiresAt` that does not parse | Session unchanged |
-| Busy | A signed session request was in flight when a background refresh tried to start, or the caller that started the shared refresh was cancelled | Skipped until the next trigger; a caller that needs an answer (a protected operation) starts a new refresh |
+| Unreachable | Network or any other error, or an `expiresAt` that does not parse | Session unchanged |
+| Skipped | A signed session request was in flight when a background refresh tried to start, or the state was left | Skipped until the next trigger; a caller that needs an answer (a protected operation) starts a new refresh |
 
 Triggers:
 
-- Session read (`readSessionExpiryInForeground`), after a restore and from the
+- Session read (`readExpiryInForeground`), after a restore and from the
   expiry task: reads the expiry once the app has a started activity (the
   process lifecycle, `ProcessLifecycleOwner`), because the read extends the
   session: a process started in the background (a push message, a broadcast, a
   scheduled job, or boot) runs it once an activity starts, and skips it if the
   session changed meanwhile or another read succeeded since it was requested.
-  Only one read is pending at a time; the expiry task joins one already waiting.
-  Refreshed keeps the session; Ended expires it; Unavailable or Busy keep the session and retry the
-  read after 60 seconds, doubling up to 15 minutes, each time once the app is in
-  the foreground. A restore leaves the 6-hour refresh clock unset, and so does a
-  read that is Busy or Unavailable, so until a read reaches WaaS the next
-  successful signed call refreshes.
+  Only one read is pending at a time; the expiry task joins one already waiting,
+  and a wallet switch or sign-out cancels it. Renewed keeps the session; Ended
+  expires it; Unreachable or Skipped keep the session and retry the read after 60
+  seconds, doubling up to 15 minutes, each time once the app is in the
+  foreground. A restore leaves the 6-hour refresh clock unset, and so does a
+  read that is Skipped or Unreachable, so until a read reaches WaaS the next
+  successful signed call refreshes. A renewed expiry that is still past by the
+  device clock (the clock is far ahead) ends an account session; a guest session
+  is kept and read again with the same backoff.
 - Expiry task at the local expiry `L`: a session past its lifetime cap or a
   pending manual wallet selection expires without a request; any other session
   starts the session read.
 - Protected operation on a locally expired session: past the lifetime cap,
   throws `OMS_SESSION_EXPIRED` without a request; otherwise awaits the refresh.
-  Refreshed continues the operation; Ended throws `OMS_SESSION_EXPIRED` (a guest
-  session waits for its re-auth and continues); Unavailable throws the network error and keeps the
+  Renewed continues the operation; Ended throws `OMS_SESSION_EXPIRED` (a guest
+  session waits for its re-auth and continues); Unreachable throws the network error and keeps the
   session. A guest session goes on after WaaS confirms or renews its credential even
   when the expiry is still past by the device clock.
 - After a successful signed call (not `GetCredential`): background refresh when
   the last `GetCredential` sent or sign-in was at least 6 hours ago, or no
-  `GetCredential` has reached WaaS since a restore. A refresh skipped as Busy
+  `GetCredential` has reached WaaS since a restore. A refresh skipped as busy
   sends nothing, so it does not restart the 6 hours and the next successful
   signed call tries again.
 - A signed call other than `GetCredential` answered with 7207 `Unauthorized`:
@@ -165,8 +168,8 @@ flowchart TD
   O -- "Yes" --> CP{"Past its lifetime cap or pending selection?"}
   CP -- "Yes" --> P
   CP -- "No" --> RF{"Read the expiry once the app is in the foreground"}
-  RF -- "Refreshed" --> G
-  RF -- "Unavailable or Busy" --> RT["Keep session, read again after a backoff"]
+  RF -- "Renewed" --> G
+  RF -- "Unreachable or Skipped" --> RT["Keep session, read again after a backoff"]
   RT --> RF
   RF -- "Ended" --> P["Clear in-memory session and signer"]
   P --> Q["Keep expired metadata in storage"]
@@ -176,8 +179,8 @@ flowchart TD
   S -- "No" --> T["Continue operation"]
   S -- "Yes, past its lifetime cap" --> P
   S -- "Yes" --> RO{"Refresh credential"}
-  RO -- "Refreshed" --> T
-  RO -- "Unavailable" --> X["Throw network error, keep session"]
+  RO -- "Renewed" --> T
+  RO -- "Unreachable" --> X["Throw network error, keep session"]
   RO -- "Ended" --> P
   T --> W{"WaaS rejects credential (7202/7203)?"}
   W -- "Yes" --> P

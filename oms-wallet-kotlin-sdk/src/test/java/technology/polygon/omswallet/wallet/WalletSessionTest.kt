@@ -738,6 +738,8 @@ class WalletSessionTest {
 
             assertEquals("0xsigned", waiter.await())
             assertTrue(owner.isCancelled)
+            // The read the cancelled operation started is the one the other got its answer from.
+            assertEquals(1, refreshes.get())
             assertEquals("2026-01-11T00:00:00Z", client.session?.expiresAt)
         }
 

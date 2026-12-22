@@ -101,7 +101,7 @@ internal class SessionHolder(
 
     /** The only way into a state; [end] is the only way out of a sign-in. */
     fun <S : SessionState> install(next: S): S {
-        if (next.login !== state.login) state.login?.cancelWork()
+        state.login?.cancelWork()
         state = next
         return next
     }

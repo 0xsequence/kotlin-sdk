@@ -71,6 +71,8 @@ class GuestAndLinkedAccountsTest {
         attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck,
         store: OMSWalletSessionMetadataStore = sessionStore,
         deviceClockAheadMillis: Long = 0,
+        scheduler: SessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+        refreshLauncher: CredentialRefreshLauncher = CredentialRefreshLauncher { block -> thread { runBlocking { block() } } },
     ): WalletClient =
         WalletClient
             .create(
@@ -83,9 +85,9 @@ class GuestAndLinkedAccountsTest {
                 credentialSigner = mainKey,
                 guestCredentialSigner = guestKey,
                 guestAccountStore = guestStore,
-                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                sessionExpiryScheduler = scheduler,
                 sessionChangeDispatcher = { it() },
-                credentialRefreshLauncher = { block -> thread { runBlocking { block() } } },
+                credentialRefreshLauncher = refreshLauncher,
                 now = { clock + deviceClockAheadMillis },
                 attestationCheck = attestationCheck,
             ).also { it.onSessionChange { event -> events += event } }
@@ -123,6 +125,41 @@ class GuestAndLinkedAccountsTest {
             assertEquals(first.id, again.id)
             assertEquals(creates, waas.requestsOf("CreateWallet").size)
         }
+
+    @Test
+    fun aGuestWhoseDeviceClockIsFarAheadReadsItsExpiryWithBackoffInsteadOfInALoop() {
+        val scheduler = RecordingSessionExpiryScheduler()
+        val refreshes = ArrayDeque<suspend () -> Unit>()
+
+        fun runRefreshes() {
+            while (refreshes.isNotEmpty()) refreshes.removeFirst().let { runBlocking { it() } }
+        }
+        val client =
+            client(
+                deviceClockAheadMillis = 365L * 24 * 60 * 60 * 1000,
+                scheduler = scheduler,
+                refreshLauncher = { refreshes.addLast(it) },
+            )
+        runBlocking { client.signInAsGuest() }
+
+        // By this device's clock every expiry WaaS returns has passed, so the expiry task is due at once.
+        repeat(5) {
+            scheduler.scheduledTasks.firstOrNull { it.delayMillis == 0L }?.let { it.action() }
+            runRefreshes()
+        }
+
+        assertEquals(1, waas.requestsOf("GetCredential").size)
+        assertEquals(1, waas.requestsOf("CompleteAuth").size)
+        assertEquals(listOf(60_000L), scheduler.scheduledTasks.map { it.delayMillis }.filter { it > 0 })
+
+        scheduler.scheduledTasks.single { it.delayMillis > 0 }.action()
+        runRefreshes()
+
+        assertEquals(2, waas.requestsOf("GetCredential").size)
+        assertEquals(1, waas.requestsOf("CompleteAuth").size)
+        assertEquals(listOf(120_000L), scheduler.scheduledTasks.map { it.delayMillis }.filter { it > 0 })
+        assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+    }
 
     @Test
     fun aLapsedGuestCredentialSignsInAgainWithoutEndingTheSession() =

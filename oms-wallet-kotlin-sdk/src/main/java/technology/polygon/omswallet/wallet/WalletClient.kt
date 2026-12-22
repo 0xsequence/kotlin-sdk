@@ -5,12 +5,14 @@ import android.os.Looper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -177,6 +179,7 @@ import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlin.coroutines.resume
 import technology.polygon.omswallet.internal.generated.waas.NetworkFamily as WaasNetworkFamily
 import technology.polygon.omswallet.internal.generated.waas.Page as WaasPage
 import technology.polygon.omswallet.internal.generated.waas.TransactionMode as WaasTransactionMode
@@ -211,49 +214,33 @@ private class WalletScopeRuntime(
 
     /** Keeps credential refreshes from overlapping other signed session requests. */
     val keyQueue = KeyQueue()
+
+    /** Runs what outlives its caller: the expiry reads and renewals. Cancelling a caller only stops its wait. */
+    val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 }
 
-internal class CredentialRefreshInFlight(
+/** The one GetCredential in flight for [state]. */
+internal class Renewal(
     val state: SessionState,
-    val result: CompletableDeferred<CredentialRefreshOutcome>,
-)
+) {
+    val outcome = CompletableDeferred<RenewalOutcome>()
+}
 
-/** Result of reading the session credential's current expiry with GetCredential. */
-internal sealed interface CredentialRefreshOutcome {
+/** What reading the session credential's current expiry with GetCredential came to. */
+internal sealed interface RenewalOutcome {
     /** WaaS confirmed the credential and its expiry was applied to the session. */
-    data object Refreshed : CredentialRefreshOutcome
+    data object Renewed : RenewalOutcome
 
     /** WaaS rejected the credential (7202/7203, or 7207 from GetCredential) and the session was ended. */
-    data object Ended : CredentialRefreshOutcome
+    data object Ended : RenewalOutcome
 
     /** WaaS could not be reached, failed, or returned an unparseable expiry; the session is unchanged. */
-    data class Unavailable(
+    data class Unreachable(
         val cause: Throwable,
-    ) : CredentialRefreshOutcome
+    ) : RenewalOutcome
 
-    /** The session changed while the refresh ran; its result was not applied. */
-    data object Stale : CredentialRefreshOutcome
-
-    /**
-     * A background refresh was skipped because a signed session request was in flight, or the
-     * refresh shared by this caller was cancelled.
-     */
-    data object Busy : CredentialRefreshOutcome
-}
-
-/** Control flow for a session check that found the session locally expired. */
-private class LocallyExpiredSession : RuntimeException(null, null, false, false)
-
-/** What a session check does about an expiry that is past by the device clock. */
-private enum class LocalExpiry {
-    /** Read the current expiry from WaaS first. */
-    Read,
-
-    /** WaaS was asked, so the session ends. */
-    End,
-
-    /** WaaS just confirmed or renewed a guest's credential: go on, whatever the device clock says. */
-    Confirmed,
+    /** Not read, or not applied: the state was left, or the key was busy and nobody was waiting. */
+    data object Skipped : RenewalOutcome
 }
 
 private object WalletScopeRuntimeRegistry {
@@ -562,7 +549,7 @@ class WalletClient private constructor(
                 true
             }
         // The stored expiry may predate server-side sliding; read the current one.
-        restored?.let(::readSessionExpiryInForeground)
+        restored?.let(::readExpiryInForeground)
         return isActive
     }
 
@@ -584,114 +571,75 @@ class WalletClient private constructor(
     }
 
     /**
-     * Reads the session's expiry with GetCredential once the app is in the foreground, unless a read
-     * is already pending. The read extends a live session like any signed request, so a process
-     * started in the background waits for the app to be used. Used after a restore and by the expiry
-     * timer.
+     * Reads [state]'s expiry once the app is in the foreground, unless its read is already pending.
+     * The read extends a live session like any signed request, so a process started in the background
+     * waits for the app to be used. Leaving the state cancels the wait, so a process that never shows
+     * UI does not keep this client registered with the Application.
      */
-    private fun readSessionExpiryInForeground(state: SessionState) {
-        val login = state.login ?: return
-        val readBefore =
+    private fun readExpiryInForeground(state: SessionState) {
+        val read =
             holder.locked {
-                if (holder.state !== state || login.readOwner === state) return
-                // A read left from before a wallet switch is replaced, with a fresh backoff.
-                cancelSessionReadLocked(login)
-                login.readOwner = state
-                login.readRetryDelayMillis = null
-                login.readAt
+                val login = state.login
+                if (holder.state !== state || login == null || login.read?.isCompleted == false) return
+                runtime.sessionScope
+                    .launch(start = CoroutineStart.LAZY) { readExpiry(state, login) }
+                    .also { login.read = it }
             }
-        readSessionExpiryInForeground(state, readBefore)
+        read.start()
     }
 
     /**
-     * Ending the session cancels the wait, so a process that never shows UI does not keep this
-     * client registered with the Application. A read that succeeded since [readBefore] (for example
-     * a wallet call's) has already applied the expiry, so this one is skipped.
+     * Reads again after 60 seconds, doubling up to 15 minutes, while WaaS cannot be reached, so a
+     * session read offline is settled soon after the network returns. A guest WaaS confirmed whose
+     * expiry is still past by the device clock is read again the same way.
      */
-    private fun readSessionExpiryInForeground(
-        state: SessionState,
-        readBefore: Long?,
-    ) {
-        val login = state.login ?: return
-        try {
-            val cancel =
-                foregroundRunner.runInForeground {
-                    val current =
-                        holder.locked {
-                            login.cancelRead = null
-                            if (holder.state !== state) return@locked false
-                            (login.readAt == readBefore).also { if (!it) finishSessionReadLocked(login) }
-                        }
-                    if (current) {
-                        launchCredentialRefresh(state) { outcome -> onSessionRead(state, outcome) }
-                    }
-                }
-            // A read that already ran here may have scheduled its retry, whose cancel is kept.
-            val stillCurrent =
-                holder.locked {
-                    (holder.state === state).also { current ->
-                        if (current && login.cancelRead == null) login.cancelRead = cancel
-                    }
-                }
-            if (!stillCurrent) cancel()
-        } catch (_: Throwable) {
-            // The read is best effort; local expiry stays in effect.
-            holder.locked {
-                if (holder.state === state) finishSessionReadLocked(login)
-            }
-        }
-    }
-
-    /**
-     * A read that could not reach WaaS keeps the session and is retried with backoff, each time once
-     * the app is in the foreground, so a session read offline is settled soon after the network
-     * returns.
-     */
-    private fun onSessionRead(
-        state: SessionState,
-        outcome: CredentialRefreshOutcome,
-    ) {
-        holder.locked {
-            val login = state.login
-            if (holder.state !== state || login == null) return
-            if (outcome is CredentialRefreshOutcome.Unavailable || outcome == CredentialRefreshOutcome.Busy) {
-                // Leave the stored expiry due for a read on the next successful signed request.
-                login.refreshAttemptedAt = null
-                scheduleSessionReadRetryLocked(state, login)
-                return
-            }
-            finishSessionReadLocked(login)
-            if (state.snapshot()?.isExpired(runtime.now()) == true) {
-                expireSessionLocked(state)
-            }
-        }
-    }
-
-    private fun scheduleSessionReadRetryLocked(
+    private suspend fun readExpiry(
         state: SessionState,
         login: Login,
     ) {
-        val delayMillis = login.readRetryDelayMillis ?: CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS
-        login.readRetryDelayMillis = minOf(delayMillis * 2, CREDENTIAL_RETRY_MAX_DELAY_MILLIS)
-        val readBefore = login.readAt
-        cancelSessionReadLocked(login)
-        val task =
-            runtime.sessionExpiryScheduler.schedule(delayMillis) {
-                holder.locked { login.cancelRead = null }
-                readSessionExpiryInForeground(state, readBefore)
+        var retryDelayMillis = CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS
+        try {
+            var readBefore = holder.locked { login.readAt }
+            while (true) {
+                awaitForeground()
+                // A read that succeeded meanwhile (a wallet call's) has already applied the expiry.
+                if (holder.locked { holder.state !== state || login.readAt != readBefore }) return
+                val outcome = renewInBackground(state)
+                holder.locked {
+                    if (holder.state !== state) return
+                    if (outcome is RenewalOutcome.Unreachable || outcome == RenewalOutcome.Skipped) {
+                        // Leave the stored expiry due for a read on the next successful signed request.
+                        login.refreshAttemptedAt = null
+                    } else {
+                        if (state.snapshot()?.isExpired(runtime.now()) != true) return
+                        if (outcome != RenewalOutcome.Renewed || !isGuestSession(state)) {
+                            expireSessionLocked(state)
+                            return
+                        }
+                    }
+                    readBefore = login.readAt
+                }
+                awaitScheduled(retryDelayMillis)
+                retryDelayMillis = minOf(retryDelayMillis * 2, CREDENTIAL_RETRY_MAX_DELAY_MILLIS)
             }
-        login.cancelRead = { task.cancel() }
+        } catch (throwable: CancellationException) {
+            throw throwable
+        } catch (_: Throwable) {
+            // The read is best effort; local expiry stays in effect.
+        }
     }
 
-    private fun finishSessionReadLocked(login: Login) {
-        login.readOwner = null
-        login.readRetryDelayMillis = null
-        login.cancelRead = null
-    }
+    private suspend fun awaitForeground(): Unit =
+        suspendCancellableCoroutine { continuation ->
+            val cancel = foregroundRunner.runInForeground { continuation.resume(Unit) }
+            continuation.invokeOnCancellation { cancel() }
+        }
 
-    private fun cancelSessionReadLocked(login: Login) {
-        login.cancelRead.also { login.cancelRead = null }?.invoke()
-    }
+    private suspend fun awaitScheduled(delayMillis: Long): Unit =
+        suspendCancellableCoroutine { continuation ->
+            val task = runtime.sessionExpiryScheduler.schedule(delayMillis) { continuation.resume(Unit) }
+            continuation.invokeOnCancellation { task.cancel() }
+        }
 
     private fun clearConsumedOidcRedirectAuthLocked() {
         runCatching {
@@ -1463,41 +1411,19 @@ class WalletClient private constructor(
     }
 
     private suspend fun requirePendingWalletSelection(selection: SessionState.Choosing) {
-        refreshingLocalExpiry(OMSWalletOperation.PendingWalletSelection, selection) { expiry ->
-            checkPendingWalletSelection(selection, expiry)
-        }
-    }
-
-    private fun checkPendingWalletSelection(
-        selection: SessionState.Choosing,
-        expiry: LocalExpiry,
-    ) {
-        val pending =
-            holder.locked {
-                if (holder.state === selection && selection.snapshot().isExpired(runtime.now())) {
-                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession()
-                    expireSessionLocked(selection)
-                    return@locked false
-                }
-                try {
-                    check(holder.state === selection) { "Pending wallet selection is no longer active" }
-                    requireActiveCredentialLocked(selection)
-                } catch (throwable: IllegalStateException) {
-                    throw OMSWalletSelectionException(
-                        code = OMSWalletErrorCode.WalletSelectionStale,
-                        operation = OMSWalletOperation.PendingWalletSelection,
-                        message = throwable.message ?: "Pending wallet selection is no longer active",
-                        cause = throwable,
-                    )
-                }
-                true
+        settleExpiry(OMSWalletOperation.PendingWalletSelection, selection)
+        holder.locked {
+            try {
+                check(holder.state === selection) { "Pending wallet selection is no longer active" }
+                requireActiveCredentialLocked(selection)
+            } catch (throwable: IllegalStateException) {
+                throw OMSWalletSelectionException(
+                    code = OMSWalletErrorCode.WalletSelectionStale,
+                    operation = OMSWalletOperation.PendingWalletSelection,
+                    message = throwable.message ?: "Pending wallet selection is no longer active",
+                    cause = throwable,
+                )
             }
-        if (!pending) {
-            throw OMSWalletSessionException(
-                code = OMSWalletErrorCode.SessionExpired,
-                operation = OMSWalletOperation.PendingWalletSelection,
-                message = "Wallet session expired",
-            )
         }
     }
 
@@ -2566,74 +2492,31 @@ class WalletClient private constructor(
         requireCredential: Boolean = true,
     ): SessionState.Active {
         val called = holder.locked { holder.state }
-        return refreshingLocalExpiry(operation, called) { expiry ->
-            checkActiveWalletSession(called, operation, requireCredential, expiry)
+        settleExpiry(operation, called)
+        return holder.locked {
+            if (holder.state.snapshot() == null) throw OMSWalletSessionException(operation = operation)
+            if (holder.state !== called) throw SessionChangedException()
+            val active =
+                called as? SessionState.Active
+                    ?: throw OMSWalletSessionException(
+                        operation = operation,
+                        message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
+                    )
+            if (requireCredential) requireActiveCredentialLocked(active)
+            active
         }
-    }
-
-    private fun checkActiveWalletSession(
-        called: SessionState,
-        operation: OMSWalletOperation?,
-        requireCredential: Boolean,
-        expiry: LocalExpiry,
-    ): SessionState.Active {
-        val active =
-            holder.locked {
-                val snapshot = holder.state.snapshot() ?: throw OMSWalletSessionException(operation = operation)
-                if (holder.state !== called) throw SessionChangedException()
-                if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
-                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession()
-                    expireSessionLocked(called)
-                    return@locked null
-                }
-                val active =
-                    called as? SessionState.Active
-                        ?: throw OMSWalletSessionException(
-                            operation = operation,
-                            message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
-                        )
-                if (requireCredential) requireActiveCredentialLocked(active)
-                active
-            }
-        return active
-            ?: throw OMSWalletSessionException(
-                code = OMSWalletErrorCode.SessionExpired,
-                operation = operation,
-                message = "Wallet session expired",
-            )
     }
 
     /** The verified sign-in of [called], still current, with or without a wallet. */
     private suspend fun requireWalletSelectionOrActiveSession(called: SessionState = holder.locked { holder.state }): SessionState {
-        refreshingLocalExpiry(operation = null, called) { expiry ->
-            checkWalletSelectionOrActiveSession(called, expiry)
+        settleExpiry(operation = null, called)
+        holder.locked {
+            if (holder.state.snapshot() == null) error(NO_ACTIVE_SESSION_MESSAGE)
+            if (holder.state !== called) throw SessionChangedException()
+            if (called is SessionState.SigningIn) throw OMSWalletSessionException()
+            requireActiveCredentialLocked(called)
         }
         return called
-    }
-
-    private fun checkWalletSelectionOrActiveSession(
-        called: SessionState,
-        expiry: LocalExpiry,
-    ) {
-        val expired =
-            holder.locked {
-                val snapshot = holder.state.snapshot() ?: error(NO_ACTIVE_SESSION_MESSAGE)
-                if (holder.state !== called) throw SessionChangedException()
-                if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
-                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession()
-                    expireSessionLocked(called)
-                    return@locked true
-                }
-                if (called is SessionState.SigningIn) throw OMSWalletSessionException()
-                requireActiveCredentialLocked(called)
-                false
-            }
-        if (expired) {
-            throw OMSWalletSessionException(
-                code = OMSWalletErrorCode.SessionExpired,
-                message = "Wallet session expired",
-            )
-        }
     }
 
     private fun requireActiveCredentialLocked(state: SessionState) {
@@ -2699,70 +2582,62 @@ class WalletClient private constructor(
     }
 
     /**
-     * Runs a session check; when it finds [called] locally expired, refreshes the expiry first.
-     * The operation stays with the state it was called in: the checks made after the refresh fail
-     * once that state was left, by a sign-out, a new sign-in, or a wallet switch.
+     * Settles a locally expired [called] before an operation uses it: past the lifetime cap it has
+     * ended, and otherwise its expiry is read and the session kept or ended by the answer. A guest goes
+     * on once WaaS confirms or renews its credential, whatever the device clock says. The operation
+     * stays with [called]: the check that follows fails once that state was left.
      */
-    private suspend fun <T> refreshingLocalExpiry(
+    private suspend fun settleExpiry(
         operation: OMSWalletOperation?,
         called: SessionState,
-        check: (LocalExpiry) -> T,
-    ): T {
-        try {
-            return check(LocalExpiry.Read)
-        } catch (_: LocallyExpiredSession) {
-            // Read the expiry first.
+    ) {
+        var capPassed = false
+        holder.locked {
+            val snapshot = called.snapshot()
+            if (holder.state !== called || snapshot?.isExpired(runtime.now()) != true) return
+            // Past its lifetime cap the session has ended, whatever WaaS would say.
+            capPassed = snapshot.hasPassedLifetimeCap(runtime.now())
+            if (capPassed) expireSessionLocked(called)
         }
-
-        fun expired() =
-            OMSWalletSessionException(
-                code = OMSWalletErrorCode.SessionExpired,
-                operation = operation,
-                message = "Wallet session expired",
-            )
-        // Past its lifetime cap the session has ended, whatever WaaS would say.
-        val capPassed =
-            holder.locked {
-                (holder.state === called && called.snapshot()?.hasPassedLifetimeCap(runtime.now()) == true)
-                    .also { if (it) expireSessionLocked(called) }
-            }
-        if (capPassed) {
-            if (guestSessionContinues(called)) return check(LocalExpiry.Confirmed)
-            throw expired()
-        }
-        when (val outcome = refreshSessionCredential(called, background = false)) {
-            is CredentialRefreshOutcome.Unavailable -> {
+        val outcome =
+            if (capPassed) RenewalOutcome.Ended else renew(called, SignedRequestDeadline(signedRequestTimeoutMillis))
+        when (outcome) {
+            is RenewalOutcome.Unreachable -> {
                 val cause = outcome.cause
                 // The read never left this client (its deadline passed first): a request error.
                 throw if (cause is SignedRequestNotSentException && operation != null) cause.toOMSWalletException(operation) else cause
             }
 
-            CredentialRefreshOutcome.Ended -> {
-                if (guestSessionContinues(called)) return check(LocalExpiry.Confirmed)
-                throw expired()
+            RenewalOutcome.Ended -> {
+                if (guestSessionContinues(called)) return
             }
 
-            CredentialRefreshOutcome.Refreshed -> {
-                if (isGuestSession(called)) return check(LocalExpiry.Confirmed)
-            }
-
-            else -> {
-                Unit
+            RenewalOutcome.Renewed, RenewalOutcome.Skipped -> {
+                if (outcome == RenewalOutcome.Renewed && isGuestSession(called)) return
+                val stillExpired =
+                    holder.locked {
+                        (holder.state === called && called.snapshot()?.isExpired(runtime.now()) == true)
+                            .also { if (it) expireSessionLocked(called) }
+                    }
+                if (!stillExpired) return
             }
         }
-        return check(LocalExpiry.End)
+        throw OMSWalletSessionException(
+            code = OMSWalletErrorCode.SessionExpired,
+            operation = operation,
+            message = "Wallet session expired",
+        )
     }
 
-    private fun launchCredentialRefresh(
-        state: SessionState,
-        onOutcome: (CredentialRefreshOutcome) -> Unit = {},
-    ) {
+    /** Reads the expiry through the background launcher, unless the key is busy. */
+    private suspend fun renewInBackground(state: SessionState): RenewalOutcome =
+        suspendCancellableCoroutine { continuation ->
+            runtime.credentialRefreshLauncher.launch { continuation.resume(renew(state, deadline = null)) }
+        }
+
+    private fun launchRenewal(state: SessionState) {
         try {
-            runtime.credentialRefreshLauncher.launch {
-                onOutcome(
-                    refreshSessionCredential(state, background = true),
-                )
-            }
+            runtime.credentialRefreshLauncher.launch { renew(state, deadline = null) }
         } catch (_: Throwable) {
             // Background refresh is best effort; local expiry stays in effect.
         }
@@ -2770,90 +2645,66 @@ class WalletClient private constructor(
 
     /** WaaS refused a wallet request of [owner] as unauthorized: GetCredential tells whether it revoked the credential. */
     private fun refreshRejectedCredential(owner: SessionOwner) {
-        holder.locked { holder.state.takeIf { holder.isCurrent(owner) } }?.let { launchCredentialRefresh(it) }
+        holder.locked { holder.state.takeIf { holder.isCurrent(owner) } }?.let(::launchRenewal)
     }
 
     /**
-     * Reads the session credential's current expiry from WaaS. Concurrent callers for the same
-     * session share one request, and the result is applied only while that session is current.
+     * Reads the session credential's current expiry from WaaS. One read per state runs at a time, shared
+     * by everyone who needs it, and its result is applied only while that state is current. It runs
+     * apart from its callers, so cancelling one of them cancels only that wait.
      *
-     * An awaited refresh is bounded like a signed request, from when its caller starts waiting:
-     * for the credential's turn, for a refresh another caller started, and for GetCredential
-     * itself. When the bound passes first, the outcome is [CredentialRefreshOutcome.Unavailable]
-     * with a not-sent error, and the session is kept.
+     * A caller that needs the answer passes a [deadline], which bounds it like a signed request: for
+     * the key's turn, for a read another caller started, and for GetCredential itself. When the bound
+     * passes first, the outcome is [RenewalOutcome.Unreachable] with a not-sent error. Without one the
+     * read runs only if the key is free.
      */
-    private suspend fun refreshSessionCredential(
-        state: SessionState,
-        background: Boolean,
-        deadline: SignedRequestDeadline? = null,
-    ): CredentialRefreshOutcome {
-        val awaitedDeadline = if (background) null else deadline ?: SignedRequestDeadline(signedRequestTimeoutMillis)
-        var owner = false
-        val (login, inFlight) =
-            holder.locked {
-                val login = state.login
-                if (holder.state !== state || login?.grant == null) {
-                    return CredentialRefreshOutcome.Stale
-                }
-                login to
-                    (
-                        login.refresh?.takeIf { it.state === state }
-                            ?: CredentialRefreshInFlight(state, CompletableDeferred()).also {
-                                login.refresh = it
-                                owner = true
-                            }
-                    )
-            }
-        if (!owner) {
-            val shared =
-                if (awaitedDeadline == null) {
-                    inFlight.result.await()
-                } else {
-                    awaitedDeadline.within { inFlight.result.await() }
-                        ?: return CredentialRefreshOutcome.Unavailable(
-                            SignedRequestNotSentException(
-                                TimeoutException("Credential refresh timed out waiting for the refresh in flight"),
-                            ),
-                        )
-                }
-            // An awaited check must not settle for a background attempt that was skipped.
-            return if (shared == CredentialRefreshOutcome.Busy && awaitedDeadline != null) {
-                refreshSessionCredential(state, background = false, deadline = awaitedDeadline)
-            } else {
-                shared
-            }
-        }
-        val outcome =
-            try {
-                val credentialId = signingCredentialId(state)
-                // GetCredential takes the remaining time of the same deadline.
-                val read = suspend { requestCredentialRefresh(state, awaitedDeadline) }
-                if (awaitedDeadline == null) {
-                    runtime.keyQueue.inFreeTurn(credentialId, read) ?: CredentialRefreshOutcome.Busy
-                } else {
-                    runtime.keyQueue.inTurn(credentialId, awaitedDeadline, read)
-                }
-            } catch (throwable: Throwable) {
-                CredentialRefreshOutcome.Unavailable(throwable)
-            }
-        holder.locked {
-            if (login.refresh === inFlight) {
-                login.refresh = null
-            }
-        }
-        if (outcome is CredentialRefreshOutcome.Unavailable && outcome.cause is CancellationException) {
-            // Only the owner was cancelled: waiters that need an answer retry, background ones skip.
-            inFlight.result.complete(CredentialRefreshOutcome.Busy)
-            throw outcome.cause
-        }
-        inFlight.result.complete(outcome)
-        return outcome
-    }
-
-    private suspend fun requestCredentialRefresh(
+    private suspend fun renew(
         state: SessionState,
         deadline: SignedRequestDeadline?,
-    ): CredentialRefreshOutcome {
+    ): RenewalOutcome {
+        var started = false
+        val (login, renewal) =
+            holder.locked {
+                val login = state.login
+                if (holder.state !== state || login?.grant == null) return RenewalOutcome.Skipped
+                login to
+                    (login.renewal?.takeIf { it.state === state } ?: Renewal(state).also { login.renewal = it }.also { started = true })
+            }
+        if (started) {
+            runtime.sessionScope.launch {
+                var outcome: RenewalOutcome = RenewalOutcome.Skipped
+                try {
+                    val credentialId = signingCredentialId(state)
+                    // GetCredential takes the remaining time of the same deadline.
+                    val read = suspend { requestCredentialExpiry(state, deadline) }
+                    outcome =
+                        if (deadline == null) {
+                            runtime.keyQueue.inFreeTurn(credentialId, read) ?: RenewalOutcome.Skipped
+                        } else {
+                            runtime.keyQueue.inTurn(credentialId, deadline, read)
+                        }
+                } catch (throwable: Throwable) {
+                    outcome = RenewalOutcome.Unreachable(throwable)
+                } finally {
+                    holder.locked { if (login.renewal === renewal) login.renewal = null }
+                    renewal.outcome.complete(outcome)
+                }
+            }
+        }
+        if (started || deadline == null) return renewal.outcome.await()
+        val shared =
+            deadline.within { renewal.outcome.await() }
+                ?: return RenewalOutcome.Unreachable(
+                    SignedRequestNotSentException(TimeoutException("Credential refresh timed out waiting for the refresh in flight")),
+                )
+        // A skipped background read does not answer a caller that needs one.
+        return if (shared == RenewalOutcome.Skipped) renew(state, deadline) else shared
+    }
+
+    private suspend fun requestCredentialExpiry(
+        state: SessionState,
+        deadline: SignedRequestDeadline?,
+    ): RenewalOutcome {
         val login = checkNotNull(state.login)
         holder.locked {
             login.refreshAttemptedAt = runtime.now()
@@ -2871,43 +2722,43 @@ class WalletClient private constructor(
                     // GetCredential involves no wallet, so 7207 means WaaS revoked this credential: a guest
                     // signs in again with its key, and the session ends only if that fails.
                     endSessionRejectedByServer(state)
-                    return CredentialRefreshOutcome.Ended
+                    return RenewalOutcome.Ended
                 }
                 // A guest session outlives a KeyNotFound or KeyExpired: it is signing in again.
                 if (throwable.errorKind in CREDENTIAL_ENDED && isGuestSession(state)) {
-                    return CredentialRefreshOutcome.Ended
+                    return RenewalOutcome.Ended
                 }
-                return CredentialRefreshOutcome.Unavailable(throwable)
+                return RenewalOutcome.Unreachable(throwable)
             } catch (throwable: WebRpcTransportException) {
                 return when (val cause = throwable.cause.let { (it as? SignedRequestNotSentException)?.cause ?: it }) {
                     is OMSWalletSessionException -> {
                         if (cause.code == OMSWalletErrorCode.SessionExpired) {
-                            CredentialRefreshOutcome.Ended
+                            RenewalOutcome.Ended
                         } else {
-                            CredentialRefreshOutcome.Stale
+                            RenewalOutcome.Skipped
                         }
                     }
 
                     is SessionChangedException -> {
-                        CredentialRefreshOutcome.Stale
+                        RenewalOutcome.Skipped
                     }
 
                     else -> {
-                        CredentialRefreshOutcome.Unavailable(throwable)
+                        RenewalOutcome.Unreachable(throwable)
                     }
                 }
             } catch (_: SessionChangedException) {
-                return CredentialRefreshOutcome.Stale
+                return RenewalOutcome.Skipped
             } catch (throwable: Throwable) {
-                return CredentialRefreshOutcome.Unavailable(throwable)
+                return RenewalOutcome.Unreachable(throwable)
             }
         return holder.locked {
             val grant = login.grant
             if (holder.state !== state || grant == null) {
-                return@locked CredentialRefreshOutcome.Stale
+                return@locked RenewalOutcome.Skipped
             }
             if (OMSWalletIsoTimestamps.parseEpochMillis(expiresAt) == null) {
-                return@locked CredentialRefreshOutcome.Unavailable(
+                return@locked RenewalOutcome.Unreachable(
                     OMSWalletResponseException(message = "Credential expiry response is invalid"),
                 )
             }
@@ -2922,7 +2773,7 @@ class WalletClient private constructor(
             login.readAt = runtime.now()
             scheduleSessionExpiryLocked(state)
             holder.publish(SessionChange.ExpiryUpdated)
-            CredentialRefreshOutcome.Refreshed
+            RenewalOutcome.Renewed
         }
     }
 
@@ -2963,11 +2814,11 @@ class WalletClient private constructor(
         val due =
             holder.locked {
                 val login = holder.state.login
-                if (login == null || !holder.isCurrent(owner) || login.refresh != null) return
+                if (login == null || !holder.isCurrent(owner) || login.renewal != null) return
                 val attemptedAt = login.refreshAttemptedAt
                 holder.state.takeIf { attemptedAt == null || runtime.now() - attemptedAt >= CREDENTIAL_REFRESH_INTERVAL_MILLIS }
             }
-        due?.let { launchCredentialRefresh(it) }
+        due?.let(::launchRenewal)
     }
 
     /**
@@ -2989,7 +2840,7 @@ class WalletClient private constructor(
                 return
             }
         }
-        readSessionExpiryInForeground(state)
+        readExpiryInForeground(state)
     }
 
     /** Ends [state]'s session as expired and returns whether it did (it needs a parseable expiry). */

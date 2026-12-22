@@ -1,13 +1,14 @@
 package technology.polygon.omswallet.session
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import technology.polygon.omswallet.OMSWalletExpiredSession
 import technology.polygon.omswallet.OMSWalletSession
 import technology.polygon.omswallet.OMSWalletSessionAuth
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
-import technology.polygon.omswallet.wallet.CredentialRefreshInFlight
+import technology.polygon.omswallet.wallet.Renewal
 import technology.polygon.omswallet.wallet.SessionExpiryTask
 import technology.polygon.omswallet.wallet.UnsettledGuestUpgrade
 import technology.polygon.omswallet.wallet.WalletSigningAlgorithm
@@ -80,23 +81,13 @@ internal class Login(
      */
     var refreshAttemptedAt: Long? = null
 
-    /** The GetCredential refresh shared by concurrent callers. */
-    var refresh: CredentialRefreshInFlight? = null
+    /** The GetCredential shared by concurrent callers. */
+    var renewal: Renewal? = null
 
     var expiryTask: SessionExpiryTask? = null
 
-    /**
-     * The state whose session read is waiting, running, or retrying, so the timer and a restore
-     * never start a second one. A wallet switch is a new state: the older read no longer counts and
-     * is cancelled by the next read, so it never blocks it.
-     */
-    var readOwner: SessionState? = null
-
-    /** Cancels the session read waiting for the app to come to the foreground or for its retry. */
-    var cancelRead: (() -> Unit)? = null
-
-    /** Next delay before retrying a session read that could not reach WaaS. */
-    var readRetryDelayMillis: Long? = null
+    /** The current state's expiry read, waiting for the foreground, running, or backing off. */
+    var read: Job? = null
 
     /** The guest re-auth in flight, shared by everyone who needs that sign-in to continue. */
     var guestReauth: CompletableDeferred<Boolean>? = null
@@ -104,11 +95,12 @@ internal class Login(
     /** A guest upgrade sent to WaaS whose outcome is not known yet. */
     var unsettledUpgrade: UnsettledGuestUpgrade? = null
 
-    /** Stops what waits on this sign-in; the holder calls it when the sign-in is replaced. */
+    /** Stops what waits on the current state; the holder calls it when that state is left. */
     fun cancelWork() {
         expiryTask?.cancel()
         expiryTask = null
-        cancelRead.also { cancelRead = null }?.invoke()
+        read?.cancel()
+        read = null
     }
 }
 
