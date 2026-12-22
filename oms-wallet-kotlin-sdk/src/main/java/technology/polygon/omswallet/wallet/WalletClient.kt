@@ -697,6 +697,17 @@ class WalletClient private constructor(
         }
     }
 
+    private inline fun <T> endingSignInOnFailure(
+        login: Login,
+        block: () -> T,
+    ): T =
+        try {
+            block()
+        } catch (throwable: Throwable) {
+            endFailedSignIn(login)
+            throw throwable
+        }
+
     /** Records that the CommitVerifier of [signingIn] was answered; the key that signed it is its key. */
     private fun commitSignInLocked(
         signingIn: SessionState.SigningIn,
@@ -768,15 +779,12 @@ class WalletClient private constructor(
             val validatedSessionLifetimeSeconds =
                 requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
             val signingIn = beginSignIn(KeySlot.Session)
-            try {
+            endingSignInOnFailure(signingIn.login) {
                 val response = commitVerifier(signingIn, emailCommitRequest(email))
                 holder.locked {
                     commitSignInLocked(signingIn, response.challenge, response.verifier)
                     signingIn.email = PendingEmailSignIn(email, validatedSessionLifetimeSeconds)
                 }
-            } catch (throwable: Throwable) {
-                endFailedSignIn(signingIn.login)
-                throw throwable
             }
         }
 
@@ -1216,19 +1224,10 @@ class WalletClient private constructor(
                     message = NO_PENDING_EMAIL_SIGN_IN,
                 )
             val commitment = checkNotNull(signingIn.commitment)
-            val sentAt = runtime.now()
-            val auth =
+            val proof = emailProof(commitment.verifier, commitment.challenge, code)
+            val signIn =
                 try {
-                    completeAuth(
-                        signingIn,
-                        CompleteAuthRequest(
-                            identityType = IdentityType.Email,
-                            authMode = AuthMode.OTP,
-                            verifier = commitment.verifier,
-                            answer = WalletAuthChallenge.hashAnswer(challenge = commitment.challenge, code = code),
-                            lifetime = pendingSignIn.sessionLifetimeSeconds,
-                        ),
-                    )
+                    completeAuth(signingIn, proof, pendingSignIn.sessionLifetimeSeconds)
                 } catch (throwable: Throwable) {
                     // An unverifiable CompleteAuth response means the answer may already have been
                     // used, so a retry must restart sign-in rather than resubmit this verifier. The
@@ -1244,10 +1243,10 @@ class WalletClient private constructor(
                     throw throwable
                 }
             completeWalletAuth(
-                signIn = SignInCompletion(auth, sentAt, pendingSignIn.sessionLifetimeSeconds),
+                signIn = signIn,
                 walletType = walletType,
                 walletSelection = walletSelection,
-                sessionAuth = OMSWalletEmailSessionAuth(email = auth.email ?: pendingSignIn.email),
+                sessionAuth = OMSWalletEmailSessionAuth(email = signIn.auth.email ?: pendingSignIn.email),
                 signingIn = signingIn,
             )
         }
@@ -1413,6 +1412,24 @@ class WalletClient private constructor(
         owner: SessionOwner,
         request: CompleteAuthRequest,
     ): WalletAuthCompletion = waas.attested(owner).completeAuth(request).toWalletAuthCompletion()
+
+    /** Sends CompleteAuth; the session's lifetime counts from the send time the result keeps. */
+    private suspend fun completeAuth(
+        owner: SessionOwner,
+        proof: Proof,
+        lifetimeSeconds: UInt,
+    ): SignInCompletion {
+        val sentAt = runtime.now()
+        val request =
+            CompleteAuthRequest(
+                identityType = proof.identityType,
+                authMode = proof.authMode,
+                verifier = proof.verifier,
+                answer = proof.answer,
+                lifetime = lifetimeSeconds,
+            )
+        return SignInCompletion(completeAuth(owner, request), sentAt, lifetimeSeconds)
+    }
 
     private suspend fun listWalletsPage(
         cursor: String?,
@@ -3003,12 +3020,11 @@ class WalletClient private constructor(
             if (activeSession !== linking) {
                 throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             }
-            // The same hashed answer as email sign-in: WaaS checks sha256(challenge + code).
-            val answer = WalletAuthChallenge.hashAnswer(challenge = attempt.challenge, code = code)
+            val proof = emailProof(attempt.verifier, attempt.challenge, code)
             try {
                 linkAccount(
                     walletIds = attempt.walletIds,
-                    proof = AccountLinkProof(IdentityType.Email, AuthMode.OTP, attempt.verifier, answer),
+                    proof = proof,
                     authOf = { OMSWalletEmailSessionAuth(email = it.email ?: attempt.email) },
                     activeSession = activeSession,
                     operation = operation,
@@ -3051,7 +3067,7 @@ class WalletClient private constructor(
                 )
             linkAccount(
                 walletIds = walletIds,
-                proof = AccountLinkProof(IdentityType.OIDC, AuthMode.IDToken, commitment.verifier, idToken),
+                proof = Proof(IdentityType.OIDC, AuthMode.IDToken, commitment.verifier, idToken),
                 authOf = { oidcIdTokenSessionAuth(issuer, null, null, it) },
                 activeSession = activeSession,
                 operation = operation,
@@ -3205,7 +3221,7 @@ class WalletClient private constructor(
             linkAccount(
                 walletIds = walletIds,
                 proof =
-                    AccountLinkProof(
+                    Proof(
                         RedirectWaasTypes.identityType(pending.identityType),
                         RedirectWaasTypes.authMode(pending.authMode),
                         pending.verifier,
@@ -3479,7 +3495,7 @@ class WalletClient private constructor(
      */
     private suspend fun linkAccount(
         walletIds: List<String>,
-        proof: AccountLinkProof,
+        proof: Proof,
         authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
         activeSession: SessionState.Active,
         operation: OMSWalletOperation,
@@ -3514,7 +3530,7 @@ class WalletClient private constructor(
     private suspend fun upgradeGuest(
         login: Login,
         walletIds: List<String>,
-        proof: AccountLinkProof,
+        proof: Proof,
         authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
         operation: OMSWalletOperation,
     ) {
@@ -4227,13 +4243,20 @@ class WalletClient private constructor(
     )
 }
 
-/** A verified account proof for LinkAccount or LinkAndSwitchAccount. */
-private class AccountLinkProof(
+/** The answer to a commitment, for CompleteAuth, LinkAccount or LinkAndSwitchAccount. */
+private class Proof(
     val identityType: IdentityType,
     val authMode: AuthMode,
     val verifier: String,
     val answer: String,
 )
+
+/** Email sign-in and email link alike: WaaS checks sha256(challenge + code). */
+private fun emailProof(
+    verifier: String,
+    challenge: String,
+    code: String,
+) = Proof(IdentityType.Email, AuthMode.OTP, verifier, WalletAuthChallenge.hashAnswer(challenge = challenge, code = code))
 
 /** A guest upgrade as it was sent, for finishing it when its answer is lost. */
 internal class UnsettledGuestUpgrade(
