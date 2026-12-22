@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -134,10 +133,10 @@ import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import technology.polygon.omswallet.utils.formatUnits
+import technology.polygon.omswallet.waas.KeyQueue
 import technology.polygon.omswallet.waas.PreparedWalletTransaction
 import technology.polygon.omswallet.waas.SignedRequestAuthorization
 import technology.polygon.omswallet.waas.SignedRequestDeadline
-import technology.polygon.omswallet.waas.SignedRequestGate
 import technology.polygon.omswallet.waas.SignedRequestNotSentException
 import technology.polygon.omswallet.waas.VerifierCommitment
 import technology.polygon.omswallet.waas.WaasTransport
@@ -263,7 +262,7 @@ private class WalletScopeRuntime(
     var sessionReadRetryDelayMillis: Long? = null
 
     /** Keeps credential refreshes from overlapping other signed session requests. */
-    val signedRequestGate = SignedRequestGate()
+    val keyQueue = KeyQueue()
 }
 
 private class CredentialRefreshInFlight(
@@ -447,7 +446,7 @@ class WalletClient private constructor(
             onSessionCredentialRejected = ::endSessionRejectedForCredential,
             onSessionCredentialAccepted = ::refreshCredentialIfDue,
             onSessionCredentialUnauthorized = ::launchCredentialRefresh,
-            signedRequestGate = runtime.signedRequestGate,
+            keyQueue = runtime.keyQueue,
             signingCredentialId = ::signingCredentialId,
             attestation = attestation,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
@@ -3404,26 +3403,12 @@ class WalletClient private constructor(
         val outcome =
             try {
                 val credentialId = signingCredentialId()
-                val hasTurn =
-                    if (awaitedDeadline == null) {
-                        runtime.signedRequestGate.tryBeginRefresh(credentialId)
-                    } else {
-                        runtime.signedRequestGate.beginRefresh(credentialId, awaitedDeadline)
-                        true
-                    }
-                if (!hasTurn) {
-                    CredentialRefreshOutcome.Busy
+                // GetCredential takes the remaining time of the same deadline.
+                val read = suspend { requestCredentialRefresh(requiredSessionRevision, awaitedDeadline) }
+                if (awaitedDeadline == null) {
+                    runtime.keyQueue.inFreeTurn(credentialId, read) ?: CredentialRefreshOutcome.Busy
                 } else {
-                    try {
-                        if (awaitedDeadline == null) {
-                            requestCredentialRefresh(requiredSessionRevision)
-                        } else {
-                            // GetCredential takes the remaining time of the same deadline.
-                            withContext(awaitedDeadline) { requestCredentialRefresh(requiredSessionRevision) }
-                        }
-                    } finally {
-                        runtime.signedRequestGate.endRefresh(credentialId)
-                    }
+                    runtime.keyQueue.inTurn(credentialId, awaitedDeadline, read)
                 }
             } catch (throwable: Throwable) {
                 CredentialRefreshOutcome.Unavailable(throwable)
@@ -3442,14 +3427,17 @@ class WalletClient private constructor(
         return outcome
     }
 
-    private suspend fun requestCredentialRefresh(requiredSessionRevision: Long): CredentialRefreshOutcome {
+    private suspend fun requestCredentialRefresh(
+        requiredSessionRevision: Long,
+        deadline: SignedRequestDeadline?,
+    ): CredentialRefreshOutcome {
         synchronized(runtime.lifecycleLock) {
             runtime.credentialRefreshAttemptedAt = runtime.now()
         }
         val expiresAt =
             try {
                 waas
-                    .signed(requiredSessionRevision)
+                    .signed(requiredSessionRevision, deadline = deadline)
                     .getCredential()
                     .credential.expiresAt
             } catch (throwable: CancellationException) {
@@ -5524,7 +5512,7 @@ private val EXECUTE_REFUSED_BEFORE_SUBMISSION =
 /** Waits before each resend of an unconfirmed Execute; all fit well inside WaaS's 30-minute resend window. */
 private val EXECUTE_RESEND_BACKOFF_MILLIS = longArrayOf(1_000L, 2_000L, 4_000L)
 
-/** One deadline per signed request, covering its gate wait, signing, nonce resends, and HTTP calls. */
+/** One deadline per signed request, covering its turn, signing, nonce resends, and HTTP calls. */
 private const val SIGNED_REQUEST_TIMEOUT_MILLIS: Long = 30_000L
 
 private const val GOOGLE_ISSUER: String = "https://accounts.google.com"

@@ -72,7 +72,7 @@ internal class WaasTransport(
     private val onSessionCredentialRejected: (credentialId: String) -> Boolean,
     private val onSessionCredentialAccepted: (requiredSessionRevision: Long) -> Unit,
     private val onSessionCredentialUnauthorized: (requiredSessionRevision: Long) -> Unit,
-    private val signedRequestGate: SignedRequestGate,
+    private val keyQueue: KeyQueue,
     private val signingCredentialId: () -> String,
     private val attestation: WaasAttestationCheck?,
     private val signedRequestTimeoutMillis: Long,
@@ -97,10 +97,12 @@ internal class WaasTransport(
             headers = { defaultPublicHeaders() },
         )
 
+    /** A [deadline] that started before the request, such as an awaited refresh's, bounds it too. */
     fun signed(
         requiredSessionRevision: Long,
         allowCredentialCreation: Boolean = false,
-    ): WaasClient = client(requiredSessionRevision, allowCredentialCreation, attestation = null)
+        deadline: SignedRequestDeadline? = null,
+    ): WaasClient = client(requiredSessionRevision, allowCredentialCreation, attestation = null, deadline = deadline)
 
     /**
      * Calls whose answers are verified against an enclave attestation that binds the signature header
@@ -121,10 +123,11 @@ internal class WaasTransport(
         requiredSessionRevision: Long,
         allowCredentialCreation: Boolean,
         attestation: WaasAttestationCheck?,
+        deadline: SignedRequestDeadline? = null,
     ): WaasClient =
         WaasClient(
             baseUrl = environment.walletApiBaseUrl(),
-            transport = signedTransport(requiredSessionRevision, allowCredentialCreation, attestation),
+            transport = signedTransport(requiredSessionRevision, allowCredentialCreation, attestation, deadline),
         )
 
     /** A non-null [attestation] sends a fresh nonce and verifies the answer against it. */
@@ -132,12 +135,13 @@ internal class WaasTransport(
         requiredSessionRevision: Long,
         allowCredentialCreation: Boolean,
         attestation: WaasAttestationCheck?,
+        callerDeadline: SignedRequestDeadline?,
     ): LambdaWebRpcTransport =
         LambdaWebRpcTransport { baseUrl, path, body, headers ->
             val endpoint = resolveEndpoint(path)
             val requestPath = WaasApi.basePath + endpoint
-            val deadline = SignedRequestDeadline.current() ?: SignedRequestDeadline(signedRequestTimeoutMillis)
-            gatedSignedRequest(requiredSessionRevision, endpoint, deadline) {
+            val deadline = callerDeadline ?: SignedRequestDeadline(signedRequestTimeoutMillis)
+            queuedSignedRequest(requiredSessionRevision, endpoint, deadline) {
                 val signed =
                     resendingRejectedNonce(endpoint) {
                         val authorization =
@@ -225,11 +229,11 @@ internal class WaasTransport(
         statusCode == 412 && decodeWebRpcError(statusCode, body).errorKind == ErrorKind.PRECONDITION_FAILED
 
     /**
-     * Signs and sends one request through [signedRequestGate] (GetCredential is the refresh the
-     * gate serializes, so it bypasses it), then reports an accepted or unauthorized session
-     * credential once the request has left the gate so a background refresh can start.
+     * Signs and sends one request in its credential's turn (GetCredential is the refresh that
+     * takes the turn itself), then reports an accepted or unauthorized session credential once the
+     * turn is over so a background refresh can start.
      */
-    private suspend fun gatedSignedRequest(
+    private suspend fun queuedSignedRequest(
         requiredSessionRevision: Long,
         endpoint: String,
         deadline: SignedRequestDeadline,
@@ -239,7 +243,7 @@ internal class WaasTransport(
             if (endpoint == WaasApi.GetCredential.path) {
                 block()
             } else {
-                signedRequestGate.request(signingCredentialId(), deadline, block)
+                keyQueue.inTurn(signingCredentialId(), deadline, block)
             }
         when (answer) {
             SessionCredentialAnswer.Accepted -> onSessionCredentialAccepted(requiredSessionRevision)
