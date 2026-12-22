@@ -69,6 +69,7 @@ class GuestAndLinkedAccountsTest {
     private fun client(
         attestationCheck: WaasAttestationCheck? = AcceptingAttestationCheck,
         store: OMSWalletSessionMetadataStore = sessionStore,
+        deviceClockAheadMillis: Long = 0,
     ): WalletClient =
         WalletClient
             .create(
@@ -84,7 +85,7 @@ class GuestAndLinkedAccountsTest {
                 sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
                 sessionChangeDispatcher = { it() },
                 credentialRefreshLauncher = { block -> thread { runBlocking { block() } } },
-                now = { clock },
+                now = { clock + deviceClockAheadMillis },
                 attestationCheck = attestationCheck,
             ).also { it.onSessionChange { event -> events += event } }
 
@@ -467,6 +468,22 @@ class GuestAndLinkedAccountsTest {
 
             assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
             assertEquals(signIns + 1, waas.requestsOf("CompleteAuth").size)
+        }
+
+    @Test
+    fun aGuestOnADeviceClockFarAheadKeepsSigning() =
+        runBlocking {
+            // Every expiry WaaS returns is already past by the device clock.
+            waas.credentialLifetimeMillis = 10L * 24 * 60 * 60 * 1000
+            val client = client(deviceClockAheadMillis = 30L * 24 * 60 * 60 * 1000)
+            client.signInAsGuest()
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+            // The credential has ended for WaaS too: the guest signs in again and goes on.
+            waas.expireCredential(checkNotNull(guestKey.existingCredentialId()))
+            client.signMessage(network = Network.AMOY, message = "again")
+
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
         }
 
     /** A guest with an email link waiting for its code. */

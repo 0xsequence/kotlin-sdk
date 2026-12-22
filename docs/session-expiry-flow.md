@@ -86,7 +86,8 @@ Triggers:
   throws `OMS_SESSION_EXPIRED` without a request; otherwise awaits the refresh.
   Refreshed continues the operation; Ended throws `OMS_SESSION_EXPIRED` (a guest
   session waits for its re-auth and continues); Unavailable throws the network error and keeps the
-  session.
+  session. A guest session goes on after WaaS confirms or renews its credential even
+  when the expiry is still past by the device clock.
 - After a successful signed call (not `GetCredential`): background refresh when
   the last `GetCredential` sent or sign-in was at least 6 hours ago, or no
   `GetCredential` has reached WaaS since a restore. A refresh skipped as Busy

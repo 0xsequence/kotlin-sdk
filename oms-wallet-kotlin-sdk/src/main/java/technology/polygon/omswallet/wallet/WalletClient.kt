@@ -482,6 +482,18 @@ private class LocallyExpiredSession(
     val revision: Long,
 ) : RuntimeException(null, null, false, false)
 
+/** What a session check does about an expiry that is past by the device clock. */
+private enum class LocalExpiry {
+    /** Read the current expiry from WaaS first. */
+    Read,
+
+    /** WaaS was asked, so the session ends. */
+    End,
+
+    /** WaaS just confirmed or renewed a guest's credential: go on, whatever the device clock says. */
+    Confirmed,
+}
+
 private object WalletScopeRuntimeRegistry {
     private val registryLock = Any()
     private val runtimes = mutableMapOf<String, WalletScopeRuntime>()
@@ -2076,21 +2088,21 @@ class WalletClient private constructor(
         signerAddress: String,
         signerKeyType: WalletSigningAlgorithm?,
     ): Long =
-        refreshingLocalExpiry(OMSWalletOperation.PendingWalletSelection) { expireLocally ->
-            checkPendingWalletSelection(pendingWalletSelectionId, signerAddress, signerKeyType, expireLocally)
+        refreshingLocalExpiry(OMSWalletOperation.PendingWalletSelection) { expiry ->
+            checkPendingWalletSelection(pendingWalletSelectionId, signerAddress, signerKeyType, expiry)
         }
 
     private fun checkPendingWalletSelection(
         pendingWalletSelectionId: Long,
         signerAddress: String,
         signerKeyType: WalletSigningAlgorithm?,
-        expireLocally: Boolean,
+        expiry: LocalExpiry,
     ): Long {
         val revision =
             synchronized(runtime.lifecycleLock) {
                 val snapshot = walletSession.snapshot()
                 if (snapshot?.isExpired(runtime.now()) == true) {
-                    if (!expireLocally) throw LocallyExpiredSession(walletSession.revision())
+                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(walletSession.revision())
                     expireSessionLocked(snapshot, walletSession.revision())
                     return@synchronized null
                 }
@@ -3050,14 +3062,14 @@ class WalletClient private constructor(
         operation: OMSWalletOperation?,
         requireCredential: Boolean = true,
     ): ActiveWalletSession =
-        refreshingLocalExpiry(operation) { expireLocally ->
-            checkActiveWalletSession(operation, requireCredential, expireLocally)
+        refreshingLocalExpiry(operation) { expiry ->
+            checkActiveWalletSession(operation, requireCredential, expiry)
         }
 
     private fun checkActiveWalletSession(
         operation: OMSWalletOperation?,
         requireCredential: Boolean,
-        expireLocally: Boolean,
+        expiry: LocalExpiry,
     ): ActiveWalletSession {
         val activeSession =
             synchronized(runtime.lifecycleLock) {
@@ -3065,8 +3077,8 @@ class WalletClient private constructor(
                     walletSession.snapshot()
                         ?: throw OMSWalletSessionException(operation = operation)
                 val revision = walletSession.revision()
-                if (snapshot.isExpired(runtime.now())) {
-                    if (!expireLocally) throw LocallyExpiredSession(revision)
+                if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
+                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(revision)
                     expireSessionLocked(snapshot, revision)
                     return@synchronized null
                 }
@@ -3090,21 +3102,21 @@ class WalletClient private constructor(
     }
 
     private suspend fun requireWalletSelectionOrActiveSession(requiredSessionRevision: Long? = null): Long =
-        refreshingLocalExpiry(operation = null) { expireLocally ->
-            checkWalletSelectionOrActiveSession(requiredSessionRevision, expireLocally)
+        refreshingLocalExpiry(operation = null) { expiry ->
+            checkWalletSelectionOrActiveSession(requiredSessionRevision, expiry)
         }
 
     private fun checkWalletSelectionOrActiveSession(
         requiredSessionRevision: Long?,
-        expireLocally: Boolean,
+        expiry: LocalExpiry,
     ): Long {
         val revision =
             synchronized(runtime.lifecycleLock) {
                 requiredSessionRevision?.let(walletSession::requireRevision)
                 val snapshot = walletSession.requireSnapshot()
                 val currentRevision = walletSession.revision()
-                if (snapshot.isExpired(runtime.now())) {
-                    if (!expireLocally) throw LocallyExpiredSession(currentRevision)
+                if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
+                    if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(currentRevision)
                     expireSessionLocked(snapshot, currentRevision)
                     return@synchronized null
                 }
@@ -3212,11 +3224,11 @@ class WalletClient private constructor(
     /** Runs a session check; when it finds the session locally expired, refreshes the expiry first. */
     private suspend fun <T> refreshingLocalExpiry(
         operation: OMSWalletOperation?,
-        check: (expireLocally: Boolean) -> T,
+        check: (LocalExpiry) -> T,
     ): T {
         val locallyExpired =
             try {
-                return check(false)
+                return check(LocalExpiry.Read)
             } catch (expired: LocallyExpiredSession) {
                 expired
             }
@@ -3232,7 +3244,7 @@ class WalletClient private constructor(
                 }
             }
         if (capPassed) {
-            if (guestSessionContinues(locallyExpired.revision)) return check(true)
+            if (guestSessionContinues(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
             throw OMSWalletSessionException(
                 code = OMSWalletErrorCode.SessionExpired,
                 operation = operation,
@@ -3247,7 +3259,7 @@ class WalletClient private constructor(
             }
 
             CredentialRefreshOutcome.Ended -> {
-                if (guestSessionContinues(locallyExpired.revision)) return check(true)
+                if (guestSessionContinues(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
                 throw OMSWalletSessionException(
                     code = OMSWalletErrorCode.SessionExpired,
                     operation = operation,
@@ -3255,11 +3267,15 @@ class WalletClient private constructor(
                 )
             }
 
+            CredentialRefreshOutcome.Refreshed -> {
+                if (isGuestSession(locallyExpired.revision)) return check(LocalExpiry.Confirmed)
+            }
+
             else -> {
                 Unit
             }
         }
-        return check(true)
+        return check(LocalExpiry.End)
     }
 
     private fun launchCredentialRefresh(
@@ -4258,10 +4274,9 @@ class WalletClient private constructor(
     private suspend fun guestSessionContinues(requiredSessionRevision: Long): Boolean {
         val reauth = synchronized(runtime.lifecycleLock) { runtime.guestReauth }
         if (reauth != null) return reauth.continued.await()
-        // It may have finished already.
+        // It may have finished already; a re-auth that failed ended the session.
         return synchronized(runtime.lifecycleLock) {
-            walletSession.revision() == requiredSessionRevision &&
-                walletSession.snapshot()?.isExpired(runtime.now()) == false
+            walletSession.revision() == requiredSessionRevision && walletSession.snapshot() != null
         }
     }
 
