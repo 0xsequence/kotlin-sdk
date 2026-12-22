@@ -721,6 +721,9 @@ val valid = omsWallet.wallet.isValidSolanaMessageSignature(
 
 ### Sign Typed Data
 
+Typed data is a JSON object, or a `JsonPrimitive` string that holds one. The SDK sends it as a
+string, so integers above 2^53 are signed and verified exactly. This also applies to Tron typed data.
+
 ```kotlin
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject

@@ -192,7 +192,7 @@ class WalletSignatureVerificationTest {
                     put("network", "80002")
                     put("networkFamily", "evm")
                     put("walletAddress", walletAddress)
-                    put("typedData", TYPED_DATA)
+                    put("typedData", TYPED_DATA.toString())
                     put("signature", "0xsig")
                 }
         },
@@ -249,7 +249,7 @@ class WalletSignatureVerificationTest {
                 buildJsonObject {
                     put("networkFamily", "tron")
                     put("walletAddress", walletAddress)
-                    put("typedData", TYPED_DATA)
+                    put("typedData", TYPED_DATA.toString())
                     put("signature", "0xsig")
                 }
         },

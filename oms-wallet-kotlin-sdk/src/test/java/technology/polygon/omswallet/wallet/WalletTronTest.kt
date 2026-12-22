@@ -339,7 +339,7 @@ class WalletTronTest {
                 buildJsonObject {
                     put("walletId", "wallet-tron")
                     put("network", "")
-                    put("typedData", typedData)
+                    put("typedData", typedData.toString())
                 },
                 signTypedData.jsonBody(),
             )
@@ -374,7 +374,7 @@ class WalletTronTest {
             assertEquals("/v1/WaasPublic/IsValidTypedDataSignature", typedDataRequest.target)
             assertEquals(
                 parseJson(
-                    """{"networkFamily":"tron","walletAddress":"$TRON_WALLET","typedData":{"primaryType":"Mail"},"signature":"0xsig"}""",
+                    """{"networkFamily":"tron","walletAddress":"$TRON_WALLET","typedData":"{\"primaryType\":\"Mail\"}","signature":"0xsig"}""",
                 ),
                 typedDataRequest.jsonBody(),
             )

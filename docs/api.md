@@ -1556,6 +1556,8 @@ suspend fun signSolanaMessage(message: String): String
 ### `WalletClient.signTypedData`
 
 Signs EIP-712 `typedData` with the currently selected wallet on `network`.
+`typedData` is a JSON object, or a JSON string that holds one. It is sent as a string, so large
+integers stay exact.
 
 ```kotlin
 suspend fun signTypedData(

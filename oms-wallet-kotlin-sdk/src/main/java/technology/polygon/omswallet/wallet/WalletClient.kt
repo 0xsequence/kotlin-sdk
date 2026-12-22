@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletAttestationPolicy
@@ -2329,6 +2330,8 @@ class WalletClient private constructor(
 
     /**
      * Signs EIP-712 [typedData] with the currently selected wallet on [network].
+     * [typedData] is a JSON object, or a JSON string that holds one. It is sent as a string, so large
+     * integers stay exact.
      */
     suspend fun signTypedData(
         network: Network,
@@ -4871,6 +4874,13 @@ class WalletClient private constructor(
     )
 }
 
+/**
+ * Typed data is sent as a JSON string: the wallet API rounds integers above 2^53 in a JSON object.
+ * A [JsonElement] keeps a number's digits, so its string form is exact.
+ */
+private fun typedDataJsonString(typedData: JsonElement): JsonElement =
+    if (typedData is JsonPrimitive && typedData.isString) typedData else JsonPrimitive(typedData.toString())
+
 private data class VerifierCommitment(
     val verifier: String,
     val loginHint: String?,
@@ -5512,7 +5522,7 @@ private class WaasWalletGateway(
                 SignTypedDataRequest(
                     walletId = walletId,
                     network = "",
-                    typedData = typedData,
+                    typedData = typedDataJsonString(typedData),
                 ),
             ).signature
 
@@ -5527,7 +5537,7 @@ private class WaasWalletGateway(
                 SignTypedDataRequest(
                     walletId = walletId,
                     network = network.id.toString(),
-                    typedData = typedData,
+                    typedData = typedDataJsonString(typedData),
                 ),
             ).signature
 
@@ -5575,7 +5585,7 @@ private class WaasWalletGateway(
                     network = network.id.toString(),
                     networkFamily = WaasNetworkFamily.EVM,
                     walletAddress = walletAddress,
-                    typedData = typedData,
+                    typedData = typedDataJsonString(typedData),
                     signature = signature,
                 ),
             ).isValid
@@ -5605,7 +5615,7 @@ private class WaasWalletGateway(
                 IsValidTypedDataSignatureRequest(
                     networkFamily = WaasNetworkFamily.Tron,
                     walletAddress = walletAddress,
-                    typedData = typedData,
+                    typedData = typedDataJsonString(typedData),
                     signature = signature,
                 ),
             ).isValid

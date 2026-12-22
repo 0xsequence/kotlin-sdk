@@ -1,6 +1,8 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
@@ -101,13 +103,15 @@ class WalletSigningTest {
     @Test
     fun signTypedDataUsesGeneratedWaasRequest() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"signature":"0xtyped"}""")
-                    .build(),
-            )
+            repeat(2) {
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(200)
+                        .body("""{"signature":"0xtyped"}""")
+                        .build(),
+                )
+            }
 
             val client =
                 WalletClient.create(
@@ -136,10 +140,8 @@ class WalletSigningTest {
                 )
             assertTrue(client.restorePersistedSession())
 
-            val typedData =
-                buildJsonObject {
-                    put("contents", "hello")
-                }
+            val typedDataJson = """{"contents":"hello","amount":9007199254740993,"max":${"9".repeat(40)}}"""
+            val typedData = Json.parseToJsonElement(typedDataJson)
             val result =
                 client.signTypedData(
                     network = Network.AMOY,
@@ -154,10 +156,17 @@ class WalletSigningTest {
                     SignTypedDataRequest(
                         walletId = "wallet-main",
                         network = "80002",
-                        typedData = typedData,
+                        typedData = JsonPrimitive(typedDataJson),
                     ),
                 ),
                 requireNotNull(request.body).utf8(),
+            )
+
+            // A caller's JSON string is sent as it is, not encoded again.
+            client.signTypedData(network = Network.AMOY, typedData = JsonPrimitive(typedDataJson))
+            assertEquals(
+                requireNotNull(request.body).utf8(),
+                requireNotNull(requireNotNull(server.takeRequest()).body).utf8(),
             )
             assertEquals("test-publishable-key", request.headers[OMSWalletEnvironment.accessKeyHeaderName])
             assertNotNull(request.headers[OMSWalletEnvironment.walletSignatureHeaderName])
