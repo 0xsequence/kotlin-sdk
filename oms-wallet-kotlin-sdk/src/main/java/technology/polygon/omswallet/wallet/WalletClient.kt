@@ -4767,6 +4767,16 @@ class WalletClient private constructor(
             Page(limit = pageSize, cursor = cursor)
         }
 
+    /** Balances only describe the fee options, so a failed lookup leaves them without; cancellation still stops the send. */
+    private suspend fun <T> balancesOrNull(lookup: suspend () -> T): T? =
+        try {
+            lookup()
+        } catch (throwable: CancellationException) {
+            throw throwable
+        } catch (_: Throwable) {
+            null
+        }
+
     private suspend fun enrichFeeOptionsWithBalances(
         network: Network,
         walletAddress: String,
@@ -4777,14 +4787,14 @@ class WalletClient private constructor(
                 .mapNotNull { it.token.contractAddress?.normalizeAddress() }
                 .distinct()
         val balances =
-            runCatching {
+            balancesOrNull {
                 indexerClient.getBalances(
                     networks = listOf(network),
                     contractAddresses = contractAddresses,
                     walletAddress = walletAddress,
                     includeMetadata = false,
                 )
-            }.getOrNull()
+            }
         val nativeBalance =
             if (feeOptions.any { it.token.isNativeToken() }) {
                 balances?.nativeBalances?.firstOrNull { balance ->
@@ -4827,7 +4837,7 @@ class WalletClient private constructor(
         feeOptions: List<FeeOption>,
     ): List<FeeOptionWithBalance> {
         val balances =
-            runCatching {
+            balancesOrNull {
                 indexerClient.getSolanaBalances(
                     walletAddress = walletAddress,
                     networks = listOf(network),
@@ -4835,7 +4845,7 @@ class WalletClient private constructor(
                     omitNativeBalances = !feeOptions.includesNativeToken(),
                     mintAddresses = feeOptions.gatewayTokenAddresses(),
                 )
-            }.getOrNull()
+            }
         val nativeBalance =
             balances?.balances?.firstOrNull { balance ->
                 balance is SolanaBalance.Native && balance.network == network
@@ -4856,7 +4866,7 @@ class WalletClient private constructor(
         feeOptions: List<FeeOption>,
     ): List<FeeOptionWithBalance> {
         val balances =
-            runCatching {
+            balancesOrNull {
                 indexerClient.getTronBalances(
                     walletAddress = walletAddress,
                     networks = listOf(network),
@@ -4864,7 +4874,7 @@ class WalletClient private constructor(
                     omitNativeBalances = !feeOptions.includesNativeToken(),
                     contractAddresses = feeOptions.gatewayTokenAddresses(),
                 )
-            }.getOrNull()
+            }
         val nativeBalance =
             balances?.balances?.firstOrNull { balance ->
                 balance is TronBalance.Native && balance.network == network

@@ -1,6 +1,8 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -20,6 +22,7 @@ import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.SolanaNetwork
+import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.internal.generated.waas.ExecuteRequest
 import technology.polygon.omswallet.internal.generated.waas.PrepareEthereumContractCallRequest
 import technology.polygon.omswallet.internal.generated.waas.TransactionStatusRequest
@@ -31,8 +34,11 @@ import technology.polygon.omswallet.models.TransactionMode
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
+import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import java.math.BigInteger
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import technology.polygon.omswallet.internal.generated.waas.AbiArg as WaasAbiArg
 import technology.polygon.omswallet.internal.generated.waas.FeeOptionSelection as WaasFeeOptionSelection
 import technology.polygon.omswallet.internal.generated.waas.TransactionMode as WaasTransactionMode
@@ -1334,10 +1340,68 @@ class WalletTransactionTest {
             )
         }
 
+    @Test
+    fun cancellingASendDuringTheFeeBalanceLookupStopsItBeforeAFeeIsSelected() =
+        runBlocking {
+            val sends =
+                listOf<Pair<WalletType, suspend WalletClient.(FeeOptionSelector) -> Unit>>(
+                    WalletType.Ethereum to { select ->
+                        sendTransaction(
+                            Network.AMOY,
+                            SendTransactionRequest("0x${"1".repeat(40)}", BigInteger.ONE),
+                            selectFeeOption = select,
+                        )
+                    },
+                    WalletType.Solana to { select ->
+                        sendSolanaTransfer(SolanaNetwork.Devnet, "SOL", "recipient", BigInteger.ONE, selectFeeOption = select)
+                    },
+                    WalletType.Tron to { select ->
+                        sendTronTransaction(TronNetwork.Nile, "recipient", BigInteger.ONE, selectFeeOption = select)
+                    },
+                )
+            for ((walletType, send) in sends) {
+                server.enqueueJson(
+                    prepareResponse(
+                        txnId = "txn-cancelled",
+                        feeOptions = "[${feeOptionJson("USDC", "10", "0xusdc", "0")}]",
+                        sponsored = false,
+                    ),
+                )
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(200)
+                        .body("{}")
+                        .headersDelay(2, TimeUnit.SECONDS)
+                        .build(),
+                )
+                val selections = AtomicInteger()
+                val client = restoredWalletClient(nonceValue = "1710000130", walletType = walletType)
+                val sending =
+                    async(Dispatchers.IO) {
+                        client.send(
+                            FeeOptionSelector {
+                                selections.incrementAndGet()
+                                null
+                            },
+                        )
+                    }
+                // Prepare, then the balance lookup.
+                repeat(2) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+
+                sending.cancel()
+                val error = runCatching { sending.await() }.exceptionOrNull()
+
+                assertTrue("$walletType: got $error", error is CancellationException)
+                sending.join()
+                assertEquals("$walletType", 0, selections.get())
+            }
+        }
+
     private fun restoredWalletClient(
         nonceValue: String,
         walletAddress: String = "0x5555555555555555555555555555555555555555",
-        walletType: technology.polygon.omswallet.models.WalletType = technology.polygon.omswallet.models.WalletType.Ethereum,
+        walletType: WalletType = WalletType.Ethereum,
         environment: OMSWalletEnvironment =
             server.environment(),
     ): WalletClient = restoredTestWalletClient(environment, testWallet("wallet-main", walletAddress, walletType), nonceValue)
