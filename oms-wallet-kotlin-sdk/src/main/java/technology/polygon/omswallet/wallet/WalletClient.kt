@@ -109,6 +109,7 @@ import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionGrantUsage
 import technology.polygon.omswallet.models.SolanaBalance
+import technology.polygon.omswallet.models.TokenBalance
 import technology.polygon.omswallet.models.TransactionMode
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
@@ -4769,40 +4770,16 @@ class WalletClient private constructor(
                     includeMetadata = false,
                 )
             }
-        val nativeBalance =
-            if (feeOptions.any { it.token.isNativeToken() }) {
-                balances?.nativeBalances?.firstOrNull { balance ->
-                    balance.chainId == network.id.toLong()
+        return feeOptions.withBalances<TokenBalance>(
+            nativeBalance = balances?.nativeBalances?.firstOrNull { it.chainId == network.id.toLong() },
+            balanceAt = { contractAddress ->
+                contractAddress.normalizeAddress()?.let { wanted ->
+                    balances?.balances?.firstOrNull { it.contractAddress.normalizeAddress() == wanted }
                 }
-            } else {
-                null
-            }
-        val balancesByContract =
-            contractAddresses.associateWith { contractAddress ->
-                balances?.balances?.firstOrNull { balance ->
-                    balance.contractAddress.normalizeAddress() == contractAddress
-                }
-            }
-
-        return feeOptions.mapIndexed { index, feeOption ->
-            val balance =
-                if (feeOption.token.isNativeToken()) {
-                    nativeBalance
-                } else {
-                    feeOption.token.contractAddress
-                        ?.normalizeAddress()
-                        ?.let { balancesByContract[it] }
-                }
-            val decimals = feeOption.token.balanceDecimals()
-            FeeOptionWithBalance(
-                feeOption = feeOption,
-                selection = FeeOptionSelection(feeOption, index.toUInt()),
-                balance = balance,
-                available = balance?.balance?.formatTokenAmount(decimals),
-                availableRaw = balance?.balance,
-                decimals = decimals,
-            )
-        }
+            },
+            rawBalance = { it.balance },
+            decimalsOf = { token, _ -> token.balanceDecimals() },
+        )
     }
 
     private suspend fun enrichSolanaFeeOptionsWithBalances(
@@ -4831,7 +4808,12 @@ class WalletClient private constructor(
                 ?.filter { it.network == network }
                 ?.associateBy { it.mintAddress }
                 .orEmpty()
-        return feeOptions.withGatewayBalances(nativeBalance, balancesByMint, { it.balance }, { it.decimals })
+        return feeOptions.withBalances(
+            nativeBalance = nativeBalance,
+            balanceAt = { it.normalizeCaseSensitiveAddress()?.let(balancesByMint::get) },
+            rawBalance = { it.balance },
+            decimalsOf = { token, balance -> balance?.decimals ?: token.decimals?.toInt() },
+        )
     }
 
     private suspend fun enrichTronFeeOptionsWithBalances(
@@ -4860,7 +4842,12 @@ class WalletClient private constructor(
                 ?.filter { it.network == network }
                 ?.associateBy { it.contractAddress }
                 .orEmpty()
-        return feeOptions.withGatewayBalances(nativeBalance, balancesByContract, { it.balance }, { it.decimals })
+        return feeOptions.withBalances(
+            nativeBalance = nativeBalance,
+            balanceAt = { it.normalizeCaseSensitiveAddress()?.let(balancesByContract::get) },
+            rawBalance = { it.balance },
+            decimalsOf = { token, balance -> balance?.decimals ?: token.decimals?.toInt() },
+        )
     }
 
     private fun List<FeeOption>.includesNativeToken(): Boolean = any { it.token.isNativeToken() }
@@ -4872,30 +4859,25 @@ class WalletClient private constructor(
             .distinct()
 
     /**
-     * Pairs each fee option with its Solana or Tron gateway balance: [nativeBalance]
-     * for the native token, otherwise the [balancesByAddress] entry for its
-     * case-sensitive token address.
+     * Pairs each fee option with the wallet's balance of its token: [nativeBalance] for the native
+     * token, otherwise [balanceAt] its contract or mint address. Only an EVM balance is a
+     * [TokenBalance], which the option then carries.
      */
-    private fun <B : Any> List<FeeOption>.withGatewayBalances(
+    private fun <B : Any> List<FeeOption>.withBalances(
         nativeBalance: B?,
-        balancesByAddress: Map<String, B>,
+        balanceAt: (contractAddress: String?) -> B?,
         rawBalance: (B) -> String,
-        balanceDecimals: (B) -> Int,
+        decimalsOf: (FeeToken, B?) -> Int?,
     ): List<FeeOptionWithBalance> =
         mapIndexed { index, feeOption ->
             val balance =
-                if (feeOption.token.isNativeToken()) {
-                    nativeBalance
-                } else {
-                    feeOption.token.contractAddress
-                        .normalizeCaseSensitiveAddress()
-                        ?.let { balancesByAddress[it] }
-                }
-            val decimals = balance?.let(balanceDecimals) ?: feeOption.token.decimals?.toInt()
+                if (feeOption.token.isNativeToken()) nativeBalance else balanceAt(feeOption.token.contractAddress)
             val available = balance?.let(rawBalance)
+            val decimals = decimalsOf(feeOption.token, balance)
             FeeOptionWithBalance(
                 feeOption = feeOption,
                 selection = FeeOptionSelection(feeOption, index.toUInt()),
+                balance = balance as? TokenBalance,
                 available = available?.formatTokenAmount(decimals),
                 availableRaw = available,
                 decimals = decimals,
