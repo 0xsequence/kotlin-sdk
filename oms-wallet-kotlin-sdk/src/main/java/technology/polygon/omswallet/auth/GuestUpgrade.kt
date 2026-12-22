@@ -26,6 +26,7 @@ import technology.polygon.omswallet.internal.generated.waas.WaasClient
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.models.LinkedAccount
 import technology.polygon.omswallet.models.WalletType
+import technology.polygon.omswallet.session.CREDENTIAL_ENDED
 import technology.polygon.omswallet.session.Grant
 import technology.polygon.omswallet.session.KeySlot
 import technology.polygon.omswallet.session.Login
@@ -255,15 +256,16 @@ internal fun WalletClient.startGuestReauthLocked(state: SessionState): Boolean {
             var continued = false
             try {
                 runtime.guestKeyMutex.withLock {
-                    continued =
+                    val signedIn =
                         try {
-                            // An upgrade that finished first leaves a fresh account session.
-                            if (isStillGuest(login)) refreshGuestSession(login)
-                            holder.locked { holder.state.login === login }
+                            signGuestInAgain(login)
+                            true
                         } catch (_: Throwable) {
                             false
                         }
                     holder.locked {
+                        // An upgrade that could not bind its wallet still leaves the account's session.
+                        continued = holder.state.login === login && (signedIn || !isStillGuest(login))
                         if (login.guestReauth === reauth) login.guestReauth = null
                         if (!continued) endSessionAfterGuestReauthLocked(login)
                     }
@@ -278,6 +280,24 @@ internal fun WalletClient.startGuestReauthLocked(state: SessionState): Boolean {
         return false
     }
     return true
+}
+
+/**
+ * Signs the guest in again, unless an upgrade made the session the account's. An upgrade whose
+ * answer was lost is settled first: a guest sign-in would take the key back from the account.
+ * Call it holding [WalletScopeRuntime.guestKeyMutex].
+ */
+private suspend fun WalletClient.signGuestInAgain(login: Login) {
+    login.unsettledUpgrade?.let {
+        try {
+            settleGuestUpgrade(login, it, OMSWalletOperation.WalletUseWallet)
+        } catch (throwable: WebRpcError) {
+            // An upgraded key would have a fresh credential, so an ended one is still the guest's.
+            if (throwable.errorKind !in CREDENTIAL_ENDED) throw throwable
+            login.unsettledUpgrade = null
+        }
+    }
+    if (isStillGuest(login)) refreshGuestSession(login)
 }
 
 /** Ends the session of [login] as expired, unless it is no longer the guest's. */

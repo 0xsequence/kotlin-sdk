@@ -428,4 +428,4 @@ private const val CREDENTIAL_RETRY_INITIAL_DELAY_MILLIS: Long = 60_000L
 
 private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
 
-private val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)
+internal val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)

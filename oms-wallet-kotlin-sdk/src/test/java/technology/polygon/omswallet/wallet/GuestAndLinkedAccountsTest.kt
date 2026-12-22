@@ -708,6 +708,84 @@ class GuestAndLinkedAccountsTest {
             assertEquals(OMSWalletEmailSessionAuth(email = "user@example.com"), client.session?.auth)
         }
 
+    /** A guest whose upgrade lost its answer and could not be checked, committed by WaaS or not. */
+    private suspend fun guestWithAnUnsettledUpgrade(committed: Boolean): WalletClient {
+        val (client, code) = guestLinking()
+        clock += 24L * 60 * 60 * 1000
+        if (committed) {
+            waas.loseAnswer("LinkAndSwitchAccount")
+        } else {
+            waas.overrides["LinkAndSwitchAccount"] = { unavailable() }
+        }
+        waas.overrides["UseWallet"] = { unavailable() }
+        runCatching { client.completeEmailLink(code) }
+        assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+        waas.overrides.clear()
+        return client
+    }
+
+    /** Past the guest session's lifetime cap, so it signs in again; an upgraded key's credential still runs. */
+    private fun passGuestLifetimeCap() {
+        clock += (179L * 24 + 1) * 60 * 60 * 1000
+    }
+
+    @Test
+    fun aGuestSignInAfterAnUnsettledUpgradeContinuesAsTheAccount() =
+        runBlocking<Unit> {
+            val client = guestWithAnUnsettledUpgrade(committed = true)
+            val signIns = waas.requestsOf("CompleteAuth").size
+            passGuestLifetimeCap()
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+
+            assertEquals(signIns, waas.requestsOf("CompleteAuth").size)
+            assertUpgraded(client)
+        }
+
+    @Test
+    fun aGuestSignInThatCannotCheckAnUnsettledUpgradeEndsTheSession() =
+        runBlocking {
+            val client = guestWithAnUnsettledUpgrade(committed = true)
+            val signIns = waas.requestsOf("CompleteAuth").size
+            waas.overrides["UseWallet"] = { unavailable() }
+            passGuestLifetimeCap()
+
+            val failure = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.SessionExpired, (failure as OMSWalletException).code)
+            assertNull(client.session)
+            assertEquals(signIns, waas.requestsOf("CompleteAuth").size)
+            assertNotNull(guestKey.existingCredentialId())
+        }
+
+    @Test
+    fun aGuestSignsInAgainWhenTheUnsettledUpgradeDidNotHappen() =
+        runBlocking {
+            val client = guestWithAnUnsettledUpgrade(committed = false)
+            val signIns = waas.requestsOf("CompleteAuth").size
+            waas.overrides["GetCredential"] = { FakeWaas.error("Unauthorized", 7207, 401) }
+            clock += 7L * 60 * 60 * 1000
+
+            // An accepted request reads the credential, whose rejection starts the sign-in.
+            client.signMessage(network = Network.AMOY, message = "hello")
+
+            awaitUntil { waas.requestsOf("CompleteAuth").size == signIns + 1 }
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+        }
+
+    @Test
+    fun aGuestSignsInAgainWhenTheUnsettledUpgradeFindsItsCredentialEnded() =
+        runBlocking {
+            val client = guestWithAnUnsettledUpgrade(committed = false)
+            val signIns = waas.requestsOf("CompleteAuth").size
+            passGuestLifetimeCap()
+
+            client.signMessage(network = Network.AMOY, message = "hello")
+
+            assertEquals(signIns + 1, waas.requestsOf("CompleteAuth").size)
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+        }
+
     @Test
     fun aGuestSignInBetweenSendingAndEnteringTheCodeStillUpgradesEveryWallet() =
         runBlocking {
