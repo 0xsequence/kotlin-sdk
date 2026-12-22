@@ -1095,6 +1095,7 @@ Signed wallet API requests time out after 30 seconds, counting the wait for thei
 signing, and return within that time unless the device's signer itself is stuck; a signature that
 finishes after the deadline is never sent. A shorter timeout on the `OkHttpClient` passed to
 `OMSWallet` still applies.
+Indexer requests also time out after 30 seconds for the whole call.
 `OMS_TRANSACTION_STATUS_LOOKUP_FAILED` means the transaction was submitted but
 status polling failed, so retry status lookup with the returned `txnId`.
 `retryable` describes the failed SDK operation, not the whole user intent.

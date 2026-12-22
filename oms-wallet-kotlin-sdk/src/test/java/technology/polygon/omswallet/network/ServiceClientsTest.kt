@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,7 +39,9 @@ import technology.polygon.omswallet.models.TronVerificationStatus
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
+import technology.polygon.omswallet.wallet.testEnvironment
 import technology.polygon.omswallet.wallet.testWallet
+import java.util.concurrent.TimeUnit
 
 class ServiceClientsTest {
     private lateinit var server: MockWebServer
@@ -53,6 +56,26 @@ class ServiceClientsTest {
     fun tearDown() {
         server.close()
     }
+
+    @Test
+    fun indexerRequestsBoundTheWholeCall() =
+        runBlocking {
+            server.enqueue(MockResponse.Builder().code(500).build())
+            var callTimeoutNanos = -1L
+            val okHttpClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        callTimeoutNanos = chain.call().timeout().timeoutNanos()
+                        chain.proceed(chain.request())
+                    }.build()
+            val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
+            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient(okHttpClient))
+
+            runCatching { client.getTronBalances(walletAddress = "TWallet", networks = listOf(TronNetwork.Nile)) }
+
+            assertEquals(TimeUnit.SECONDS.toNanos(30), callTimeoutNanos)
+        }
 
     @Test
     fun getBalancesRequestsIndexerGatewayAndFlattensGroupedResults() =

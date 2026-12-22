@@ -278,6 +278,7 @@ class IndexerClient private constructor(
                     path = path,
                     body = body,
                     headers = defaultGatewayHeaders(webRpcHeaderValue),
+                    timeoutMillis = INDEXER_REQUEST_TIMEOUT_MILLIS,
                 )
             } catch (throwable: CancellationException) {
                 throw throwable
@@ -882,6 +883,7 @@ class IndexerClient private constructor(
             transport: OMSWalletHttpClient,
         ): IndexerClient = IndexerClient(publishableKey, environment, transport)
 
+        private const val INDEXER_REQUEST_TIMEOUT_MILLIS: Long = 30_000L
         private const val indexerGatewayWebrpcHeaderValue: String =
             "webrpc@v0.31.2;gen-typescript@v0.23.1;sequence-indexer@v0.4.0"
         private const val solanaIndexerGatewayWebrpcHeaderValue: String =
