@@ -69,6 +69,9 @@ public final class technology/polygon/omswallet/OMSWalletEmailSessionAuth : tech
 public final class technology/polygon/omswallet/OMSWalletErrorCode : java/lang/Enum {
 	public static final field AttestationVerificationFailed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field AuthCommitmentConsumed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field CodeExpired Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field CodeIncorrect Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field FeeOptionNotSelected Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field GuardRejected Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field GuardUnavailable Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field GuestWalletUnreachable Ltechnology/polygon/omswallet/OMSWalletErrorCode;
@@ -77,6 +80,7 @@ public final class technology/polygon/omswallet/OMSWalletErrorCode : java/lang/E
 	public static final field RequestFailed Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field SessionExpired Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field SessionMissing Ltechnology/polygon/omswallet/OMSWalletErrorCode;
+	public static final field SignInCancelled Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field StepUpRequired Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field StorageError Ltechnology/polygon/omswallet/OMSWalletErrorCode;
 	public static final field TransactionExecutionUnconfirmed Ltechnology/polygon/omswallet/OMSWalletErrorCode;

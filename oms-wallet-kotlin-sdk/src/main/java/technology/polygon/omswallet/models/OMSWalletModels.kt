@@ -12,7 +12,7 @@ enum class WalletType(
     UNKNOWN_DEFAULT("UNKNOWN_DEFAULT"),
 }
 
-/** Whether a wallet key was created in WaaS custody or imported by its owner. */
+/** Whether a wallet key was created in wallet service custody or imported by its owner. */
 enum class WalletKeyOrigin(
     val wireValue: String,
 ) {
@@ -95,7 +95,7 @@ data class WalletCredential(
     val credentialId: String,
     /**
      * ISO-8601 expiry of the credential as reported when this value was returned. It is not
-     * updated afterwards; WaaS extends the expiry with use up to the requested lifetime, and the
+     * updated afterwards; the wallet service extends the expiry with use up to the requested lifetime, and the
      * live expiry is `WalletClient.session?.expiresAt`.
      */
     val expiresAt: String,
@@ -206,13 +206,13 @@ sealed interface SmartSessionGrant {
     ) : SmartSessionGrant
 
     /**
-     * A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
+     * A grant kind this SDK version does not know, read from the wallet service. It cannot be passed to
      * `authorizeRemoteAccess`.
      */
     data object Unknown : SmartSessionGrant
 }
 
-/** An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key. */
+/** An identity the wallet service authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key. */
 data class OMSWalletIdentity(
     /** `email`, `oidc`, `oauth2` or `device`. */
     val type: String,
@@ -226,7 +226,7 @@ data class LinkedAccount(
     val identity: OMSWalletIdentity,
     val walletId: String,
     val email: String? = null,
-    /** ISO-8601 time the identity was linked; WaaS reports the zero time for accounts older than the field. */
+    /** ISO-8601 time the identity was linked; the wallet service reports the zero time for accounts older than the field. */
     val linkedAt: String,
     /** Whether this is the signed-in identity. */
     val isCaller: Boolean,
@@ -310,7 +310,9 @@ data class TransactionStatusResponse(
 
 /**
  * Selects a fee option before execution. Sponsored transactions pass an empty list;
- * returning null acknowledges the free fee, while throwing stops execution.
+ * returning null acknowledges the free fee, while throwing stops execution. Returning null for an
+ * unsponsored transaction fails with [technology.polygon.omswallet.OMSWalletErrorCode.FeeOptionNotSelected]
+ * and sends nothing.
  */
 fun interface FeeOptionSelector {
     suspend fun select(feeOptions: List<FeeOptionWithBalance>): FeeOptionSelection?
@@ -513,6 +515,10 @@ sealed interface TokenBalance {
     val priceUpdatedAt: String?
 }
 
+/**
+ * Native token balance in base units. Every network in [technology.polygon.omswallet.Network.entries]
+ * has an 18-decimal native token.
+ */
 data class NativeTokenBalance(
     override val accountAddress: String,
     val name: String,

@@ -169,7 +169,7 @@ class WalletTransactionTest {
                               "chainId": 80002,
                               "results": [
                                 {
-                                  "accountAddress": "0xwallet",
+                                  "accountAddress": "0x5555555555555555555555555555555555555555",
                                   "chainId": 80002,
                                   "name": "Polygon",
                                   "symbol": "POL",
@@ -185,7 +185,7 @@ class WalletTransactionTest {
                                 {
                                   "contractType": "ERC20",
                                   "contractAddress": "0xUSDC",
-                                  "accountAddress": "0xwallet",
+                                  "accountAddress": "0x5555555555555555555555555555555555555555",
                                   "tokenID": "0",
                                   "balance": "2000",
                                   "blockHash": "0xblock",
@@ -237,7 +237,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -301,7 +301,7 @@ class WalletTransactionTest {
             assertEquals("/indexer-gateway/GetTokenBalancesDetails", balanceRequest.target)
             assertEquals("test-publishable-key", balanceRequest.headers["Api-Key"])
             assertEquals(
-                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"contractWhitelist\":[\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
+                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"contractWhitelist\":[\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
                 requireNotNull(balanceRequest.body).utf8(),
             )
             assertEquals("/v1/Waas/Execute", executeRequest.target)
@@ -548,7 +548,10 @@ class WalletTransactionTest {
 
             assertTrue(selectorCalled)
             assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.ValidationError, (error as OMSWalletException).code)
+            assertEquals(OMSWalletErrorCode.FeeOptionNotSelected, (error as OMSWalletException).code)
+            assertEquals("No fee option was selected. Nothing was sent.", error.message)
+            assertEquals(false, error.retryable)
+            assertNull(error.txnId)
             assertEquals(2, server.requestCount)
         }
 
@@ -606,7 +609,7 @@ class WalletTransactionTest {
             assertEquals(TransactionStatus.Executed, result.status)
             assertEquals("/indexer-gateway/GetTokenBalancesDetails", balanceRequest.target)
             assertEquals(
-                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"contractWhitelist\":[\"0xdai\",\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
+                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"contractWhitelist\":[\"0xdai\",\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
                 requireNotNull(balanceRequest.body).utf8(),
             )
             assertEquals(
@@ -665,7 +668,10 @@ class WalletTransactionTest {
                 }.exceptionOrNull()
 
             assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.ValidationError, (error as OMSWalletException).code)
+            assertEquals(OMSWalletErrorCode.FeeOptionNotSelected, (error as OMSWalletException).code)
+            assertEquals("The wallet cannot pay any of the offered fee options. Nothing was sent.", error.message)
+            assertEquals(false, error.retryable)
+            assertNull(error.txnId)
             assertEquals(2, server.requestCount)
         }
 
@@ -728,7 +734,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -789,7 +795,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -848,7 +854,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -910,7 +916,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -1004,7 +1010,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -1083,7 +1089,7 @@ class WalletTransactionTest {
             val client =
                 restoredTestWalletClient(
                     environment = testEnvironment(walletApiUrl = server.url("/v1/Waas/").toString()),
-                    wallet = testWallet("wallet-main", "0xwallet"),
+                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                     nonceValue = "1710000123",
                     transactionStatusDelay = {
                         delays += it
@@ -1263,7 +1269,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -1343,7 +1349,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -1402,7 +1408,7 @@ class WalletTransactionTest {
                         InMemorySessionStore(
                             snapshot =
                                 OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
+                                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
                                     expiresAt = TEST_SESSION_EXPIRES_AT,
                                     signerAddress = TEST_CREDENTIAL_ID,
                                     signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
@@ -1588,7 +1594,7 @@ class WalletTransactionTest {
 
     private fun restoredWalletClient(
         nonceValue: String,
-        walletAddress: String = "0xwallet",
+        walletAddress: String = "0x5555555555555555555555555555555555555555",
         walletType: technology.polygon.omswallet.models.WalletType = technology.polygon.omswallet.models.WalletType.Ethereum,
         environment: OMSWalletEnvironment =
             OMSWalletEnvironment(
@@ -1642,7 +1648,7 @@ class WalletTransactionTest {
                 {
                   "contractType": "ERC20",
                   "contractAddress": "$contractAddress",
-                  "accountAddress": "0xwallet",
+                  "accountAddress": "0x5555555555555555555555555555555555555555",
                   "tokenID": "0",
                   "balance": "$balance",
                   "blockHash": "0xblock",

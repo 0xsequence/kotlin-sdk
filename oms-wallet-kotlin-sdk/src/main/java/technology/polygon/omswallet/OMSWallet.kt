@@ -27,7 +27,7 @@ import java.security.MessageDigest
  * Main entry point for OMS Wallet.
  *
  * Wallet auth, session lifecycle, signing, and transaction methods live on
- * [wallet]. Indexer methods live on [indexer].
+ * [wallet]; sign in first, for example with [WalletClient.startEmailAuth] or [WalletClient.signInAsGuest]. Indexer methods live on [indexer].
  */
 class OMSWallet private constructor(
     publishableKey: String,

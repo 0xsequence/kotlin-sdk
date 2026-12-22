@@ -1352,6 +1352,32 @@ class WalletOidcRedirectAuthTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun redirectCallbacksReportProviderErrorsByKind() =
+        runBlocking {
+            val pending = pendingOidcRedirectAuthFixture()
+            val state = OidcRedirectAuth.encodeState(nonce = pending.nonce, scope = pending.projectId)
+            val cases =
+                listOf(
+                    "access_denied" to OMSWalletErrorCode.SignInCancelled,
+                    "user_cancelled_authorize" to OMSWalletErrorCode.SignInCancelled,
+                    "server_error" to OMSWalletErrorCode.ValidationError,
+                )
+
+            cases.forEach { (error, code) ->
+                val store = InMemoryOidcRedirectAuthStore(pending.copy(linkWalletIds = listOf("wallet-active")))
+                val failure =
+                    runCatching {
+                        redirectClient(store).handleOidcRedirectLinkCallback("${pending.redirectUri}?error=$error&state=$state")
+                    }.exceptionOrNull() as OMSWalletException
+
+                assertEquals(error, code, failure.code)
+                assertEquals(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback, failure.operation)
+                assertNull(store.pending)
+            }
+            assertEquals(0, server.requestCount)
+        }
+
     private fun redirectClient(store: InMemoryOidcRedirectAuthStore): WalletClient =
         WalletClient.create(
             attestationCheck = AcceptingAttestationCheck,
@@ -1485,8 +1511,9 @@ class WalletOidcRedirectAuthTest {
                     )
                 }.exceptionOrNull() as OMSWalletException
             assertEquals(OMSWalletOperation.WalletHandleOidcRedirectCallback, failure.operation)
-            assertEquals(OMSWalletErrorCode.ValidationError, failure.code)
-            assertEquals("User cancelled", failure.message)
+            assertEquals(OMSWalletErrorCode.SignInCancelled, failure.code)
+            assertEquals("The sign-in was cancelled.", failure.message)
+            assertEquals(false, failure.retryable)
             assertNull(client.snapshotSession())
             assertNull(redirectStore.pending)
             assertEquals(2, redirectStore.clearCalls)

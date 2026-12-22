@@ -1,5 +1,6 @@
 package technology.polygon.omswallet.session
 
+import technology.polygon.omswallet.NO_ACTIVE_SESSION_MESSAGE
 import technology.polygon.omswallet.OMSWalletSessionAuth
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
@@ -305,7 +306,7 @@ internal class OMSWalletSessionStateMachine {
         synchronized(lock) {
             requiredRevision?.let(::requireCurrentRevision)
             state.snapshot()
-                ?: error("No active wallet session")
+                ?: error(NO_ACTIVE_SESSION_MESSAGE)
         }
 
     fun requirePendingAuth(): OMSWalletPendingAuthSnapshot =

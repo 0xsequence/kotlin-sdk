@@ -98,7 +98,7 @@ Expiry and auth metadata for the active wallet session of a `WalletClient`.
 ```kotlin
 data class OMSWalletSession(
     /**
-     * ISO-8601 current expiration time of the wallet session. WaaS extends it with use up to the
+     * ISO-8601 current expiration time of the wallet session. The wallet service extends it with use up to the
      * requested lifetime, and the SDK refreshes it, so it can move while the session is active.
      */
     val expiresAt: String,
@@ -235,7 +235,7 @@ data class Wallet(
 
 ### `WalletKeyOrigin`
 
-Whether a wallet key was created in WaaS custody or imported by its owner.
+Whether a wallet key was created in wallet service custody or imported by its owner.
 
 ```kotlin
 enum class WalletKeyOrigin(
@@ -410,7 +410,7 @@ data class WalletCredential(
     val credentialId: String,
     /**
      * ISO-8601 expiry of the credential as reported when this value was returned. It is not
-     * updated afterwards; WaaS extends the expiry with use up to the requested lifetime, and the
+     * updated afterwards; the wallet service extends the expiry with use up to the requested lifetime, and the
      * live expiry is `WalletClient.session?.expiresAt`.
      */
     val expiresAt: String,
@@ -499,7 +499,7 @@ data class TypedDataSign(
 
 ### `SmartSessionGrant.Unknown`
 
-A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
+A grant kind this SDK version does not know, read from the wallet service. It cannot be passed to
 `authorizeRemoteAccess`.
 
 ```kotlin
@@ -713,7 +713,7 @@ data class CustomOidcProviderConfig(
     val authorizeParams: Map<String, String> = emptyMap(),
     val authMode: OidcAuthMode = OidcAuthMode.AuthCodePKCE,
     /**
-     * `OAuthIdentityType.OAuth2` for a provider that issues no ID token, such as X: WaaS reads the
+     * `OAuthIdentityType.OAuth2` for a provider that issues no ID token, such as X: the wallet service reads the
      * identity from the provider's user endpoint. Defaults to `OAuthIdentityType.Oidc`.
      */
     val identityType: OAuthIdentityType = OAuthIdentityType.Oidc,
@@ -760,7 +760,7 @@ object OmsRelayOidcProviders {
 
 ### `OidcAuthMode`
 
-WaaS redirect auth-code mode supported by OIDC redirect providers.
+Wallet service redirect auth-code mode supported by OIDC redirect providers.
 
 ```kotlin
 @Serializable
@@ -774,7 +774,7 @@ enum class OidcAuthMode {
 
 ### `OAuthIdentityType`
 
-How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
+How the wallet service verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
 
 ```kotlin
 @Serializable
@@ -943,7 +943,7 @@ class WalletClient
 
 ### `WalletClient.DEFAULT_SESSION_LIFETIME_SECONDS`
 
-Default requested WaaS wallet session lifetime in seconds (180 days, the maximum).
+Default requested wallet session lifetime in seconds (180 days, the maximum).
 
 ```kotlin
 const val DEFAULT_SESSION_LIFETIME_SECONDS: Long = 15_552_000L
@@ -951,7 +951,7 @@ const val DEFAULT_SESSION_LIFETIME_SECONDS: Long = 15_552_000L
 
 ### `WalletClient.MAX_SESSION_LIFETIME_SECONDS`
 
-Maximum requested WaaS wallet session lifetime in seconds (180 days). WaaS extends a
+Maximum requested wallet session lifetime in seconds (180 days). The wallet service extends a
 session's expiry with use up to the requested lifetime.
 
 ```kotlin
@@ -996,11 +996,15 @@ fun onSessionChange(listener: (OMSWalletSessionChangeEvent) -> Unit): () -> Unit
 
 ### `WalletClient.signOut`
 
+Ends the wallet session and deletes its key. Sign in again to use a wallet.
+
 ```kotlin
 fun signOut()
 ```
 
 ### `WalletClient.startEmailAuth`
+
+Emails a one-time code to `email`; pass it to `completeEmailAuth`. Replaces any current session.
 
 ```kotlin
 suspend fun startEmailAuth(
@@ -1010,6 +1014,8 @@ suspend fun startEmailAuth(
 ```
 
 ### `WalletClient.signInWithOidcIdToken`
+
+Signs in with an OIDC ID token your app already holds; the wallet is then ready to use.
 
 ```kotlin
 suspend fun signInWithOidcIdToken(
@@ -1025,6 +1031,9 @@ suspend fun signInWithOidcIdToken(
 ```
 
 ### `WalletClient.startOidcRedirectAuth`
+
+Starts a redirect sign-in: open the returned authorization URL, then pass the callback URL to
+`handleOidcRedirectCallback`.
 
 ```kotlin
 suspend fun startOidcRedirectAuth(
@@ -1048,6 +1057,8 @@ suspend fun startOidcRedirectAuth(
 
 ### `WalletClient.handleOidcRedirectCallback`
 
+Completes a redirect sign-in from the app link that opened the app; other links are ignored.
+
 ```kotlin
 suspend fun handleOidcRedirectCallback(
     callbackUrl: String?,
@@ -1057,6 +1068,9 @@ suspend fun handleOidcRedirectCallback(
 ```
 
 ### `WalletClient.completeEmailAuth`
+
+Completes the sign-in `startEmailAuth` started with the emailed `code`; the wallet is then ready to use
+(or pick one from the result when `walletSelection` is manual).
 
 ```kotlin
 suspend fun completeEmailAuth(
@@ -1068,7 +1082,7 @@ suspend fun completeEmailAuth(
 
 ### `WalletClient.useWallet`
 
-Selects an existing wallet by its WaaS wallet id.
+Selects an existing wallet by its wallet id.
 
 ```kotlin
 suspend fun useWallet(walletId: String): WalletActivationResult
@@ -1147,7 +1161,7 @@ suspend fun inspectRemoteCredential(credentialId: String): RemoteCredentialMetad
 
 Authorizes owner-approved EVM smart-session grants for a remote credential. Omit `sessionId`
 to create a session; pass an existing session ID to replace that session's grants and
-requested expiry without changing its signer. WaaS caps the effective expiry at the remote
+requested expiry without changing its signer. The wallet service caps the effective expiry at the remote
 credential's expiry.
 
 ```kotlin
@@ -1162,7 +1176,7 @@ suspend fun authorizeRemoteAccess(
 
 ### `WalletClient.listAccess`
 
-Returns all access grants, following WaaS cursors with the requested `pageSize`.
+Returns all access grants, following the service's cursors with the requested `pageSize`.
 
 ```kotlin
 suspend fun listAccess(
@@ -1173,7 +1187,7 @@ suspend fun listAccess(
 
 ### `WalletClient.listAccessPages`
 
-Emits credential-access pages for the selected wallet until WaaS stops
+Emits credential-access pages for the selected wallet until the wallet service stops
 returning a cursor.
 
 ```kotlin
@@ -1240,7 +1254,7 @@ suspend fun revokeAccess(
 
 ### `OMSWalletIdentity`
 
-An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
+An identity the wallet service authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
 
 ```kotlin
 data class OMSWalletIdentity(
@@ -1261,7 +1275,7 @@ data class LinkedAccount(
     val identity: OMSWalletIdentity,
     val walletId: String,
     val email: String? = null,
-    /** ISO-8601 time the identity was linked; WaaS reports the zero time for accounts older than the field. */
+    /** ISO-8601 time the identity was linked; the wallet service reports the zero time for accounts older than the field. */
     val linkedAt: String,
     /** Whether this is the signed-in identity. */
     val isCaller: Boolean,
@@ -1270,7 +1284,7 @@ data class LinkedAccount(
 
 ### `WalletClient.signInAsGuest`
 
-Signs in as a guest, with no account: WaaS identifies the guest by a key kept on this device
+Signs in as a guest, with no account: the wallet service identifies the guest by a key kept on this device
 in its own Android Keystore slot, apart from the session key. The guest's wallet of
 `walletType` is used again on later guest sign-ins on this device; a new one is created the
 first time.
@@ -1301,7 +1315,7 @@ suspend fun listAccounts(): List<LinkedAccount>
 ### `WalletClient.startEmailLink`
 
 Sends a one-time code to `email` to link it to the active wallet; pass the code to
-`completeEmailLink`. Linking needs a sign-in less than 10 minutes old: `OMS_STEP_UP_REQUIRED`
+`completeEmailLink`. Linking needs a sign-in less than 10 minutes old: `OMSWalletErrorCode.StepUpRequired`
 otherwise, after which the user signs in again. A guest signs in again by itself.
 
 ```kotlin
@@ -1454,7 +1468,9 @@ data class TransactionStatusResponse(
 ### `FeeOptionSelector`
 
 Selects a fee option before execution. Sponsored transactions pass an empty list;
-returning null acknowledges the free fee, while throwing stops execution.
+returning null acknowledges the free fee, while throwing stops execution. Returning null for an
+unsponsored transaction fails with `technology.polygon.omswallet.OMSWalletErrorCode.FeeOptionNotSelected`
+and sends nothing.
 
 ```kotlin
 fun interface FeeOptionSelector {
@@ -1569,7 +1585,7 @@ suspend fun signTypedData(
 
 ### `WalletClient.isValidMessageSignature`
 
-Validates `signature` for `message` through the WaaS public wallet RPC.
+Validates `signature` for `message` through the public wallet RPC.
 Pass the `0x` `walletAddress` to verify any Ethereum wallet without a
 session; when it is omitted, the active Ethereum wallet's address is used.
 
@@ -1584,7 +1600,7 @@ suspend fun isValidMessageSignature(
 
 ### `WalletClient.isValidSolanaMessageSignature`
 
-Validates `signature` for a Solana `message` through the WaaS public wallet
+Validates `signature` for a Solana `message` through the public wallet
 RPC. Pass the base58 `walletAddress` to verify any Solana wallet without a
 session; when it is omitted, the active Solana wallet's address is used.
 
@@ -1598,7 +1614,7 @@ suspend fun isValidSolanaMessageSignature(
 
 ### `WalletClient.isValidTypedDataSignature`
 
-Validates `signature` for EIP-712 `typedData` through the WaaS public
+Validates `signature` for EIP-712 `typedData` through the public
 wallet RPC. Pass the `0x` `walletAddress` to verify any Ethereum wallet
 without a session; when it is omitted, the active Ethereum wallet's address
 is used.
@@ -1631,7 +1647,7 @@ suspend fun signTronTypedData(typedData: JsonElement): String
 
 ### `WalletClient.isValidTronMessageSignature`
 
-Validates a Tron `signature` for `message` through the WaaS public wallet
+Validates a Tron `signature` for `message` through the public wallet
 RPC. Pass the Base58Check `walletAddress` (`T…`) to verify any Tron wallet
 without a session; when it is omitted, the active Tron wallet's address is
 used.
@@ -1646,7 +1662,7 @@ suspend fun isValidTronMessageSignature(
 
 ### `WalletClient.isValidTronTypedDataSignature`
 
-Validates a Tron `signature` for TIP-712 `typedData` through the WaaS
+Validates a Tron `signature` for TIP-712 `typedData` through the
 public wallet RPC. Pass the Base58Check `walletAddress` (`T…`) to verify
 any Tron wallet without a session; when it is omitted, the active Tron
 wallet's address is used.
@@ -1720,7 +1736,7 @@ suspend fun sendTronTransaction(
 
 ### `WalletClient.callContract`
 
-Calls a state-changing smart contract function through the WaaS
+Calls a state-changing smart contract function through the wallet service's
 prepare/execute flow.
 
 ```kotlin
@@ -1757,7 +1773,7 @@ suspend fun callTronContract(
 
 ### `WalletClient.getTransactionStatus`
 
-Returns the current WaaS execution status for a prepared or submitted
+Returns the current execution status for a prepared or submitted
 transaction.
 
 ```kotlin
@@ -1774,7 +1790,7 @@ class IndexerClient
 
 ### `IndexerClient.getBalances`
 
-Gets token and native balances for `walletAddress`.
+Gets token and native balances for the `0x` `walletAddress`.
 
 ```kotlin
 suspend fun getBalances(
@@ -2295,6 +2311,9 @@ sealed interface TokenBalance {
 
 ### `NativeTokenBalance`
 
+Native token balance in base units. Every network in `technology.polygon.omswallet.Network.entries`
+has an 18-decimal native token.
+
 ```kotlin
 data class NativeTokenBalance(
     override val accountAddress: String,
@@ -2549,32 +2568,52 @@ enum class OMSWalletErrorCode(
     WalletSelectionStale("OMS_WALLET_SELECTION_STALE"),
     WalletSelectionUnavailable("OMS_WALLET_SELECTION_UNAVAILABLE"),
     WalletSelectionInFlight("OMS_WALLET_SELECTION_IN_FLIGHT"),
+    /**
+     * The transaction may or may not have been submitted. Do not send it again: check it with
+     * `technology.polygon.omswallet.wallet.WalletClient.getTransactionStatus` using `OMSWalletException.txnId`.
+     */
     TransactionExecutionUnconfirmed("OMS_TRANSACTION_EXECUTION_UNCONFIRMED"),
     TransactionStatusLookupFailed("OMS_TRANSACTION_STATUS_LOOKUP_FAILED"),
     ValidationError("OMS_VALIDATION_ERROR"),
+    /**
+     * An unsponsored transaction got no fee option. Nothing was sent.
+     */
+    FeeOptionNotSelected("OMS_FEE_OPTION_NOT_SELECTED"),
+    /**
+     * The emailed code was wrong; the pending sign-in or link stays, so the user can try again.
+     */
+    CodeIncorrect("OMS_CODE_INCORRECT"),
+    /**
+     * The emailed code can no longer be used; send a new one.
+     */
+    CodeExpired("OMS_CODE_EXPIRED"),
+    /**
+     * The user cancelled or declined the sign-in at the provider.
+     */
+    SignInCancelled("OMS_SIGN_IN_CANCELLED"),
     StorageError("OMS_STORAGE_ERROR"),
     AttestationVerificationFailed("OMS_ATTESTATION_VERIFICATION_FAILED"),
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
     /**
-     * WaaS answered `PreconditionFailed` (7206) to a wallet create, claim or import. WaaS stores the
+     * The wallet service answered `PreconditionFailed` (7206) to a wallet create, claim or import. It stores the
      * wallet before it grants the session access to it, so the wallet may exist: list the wallets
      * before trying again.
      */
     WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
     /**
-     * Linking and unlinking need a sign-in less than 10 minutes old (WaaS `StepUpRequired`, 7209).
+     * Linking and unlinking need a sign-in less than 10 minutes old (`StepUpRequired`, 7209).
      */
     StepUpRequired("OMS_STEP_UP_REQUIRED"),
     /**
-     * The wallet's guard co-signer refused the request (WaaS `GuardRejected`, 7315).
+     * The wallet's guard co-signer refused the request (`GuardRejected`, 7315).
      */
     GuardRejected("OMS_GUARD_REJECTED"),
     /**
-     * The wallet's guard co-signer could not be reached (WaaS `GuardUnavailable`, 7316); retry later.
+     * The wallet's guard co-signer could not be reached (`GuardUnavailable`, 7316); retry later.
      */
     GuardUnavailable("OMS_GUARD_UNAVAILABLE"),
     /**
-     * WaaS reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
+     * The wallet service reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
      * longer the guest's (`AccountNotFound`, 7301).
      */
     GuestWalletUnreachable("OMS_GUEST_WALLET_UNREACHABLE"),
@@ -2702,7 +2741,7 @@ sealed class OMSWalletException(
 class OMSWalletSessionException(
     code: OMSWalletErrorCode = OMSWalletErrorCode.SessionMissing,
     operation: OMSWalletOperation? = null,
-    message: String = "No active wallet session",
+    message: String = NO_ACTIVE_SESSION_MESSAGE,
     cause: Throwable? = null,
 ) : OMSWalletException
 ```

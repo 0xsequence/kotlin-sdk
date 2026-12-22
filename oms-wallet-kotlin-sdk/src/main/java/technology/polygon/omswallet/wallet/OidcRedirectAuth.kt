@@ -25,7 +25,7 @@ data class CustomOidcProviderConfig(
     val authorizeParams: Map<String, String> = emptyMap(),
     val authMode: OidcAuthMode = OidcAuthMode.AuthCodePKCE,
     /**
-     * [OAuthIdentityType.OAuth2] for a provider that issues no ID token, such as X: WaaS reads the
+     * [OAuthIdentityType.OAuth2] for a provider that issues no ID token, such as X: the wallet service reads the
      * identity from the provider's user endpoint. Defaults to [OAuthIdentityType.Oidc].
      */
     val identityType: OAuthIdentityType = OAuthIdentityType.Oidc,
@@ -58,7 +58,7 @@ data class CustomOidcProviderConfig(
     }
 }
 
-/** How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint. */
+/** How the wallet service verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint. */
 @Serializable
 enum class OAuthIdentityType {
     @SerialName("oidc")
@@ -82,7 +82,7 @@ object OmsRelayOidcProviders {
 }
 
 /**
- * WaaS redirect auth-code mode supported by OIDC redirect providers.
+ * Wallet service redirect auth-code mode supported by OIDC redirect providers.
  */
 @Serializable
 enum class OidcAuthMode {

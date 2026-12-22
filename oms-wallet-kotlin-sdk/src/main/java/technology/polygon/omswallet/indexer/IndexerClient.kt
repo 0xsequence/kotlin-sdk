@@ -23,6 +23,7 @@ import technology.polygon.omswallet.OMSWalletRequestException
 import technology.polygon.omswallet.OMSWalletResponseException
 import technology.polygon.omswallet.OMSWalletUpstreamError
 import technology.polygon.omswallet.OMSWalletUpstreamService
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.models.BalancesResult
@@ -61,6 +62,9 @@ import technology.polygon.omswallet.network.OMSWalletJson
 import technology.polygon.omswallet.network.objectOrNull
 import technology.polygon.omswallet.network.parseJsonObject
 import technology.polygon.omswallet.network.string
+import technology.polygon.omswallet.unreadableResponseMessage
+import technology.polygon.omswallet.wallet.requireEvmWalletAddress
+import technology.polygon.omswallet.withUnauthorizedHint
 
 class IndexerClient private constructor(
     /** The publishable key, read for each request: the session scope's newest key. */
@@ -69,7 +73,11 @@ class IndexerClient private constructor(
     private val transport: OMSWalletHttpClient,
 ) {
     /**
-     * Gets token and native balances for [walletAddress].
+     * Gets token and native balances for the `0x` [walletAddress].
+     *
+     * Networks that fail to answer are listed in the result's `errors`. Main error codes:
+     * [OMSWalletErrorCode.ValidationError], [OMSWalletErrorCode.HttpError],
+     * [OMSWalletErrorCode.RequestFailed].
      */
     suspend fun getBalances(
         walletAddress: String,
@@ -83,6 +91,7 @@ class IndexerClient private constructor(
         page: TokenBalancesPageRequest = TokenBalancesPageRequest(),
     ): BalancesResult {
         val operation = OMSWalletOperation.IndexerGetBalances
+        requireWalletAddress(walletAddress, operation)
         val response =
             postIndexerGatewayJson(
                 operation = operation,
@@ -146,6 +155,7 @@ class IndexerClient private constructor(
         page: TokenBalancesPageRequest = TokenBalancesPageRequest(),
     ): TransactionHistoryResult {
         val operation = OMSWalletOperation.IndexerGetTransactionHistory
+        requireWalletAddress(walletAddress, operation)
         val response =
             postIndexerGatewayJson(
                 operation = operation,
@@ -195,7 +205,11 @@ class IndexerClient private constructor(
         }
     }
 
-    /** Gets native SOL and fungible-token balances for [walletAddress]. */
+    /**
+     * Gets native SOL and fungible-token balances for [walletAddress].
+     *
+     * Main error codes: [OMSWalletErrorCode.HttpError], [OMSWalletErrorCode.RequestFailed].
+     */
     suspend fun getSolanaBalances(
         walletAddress: String,
         networks: List<SolanaNetwork> = listOf(SolanaNetwork.Mainnet, SolanaNetwork.Devnet),
@@ -237,6 +251,8 @@ class IndexerClient private constructor(
      *
      * [contractAddresses] limits fungible results to those TRC-20 contracts, and
      * [excludedContractAddresses] removes them. TRC-10 tokens are not supported.
+     *
+     * Main error codes: [OMSWalletErrorCode.HttpError], [OMSWalletErrorCode.RequestFailed].
      */
     suspend fun getTronBalances(
         walletAddress: String,
@@ -271,6 +287,17 @@ class IndexerClient private constructor(
                 balances = root.requiredObjectArray("balances").map { it.toTronBalance() },
                 errors = root.requiredObjectArray("errors").map { it.toTronNetworkError() },
             )
+        }
+    }
+
+    private fun requireWalletAddress(
+        walletAddress: String,
+        operation: OMSWalletOperation,
+    ) {
+        try {
+            requireEvmWalletAddress(walletAddress)
+        } catch (exception: IllegalArgumentException) {
+            throw OMSWalletValidationException(operation = operation, message = exception.message.orEmpty(), cause = exception)
         }
     }
 
@@ -858,11 +885,14 @@ class IndexerClient private constructor(
         payload: Any,
         operation: OMSWalletOperation,
         status: Int,
-    ): String =
-        when (payload) {
-            is JsonObject -> payload.string("message") ?: payload.string("msg")
-            else -> null
-        } ?: "${operation.id} failed with HTTP $status"
+    ): String {
+        if (payload !is JsonObject && status >= 500) return unreadableResponseMessage(status)
+        val error = payload as? JsonObject
+        val generic = error?.string("message") ?: error?.string("msg") ?: "${operation.id} failed with HTTP $status"
+        // Only a structured service error (one with a code) carries the service's own reason.
+        val reason = error?.takeIf { it.stringOrNumber("code") != null }?.string("cause")?.takeIf { it.isNotEmpty() && it != generic }
+        return withUnauthorizedHint(if (reason == null) generic else "$generic: $reason", status)
+    }
 
     private fun Any.toIndexerUpstreamError(
         status: Int,

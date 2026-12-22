@@ -122,6 +122,37 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun aRefusedResponseWithoutAnAttestationDocumentReportsItsHttpStatus() =
+        runBlocking {
+            val hint =
+                "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+            val cases =
+                listOf(
+                    401 to " (HTTP 401). $hint",
+                    403 to " (HTTP 403). $hint",
+                    502 to " (HTTP 502). The request failed before it reached the wallet service.",
+                )
+
+            cases.forEach { (status, suffix) ->
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(status)
+                        .body("{}")
+                        .build(),
+                )
+                val client = createOmsClientWithSession(walletImportTrustedPcr0s = setOf("a".repeat(96)))
+
+                val failure =
+                    publicError { client.wallet.getWalletImportRecipientKey(WalletImportCipherSuite.P256Sha256Aes256Gcm) }
+
+                assertEquals("OMS_ATTESTATION_VERIFICATION_FAILED", failure.code)
+                assertEquals("WaaS response is missing its attestation document$suffix", failure.message)
+                assertEquals(false, failure.retryable)
+            }
+        }
+
+    @Test
     fun snapshotsWaasDomainErrorsWithUpstreamDetails() =
         runBlocking {
             server.enqueueJson("""{"verifier":"verifier-1","loginHint":"user@example.com","challenge":"challenge-1"}""")
@@ -150,7 +181,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_AUTH_COMMITMENT_CONSUMED",
                     operation = "wallet.completeEmailAuth",
-                    message = "The authentication commitment has already been used",
+                    message = "The authentication commitment has already been used: commitment was completed at 2026-01-01T00:00:00Z",
                     status = 400,
                     retryable = false,
                     upstreamError =
@@ -187,7 +218,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "wallet.startEmailAuth",
-                    message = "bad response",
+                    message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                     status = 502,
                     retryable = true,
                     upstreamError =
@@ -269,6 +300,82 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun waasErrorMessagesCarryTheReasonAndTheUnauthorizedHint() =
+        runBlocking {
+            val hint =
+                "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+            val cases =
+                listOf(
+                    Triple(
+                        400,
+                        """{"error":"InvalidRequest","code":7200,"msg":"The request was invalid","cause":"invalid to address: 0x12"}""",
+                        "The request was invalid: invalid to address: 0x12",
+                    ),
+                    Triple(401, """{"error":"AccessError","code":7007,"msg":"Access error"}""", "Access error. $hint"),
+                    Triple(401, """{"msg":"InvalidCredentials"}""", "InvalidCredentials. $hint"),
+                    Triple(401, "<html>denied</html>", "bad response. $hint"),
+                    Triple(401, """{"error":"Unauthorized","code":7207,"msg":"Unauthorized"}""", "Unauthorized"),
+                    Triple(
+                        401,
+                        """{"error":"StepUpRequired","code":7209,"msg":"Re-authentication required"}""",
+                        "Re-authentication required",
+                    ),
+                    Triple(
+                        503,
+                        """{"message":"no healthy upstream"}""",
+                        "Unreadable response from the wallet service (HTTP 503). If this repeats, check the publishable key.",
+                    ),
+                )
+
+            cases.forEach { (status, body, message) ->
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(status)
+                        .body(body)
+                        .build(),
+                )
+
+                assertEquals(body, message, publicError { createOmsClient().wallet.startEmailAuth("user@example.com") }.message)
+            }
+        }
+
+    @Test
+    fun emailCodeRefusalsHaveTheirOwnCodes() =
+        runBlocking {
+            val cases =
+                listOf(
+                    Triple(7003, "OMS_CODE_INCORRECT", "The code is incorrect. Check it and try again."),
+                    Triple(7004, "OMS_CODE_EXPIRED", "This code can no longer be used. Call startEmailAuth to send a new one."),
+                    Triple(7005, "OMS_CODE_EXPIRED", "This code can no longer be used. Call startEmailAuth to send a new one."),
+                )
+
+            cases.forEach { (waasCode, code, message) ->
+                server.enqueueJson("""{"verifier":"verifier-1","loginHint":"user@example.com","challenge":"challenge-1"}""")
+                val refusal =
+                    MockResponse
+                        .Builder()
+                        .code(400)
+                        .body("""{"error":"Refused","code":$waasCode,"msg":"refused","status":400}""")
+                        .build()
+                server.enqueue(refusal)
+                server.enqueue(refusal)
+                val client = createOmsClient()
+                client.wallet.startEmailAuth("user@example.com")
+
+                // The pending sign-in stays, so a second code still reaches the service.
+                repeat(2) {
+                    val failure = publicError { client.wallet.completeEmailAuth("123456") }
+
+                    assertEquals(code, failure.code)
+                    assertEquals(message, failure.message)
+                    assertEquals(false, failure.retryable)
+                    assertEquals(waasCode.toString(), failure.upstreamError?.code)
+                }
+            }
+        }
+
+    @Test
     fun snapshotsEmailAuthCompletionLocalStateErrors() =
         runBlocking {
             val client = createOmsClient()
@@ -278,10 +385,21 @@ class PublicErrorContractsTest {
                     name = "OMSWalletSessionException",
                     code = "OMS_SESSION_MISSING",
                     operation = "wallet.completeEmailAuth",
-                    message = "No pending email auth attempt",
+                    message = "No email sign-in in progress. Call startEmailAuth first.",
                 ),
                 publicError {
                     client.wallet.completeEmailAuth("123456")
+                },
+            )
+            assertEquals(
+                error(
+                    name = "OMSWalletSessionException",
+                    code = "OMS_SESSION_MISSING",
+                    operation = "wallet.completeEmailLink",
+                    message = "No email link in progress. Call startEmailLink first.",
+                ),
+                publicError {
+                    client.wallet.completeEmailLink("123456")
                 },
             )
         }
@@ -684,10 +802,11 @@ class PublicErrorContractsTest {
                     labeled(
                         "wallet.handleOidcRedirectCallback.providerError",
                         error(
-                            name = "OMSWalletValidationException",
-                            code = "OMS_VALIDATION_ERROR",
+                            name = "OMSWalletRequestException",
+                            code = "OMS_SIGN_IN_CANCELLED",
                             operation = "wallet.handleOidcRedirectCallback",
-                            message = "User cancelled",
+                            message = "The sign-in was cancelled.",
+                            retryable = false,
                         ),
                     ),
                     labeled(
@@ -1416,7 +1535,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "indexer.getBalances",
-                    message = "Indexer is unavailable",
+                    message = "Indexer is unavailable: upstream node timed out",
                     status = 503,
                     retryable = true,
                     upstreamError =
@@ -1465,13 +1584,13 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "indexer.getBalances",
-                    message = "indexer.getBalances failed with HTTP 502",
+                    message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                     status = 502,
                     retryable = true,
                     upstreamError =
                         upstream(
                             service = "Indexer",
-                            message = "indexer.getBalances failed with HTTP 502",
+                            message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                             status = 502,
                         ),
                 ),
@@ -1725,7 +1844,7 @@ class PublicErrorContractsTest {
 
     private fun missingSession(
         operation: String,
-        message: String = "No active wallet session",
+        message: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest.",
     ): LabeledError =
         labeled(
             operation,

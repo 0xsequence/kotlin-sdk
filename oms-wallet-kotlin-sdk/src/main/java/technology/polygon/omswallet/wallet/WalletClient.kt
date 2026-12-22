@@ -35,6 +35,7 @@ import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuthFlow
 import technology.polygon.omswallet.OMSWalletOperation
+import technology.polygon.omswallet.OMSWalletRequestException
 import technology.polygon.omswallet.OMSWalletResponseException
 import technology.polygon.omswallet.OMSWalletSelectionException
 import technology.polygon.omswallet.OMSWalletSession
@@ -165,6 +166,7 @@ import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import technology.polygon.omswallet.utils.OMSWalletTimestamps
 import technology.polygon.omswallet.utils.formatUnits
+import technology.polygon.omswallet.withHttpStatus
 import java.math.BigInteger
 import java.security.SecureRandom
 import java.util.Timer
@@ -520,12 +522,12 @@ class WalletClient private constructor(
 ) {
     companion object {
         /**
-         * Default requested WaaS wallet session lifetime in seconds (180 days, the maximum).
+         * Default requested wallet session lifetime in seconds (180 days, the maximum).
          */
         const val DEFAULT_SESSION_LIFETIME_SECONDS: Long = 15_552_000L
 
         /**
-         * Maximum requested WaaS wallet session lifetime in seconds (180 days). WaaS extends a
+         * Maximum requested wallet session lifetime in seconds (180 days). The wallet service extends a
          * session's expiry with use up to the requested lifetime.
          */
         const val MAX_SESSION_LIFETIME_SECONDS: Long = 15_552_000L
@@ -1023,6 +1025,11 @@ class WalletClient private constructor(
         }
     }
 
+    /**
+     * Ends the wallet session and deletes its key. Sign in again to use a wallet.
+     *
+     * Main error codes: [OMSWalletErrorCode.StorageError] (the session is still cleared in memory).
+     */
     fun signOut() {
         clearSession(
             clearOidcRedirectAuth = true,
@@ -1201,6 +1208,12 @@ class WalletClient private constructor(
         }
     }
 
+    /**
+     * Emails a one-time code to [email]; pass it to [completeEmailAuth]. Replaces any current session.
+     *
+     * Main error codes: [OMSWalletErrorCode.RequestFailed], [OMSWalletErrorCode.HttpError],
+     * [OMSWalletErrorCode.AttestationVerificationFailed].
+     */
     suspend fun startEmailAuth(
         email: String,
         sessionLifetimeSeconds: Long = DEFAULT_SESSION_LIFETIME_SECONDS,
@@ -1243,6 +1256,11 @@ class WalletClient private constructor(
             }
         }
 
+    /**
+     * Signs in with an OIDC ID token your app already holds; the wallet is then ready to use.
+     *
+     * Main error codes: [OMSWalletErrorCode.RequestFailed], [OMSWalletErrorCode.AttestationVerificationFailed].
+     */
     suspend fun signInWithOidcIdToken(
         idToken: String,
         issuer: String,
@@ -1333,6 +1351,13 @@ class WalletClient private constructor(
         }
     }
 
+    /**
+     * Starts a redirect sign-in: open the returned authorization URL, then pass the callback URL to
+     * [handleOidcRedirectCallback].
+     *
+     * Main error codes: [OMSWalletErrorCode.ValidationError], [OMSWalletErrorCode.StorageError],
+     * [OMSWalletErrorCode.RequestFailed].
+     */
     suspend fun startOidcRedirectAuth(
         provider: OmsRelayOidcProvider,
         omsRelayReturnUri: String,
@@ -1350,6 +1375,12 @@ class WalletClient private constructor(
             loginHint = loginHint,
         )
 
+    /**
+     * Starts a redirect sign-in: open the returned authorization URL, then pass the callback URL to
+     * [handleOidcRedirectCallback].
+     *
+     * This overload uses your own provider configuration.
+     */
     suspend fun startOidcRedirectAuth(
         provider: CustomOidcProviderConfig,
         walletType: WalletType = WalletType.Ethereum,
@@ -1558,6 +1589,12 @@ class WalletClient private constructor(
             }
         }
 
+    /**
+     * Completes a redirect sign-in from the app link that opened the app; other links are ignored.
+     *
+     * Main error codes: [OMSWalletErrorCode.SignInCancelled], [OMSWalletErrorCode.ValidationError],
+     * [OMSWalletErrorCode.RequestFailed].
+     */
     suspend fun handleOidcRedirectCallback(
         callbackUrl: String?,
         walletSelection: WalletSelectionBehavior? = null,
@@ -1613,8 +1650,10 @@ class WalletClient private constructor(
 
             try {
                 callback.error?.let { error ->
-                    throw OMSWalletValidationException(
-                        message = callback.errorDescription ?: "OIDC provider returned error: $error",
+                    throw providerFailure(
+                        error,
+                        callback.errorDescription,
+                        OMSWalletOperation.WalletHandleOidcRedirectCallback,
                     )
                 }
                 val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
@@ -1678,7 +1717,7 @@ class WalletClient private constructor(
             } catch (throwable: IllegalStateException) {
                 throw OMSWalletSessionException(
                     operation = OMSWalletOperation.WalletCompleteEmailAuth,
-                    message = "No pending email auth attempt",
+                    message = NO_PENDING_EMAIL_SIGN_IN,
                     cause = throwable,
                 )
             }
@@ -1715,6 +1754,13 @@ class WalletClient private constructor(
         return SignInCompletion(auth, sentAt, sessionLifetimeSeconds)
     }
 
+    /**
+     * Completes the sign-in [startEmailAuth] started with the emailed [code]; the wallet is then ready to use
+     * (or pick one from the result when [walletSelection] is manual).
+     *
+     * Main error codes: [OMSWalletErrorCode.CodeIncorrect], [OMSWalletErrorCode.CodeExpired],
+     * [OMSWalletErrorCode.SessionMissing] (no sign-in in progress).
+     */
     suspend fun completeEmailAuth(
         code: String,
         walletSelection: WalletSelectionBehavior = WalletSelectionBehavior.Automatic,
@@ -1731,7 +1777,7 @@ class WalletClient private constructor(
                         ?.takeIf { it.sessionRevision == requiredSessionRevision }
                         ?: throw OMSWalletSessionException(
                             operation = OMSWalletOperation.WalletCompleteEmailAuth,
-                            message = "No pending email auth attempt",
+                            message = NO_PENDING_EMAIL_SIGN_IN,
                         )
                 }
             val signIn =
@@ -1774,7 +1820,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Selects an existing wallet by its WaaS wallet id.
+     * Selects an existing wallet by its wallet id.
      */
     suspend fun useWallet(walletId: String): WalletActivationResult =
         runOMSWalletOperation(OMSWalletOperation.WalletUseWallet) {
@@ -1927,7 +1973,9 @@ class WalletClient private constructor(
                 WalletImportActivationContext.Active(
                     walletId =
                         snapshot.walletId?.takeIf(String::isNotBlank)
-                            ?: throw OMSWalletSessionException(message = "No wallet selected"),
+                            ?: throw OMSWalletSessionException(
+                                message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
+                            ),
                     revision = revision,
                 )
             }
@@ -2359,7 +2407,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Validates [signature] for [message] through the WaaS public wallet RPC.
+     * Validates [signature] for [message] through the public wallet RPC.
      * Pass the `0x` [walletAddress] to verify any Ethereum wallet without a
      * session; when it is omitted, the active Ethereum wallet's address is used.
      */
@@ -2379,7 +2427,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Validates [signature] for a Solana [message] through the WaaS public wallet
+     * Validates [signature] for a Solana [message] through the public wallet
      * RPC. Pass the base58 [walletAddress] to verify any Solana wallet without a
      * session; when it is omitted, the active Solana wallet's address is used.
      */
@@ -2402,7 +2450,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Validates [signature] for EIP-712 [typedData] through the WaaS public
+     * Validates [signature] for EIP-712 [typedData] through the public
      * wallet RPC. Pass the `0x` [walletAddress] to verify any Ethereum wallet
      * without a session; when it is omitted, the active Ethereum wallet's address
      * is used.
@@ -2455,7 +2503,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Validates a Tron [signature] for [message] through the WaaS public wallet
+     * Validates a Tron [signature] for [message] through the public wallet
      * RPC. Pass the Base58Check [walletAddress] (`T…`) to verify any Tron wallet
      * without a session; when it is omitted, the active Tron wallet's address is
      * used.
@@ -2474,7 +2522,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Validates a Tron [signature] for TIP-712 [typedData] through the WaaS
+     * Validates a Tron [signature] for TIP-712 [typedData] through the
      * public wallet RPC. Pass the Base58Check [walletAddress] (`T…`) to verify
      * any Tron wallet without a session; when it is omitted, the active Tron
      * wallet's address is used.
@@ -2508,6 +2556,7 @@ class WalletClient private constructor(
     ): String {
         if (walletAddress != null) {
             require(walletAddress.isNotBlank()) { "walletAddress must not be empty" }
+            if (walletType == WalletType.Ethereum) requireEvmWalletAddress(walletAddress)
             return walletAddress
         }
         return activeVerifierWalletAddress(walletType, operation)
@@ -2532,6 +2581,12 @@ class WalletClient private constructor(
      *
      * This overload sends [value] to [to] without calldata. [mode] defaults to
      * [TransactionMode.Relayer].
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
      */
     suspend fun sendTransaction(
         network: Network,
@@ -2561,6 +2616,12 @@ class WalletClient private constructor(
      * If the prepared transaction returns fee options, [selectFeeOption] is
      * called before execution. When no selector is provided, the first required
      * fee option is used, or no fee option when the transaction is sponsored.
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
      */
     suspend fun sendTransaction(
         network: Network,
@@ -2591,7 +2652,15 @@ class WalletClient private constructor(
             )
         }
 
-    /** Sends a native SOL or SPL token transfer from the selected Solana wallet. */
+    /**
+     * Sends a native SOL or SPL token transfer from the selected Solana wallet.
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
+     */
     suspend fun sendSolanaTransfer(
         network: SolanaNetwork,
         asset: String,
@@ -2636,9 +2705,15 @@ class WalletClient private constructor(
      * `"0x"` calls the contract's payable fallback.
      *
      * [maxBurn] caps the TRX, in sun, the transaction may burn: its bandwidth, any account
-     * activation and its whole `fee_limit`. WaaS lowers a call's `fee_limit` to fit, refuses a cap
+     * activation and its whole `fee_limit`. The wallet service lowers a call's `fee_limit` to fit, refuses a cap
      * that cannot fit, and refuses Execute if current prices no longer fit it. The SDK sends nothing
      * unless the quote confirms a worst case within the cap.
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
      */
     suspend fun sendTronTransaction(
         network: TronNetwork,
@@ -2685,6 +2760,12 @@ class WalletClient private constructor(
      * only, such as `"transfer"`; the wallet service builds the signature from
      * the [args] types. [maxBurn] caps the TRX, in sun, the call may burn, as for
      * [sendTronTransaction].
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
      */
     suspend fun callTronContract(
         network: TronNetwork,
@@ -2723,11 +2804,17 @@ class WalletClient private constructor(
         }
 
     /**
-     * Calls a state-changing smart contract function through the WaaS
+     * Calls a state-changing smart contract function through the wallet service's
      * prepare/execute flow.
      *
      * [method] is the function name only, such as `"transfer"`; the wallet
      * service builds the signature from the [args] types.
+     *
+     * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
+     * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
+     * [OMSWalletErrorCode.TransactionStatusLookupFailed].
+     *
+     * @return the transaction. One that failed on chain is returned with [TransactionStatus.Failed], not thrown.
      */
     suspend fun callContract(
         network: Network,
@@ -2766,7 +2853,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Returns the current WaaS execution status for a prepared or submitted
+     * Returns the current execution status for a prepared or submitted
      * transaction.
      */
     suspend fun getTransactionStatus(txnId: String): TransactionStatusResponse =
@@ -2785,7 +2872,7 @@ class WalletClient private constructor(
     /**
      * Authorizes owner-approved EVM smart-session grants for a remote credential. Omit [sessionId]
      * to create a session; pass an existing session ID to replace that session's grants and
-     * requested expiry without changing its signer. WaaS caps the effective expiry at the remote
+     * requested expiry without changing its signer. The wallet service caps the effective expiry at the remote
      * credential's expiry.
      */
     suspend fun authorizeRemoteAccess(
@@ -2816,7 +2903,7 @@ class WalletClient private constructor(
             result
         }
 
-    /** Returns all access grants, following WaaS cursors with the requested [pageSize]. */
+    /** Returns all access grants, following the service's cursors with the requested [pageSize]. */
     suspend fun listAccess(
         pageSize: UInt? = null,
         type: AccessGrantType? = null,
@@ -2830,7 +2917,7 @@ class WalletClient private constructor(
         }
 
     /**
-     * Emits credential-access pages for the selected wallet until WaaS stops
+     * Emits credential-access pages for the selected wallet until the wallet service stops
      * returning a cursor.
      */
     fun listAccessPages(
@@ -2986,7 +3073,10 @@ class WalletClient private constructor(
                 }
                 val wallet =
                     snapshot.wallet
-                        ?: throw OMSWalletSessionException(operation = operation, message = "No wallet selected")
+                        ?: throw OMSWalletSessionException(
+                            operation = operation,
+                            message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
+                        )
                 if (requireCredential) {
                     requireActiveCredentialLocked(revision, snapshot)
                 }
@@ -3020,7 +3110,7 @@ class WalletClient private constructor(
                     return@synchronized null
                 }
                 if (snapshot.walletId.isNullOrBlank() && snapshot.expiresAt.isNullOrBlank()) {
-                    throw OMSWalletSessionException(message = "No authenticated wallet session")
+                    throw OMSWalletSessionException()
                 }
                 requireActiveCredentialLocked(currentRevision, snapshot)
                 currentRevision
@@ -3074,7 +3164,7 @@ class WalletClient private constructor(
             throwOnFailure = false,
             requiredSessionRevision = requiredSessionRevision,
         )
-        throw OMSWalletSessionException(message = "No active wallet session")
+        throw OMSWalletSessionException()
     }
 
     private fun scheduleSessionExpiryLocked(
@@ -3474,7 +3564,7 @@ class WalletClient private constructor(
     }
 
     /**
-     * Signs in as a guest, with no account: WaaS identifies the guest by a key kept on this device
+     * Signs in as a guest, with no account: the wallet service identifies the guest by a key kept on this device
      * in its own Android Keystore slot, apart from the session key. The guest's wallet of
      * [walletType] is used again on later guest sign-ins on this device; a new one is created the
      * first time.
@@ -3485,11 +3575,11 @@ class WalletClient private constructor(
      * [startOidcRedirectLink]) to keep the wallets beyond this device: the session switches to that
      * account.
      *
-     * Fails with `OMS_GUEST_WALLET_UNREACHABLE`, like linking from a guest session, only when WaaS
-     * reports the guest wallet gone (7300) or no longer the guest's (7301). An account may own it
+     * Fails with [OMSWalletErrorCode.GuestWalletUnreachable], like linking from a guest session, only when the
+     * wallet service reports the guest wallet gone (7300) or no longer the guest's (7301). An account may own it
      * already, so offer account sign-in before [deleteGuestAccount], which starts a new guest. Any
      * other failure to reach it is the usual request error and keeps the guest key and record; retry
-     * it. A stored guest record that cannot be read fails with `OMS_STORAGE_ERROR` before any wallet
+     * it. A stored guest record that cannot be read fails with [OMSWalletErrorCode.StorageError] before any wallet
      * is used or created.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
@@ -3574,6 +3664,26 @@ class WalletClient private constructor(
             }
         }
 
+    /** The failure for a redirect callback that carries the provider's [error]. */
+    private fun providerFailure(
+        error: String,
+        description: String?,
+        operation: OMSWalletOperation,
+    ): OMSWalletException =
+        if (error == "access_denied" || error == "user_cancelled_authorize") {
+            OMSWalletRequestException(
+                code = OMSWalletErrorCode.SignInCancelled,
+                operation = operation,
+                retryable = false,
+                message = "The sign-in was cancelled.",
+            )
+        } else {
+            OMSWalletValidationException(
+                operation = operation,
+                message = description ?: "OIDC provider returned error: $error",
+            )
+        }
+
     /**
      * Discards the guest: ends a guest session, deletes the guest key and forgets the guest's
      * wallets, which nobody can reach afterwards unless an account was linked to them. After an
@@ -3624,7 +3734,7 @@ class WalletClient private constructor(
 
     /**
      * Sends a one-time code to [email] to link it to the active wallet; pass the code to
-     * [completeEmailLink]. Linking needs a sign-in less than 10 minutes old: `OMS_STEP_UP_REQUIRED`
+     * [completeEmailLink]. Linking needs a sign-in less than 10 minutes old: [OMSWalletErrorCode.StepUpRequired]
      * otherwise, after which the user signs in again. A guest signs in again by itself.
      */
     suspend fun startEmailLink(email: String): Unit =
@@ -3657,10 +3767,10 @@ class WalletClient private constructor(
             val attempt =
                 synchronized(runtime.lifecycleLock) {
                     runtime.pendingEmailLink?.takeIf { it.sessionRevision == walletSession.revision() }
-                } ?: throw OMSWalletSessionException(operation = operation, message = "No email link in progress")
+                } ?: throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             val activeSession = requireActiveWalletSession(operation)
             if (activeSession.revision != attempt.sessionRevision) {
-                throw OMSWalletSessionException(operation = operation, message = "No email link in progress")
+                throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             }
             // The same hashed answer as email sign-in: WaaS checks sha256(challenge + code).
             val answer = WalletAuthChallenge.hashAnswer(challenge = attempt.challenge, code = code)
@@ -3852,12 +3962,7 @@ class WalletClient private constructor(
                 }
             if (!consumed) return@runOMSWalletOperation false
             try {
-                callback.error?.let { error ->
-                    throw OMSWalletValidationException(
-                        operation = operation,
-                        message = callback.errorDescription ?: "OIDC provider returned error: $error",
-                    )
-                }
+                callback.error?.let { error -> throw providerFailure(error, callback.errorDescription, operation) }
                 val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
                 val activeSession = requireActiveWalletSession(operation)
                 val signerAddress = synchronized(runtime.lifecycleLock) { signer.existingCredentialId() }
@@ -4543,8 +4648,15 @@ class WalletClient private constructor(
 
                 else -> {
                     val options = enrichFeeOptions(prepared.feeOptions)
-                    selectFeeOption.select(options) ?: throw IllegalArgumentException(
-                        "No fee option selected for unsponsored transaction",
+                    selectFeeOption.select(options) ?: throw OMSWalletTransactionException(
+                        code = OMSWalletErrorCode.FeeOptionNotSelected,
+                        retryable = false,
+                        message =
+                            if (selectFeeOption === FeeOptionSelector.firstAvailable) {
+                                "The wallet cannot pay any of the offered fee options. Nothing was sent."
+                            } else {
+                                "No fee option was selected. Nothing was sent."
+                            },
                     )
                 }
             }
@@ -5975,16 +6087,22 @@ private class WaasWalletGateway(
                                 headers = requestHeaders,
                                 timeoutMillis = timeoutMillis,
                             )
-                        attestation.verify(
-                            document = response.headers["x-attestation-document"],
-                            endorsementHeader = response.headers[AttestationEndorsement.HEADER],
-                            path = requestPath,
-                            signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
-                            requestBody = body,
-                            responseBody = response.body,
-                            nonce = nonce,
-                            minimumVersion = minimumAttestationVersion,
-                        )
+                        val document = response.headers["x-attestation-document"]
+                        try {
+                            attestation.verify(
+                                document = document,
+                                endorsementHeader = response.headers[AttestationEndorsement.HEADER],
+                                path = requestPath,
+                                signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
+                                requestBody = body,
+                                responseBody = response.body,
+                                nonce = nonce,
+                                minimumVersion = minimumAttestationVersion,
+                            )
+                        } catch (exception: OMSWalletAttestationException) {
+                            if (document != null || response.statusCode in 200..299) throw exception
+                            throw exception.withHttpStatus(response.statusCode)
+                        }
                         SignedResponse(authorization, response.statusCode, response.body)
                     }
                 val answer =
@@ -6695,6 +6813,11 @@ private fun String.toWalletType(): WalletType =
 @JvmSynthetic
 internal fun String.isEthereumHexAddress(): Boolean = length == 42 && startsWith("0x") && drop(2).all { it.digitToIntOrNull(16) != null }
 
+@JvmSynthetic
+internal fun requireEvmWalletAddress(walletAddress: String) {
+    require(walletAddress.isEthereumHexAddress()) { "walletAddress is not a valid EVM address: $walletAddress" }
+}
+
 /**
  * Throws if [value] is a mixed-case EVM address whose casing is not its EIP-55 checksum. All other
  * strings pass, including single-case addresses and strings that are not addresses.
@@ -6870,6 +6993,10 @@ private const val CREDENTIAL_RETRY_MAX_DELAY_MILLIS: Long = 15 * 60_000L
 private val WALLET_NOT_REACHABLE = setOf(ErrorKind.WALLET_NOT_FOUND, ErrorKind.ACCOUNT_NOT_FOUND)
 
 private val CREDENTIAL_ENDED = setOf(ErrorKind.KEY_NOT_FOUND, ErrorKind.KEY_EXPIRED)
+
+private const val NO_PENDING_EMAIL_SIGN_IN: String = "No email sign-in in progress. Call startEmailAuth first."
+
+private const val NO_PENDING_EMAIL_LINK: String = "No email link in progress. Call startEmailLink first."
 
 /** Waits before each resend of the `UseWallet` that ends a guest upgrade. */
 private val UPGRADE_BIND_BACKOFF_MILLIS = listOf(500L, 1_500L)

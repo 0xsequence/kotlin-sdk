@@ -145,6 +145,10 @@ class WalletSignatureVerificationTest {
                         assertEquals("walletAddress must not be empty", failure.message)
                         assertNull(failure.upstreamError)
                     }
+                    if (method.walletType == WalletType.Ethereum) {
+                        val failure = runCatching { method.verify(client, "0x12") }.exceptionOrNull() as OMSWalletValidationException
+                        assertEquals("walletAddress is not a valid EVM address: 0x12", failure.message)
+                    }
                 }
             }
             assertEquals(0, server.requestCount)

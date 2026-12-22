@@ -5,6 +5,30 @@ import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
 
+internal const val NO_ACTIVE_SESSION_MESSAGE: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest."
+
+private const val UNAUTHORIZED_HINT: String =
+    "Check the publishable key and, for web apps, that this origin is in its allowed origins in the OMS Dashboard."
+
+/** WaaS credential and session codes, where a 401 says nothing about the publishable key. */
+private val SESSION_ERROR_CODES: Set<Int> = (7201..7207).toSet() + ErrorKind.STEP_UP_REQUIRED.code
+
+/** [message] with the publishable key hint appended for a 401. */
+internal fun withUnauthorizedHint(
+    message: String,
+    status: Int?,
+): String = if (status == 401) "${message.removeSuffix(".")}. $UNAUTHORIZED_HINT" else message
+
+internal fun unreadableResponseMessage(status: Int): String =
+    "Unreadable response from the wallet service (HTTP $status). If this repeats, check the publishable key."
+
+/** An attestation failure for a non-2xx response that carried no attestation document. */
+internal fun OMSWalletAttestationException.withHttpStatus(status: Int): OMSWalletAttestationException {
+    val hint =
+        if (status == 401 || status == 403) UNAUTHORIZED_HINT else "The request failed before it reached the wallet service."
+    return OMSWalletAttestationException(message = "$message (HTTP $status). $hint", cause = this)
+}
+
 /**
  * Stable SDK-level error categories for app-facing error handling.
  */
@@ -20,31 +44,48 @@ enum class OMSWalletErrorCode(
     WalletSelectionStale("OMS_WALLET_SELECTION_STALE"),
     WalletSelectionUnavailable("OMS_WALLET_SELECTION_UNAVAILABLE"),
     WalletSelectionInFlight("OMS_WALLET_SELECTION_IN_FLIGHT"),
+
+    /**
+     * The transaction may or may not have been submitted. Do not send it again: check it with
+     * [technology.polygon.omswallet.wallet.WalletClient.getTransactionStatus] using [OMSWalletException.txnId].
+     */
     TransactionExecutionUnconfirmed("OMS_TRANSACTION_EXECUTION_UNCONFIRMED"),
     TransactionStatusLookupFailed("OMS_TRANSACTION_STATUS_LOOKUP_FAILED"),
     ValidationError("OMS_VALIDATION_ERROR"),
+
+    /** An unsponsored transaction got no fee option. Nothing was sent. */
+    FeeOptionNotSelected("OMS_FEE_OPTION_NOT_SELECTED"),
+
+    /** The emailed code was wrong; the pending sign-in or link stays, so the user can try again. */
+    CodeIncorrect("OMS_CODE_INCORRECT"),
+
+    /** The emailed code can no longer be used; send a new one. */
+    CodeExpired("OMS_CODE_EXPIRED"),
+
+    /** The user cancelled or declined the sign-in at the provider. */
+    SignInCancelled("OMS_SIGN_IN_CANCELLED"),
     StorageError("OMS_STORAGE_ERROR"),
     AttestationVerificationFailed("OMS_ATTESTATION_VERIFICATION_FAILED"),
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
 
     /**
-     * WaaS answered `PreconditionFailed` (7206) to a wallet create, claim or import. WaaS stores the
+     * The wallet service answered `PreconditionFailed` (7206) to a wallet create, claim or import. It stores the
      * wallet before it grants the session access to it, so the wallet may exist: list the wallets
      * before trying again.
      */
     WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
 
-    /** Linking and unlinking need a sign-in less than 10 minutes old (WaaS `StepUpRequired`, 7209). */
+    /** Linking and unlinking need a sign-in less than 10 minutes old (`StepUpRequired`, 7209). */
     StepUpRequired("OMS_STEP_UP_REQUIRED"),
 
-    /** The wallet's guard co-signer refused the request (WaaS `GuardRejected`, 7315). */
+    /** The wallet's guard co-signer refused the request (`GuardRejected`, 7315). */
     GuardRejected("OMS_GUARD_REJECTED"),
 
-    /** The wallet's guard co-signer could not be reached (WaaS `GuardUnavailable`, 7316); retry later. */
+    /** The wallet's guard co-signer could not be reached (`GuardUnavailable`, 7316); retry later. */
     GuardUnavailable("OMS_GUARD_UNAVAILABLE"),
 
     /**
-     * WaaS reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
+     * The wallet service reports the guest wallet stored for the wallet type gone (`WalletNotFound`, 7300) or no
      * longer the guest's (`AccountNotFound`, 7301).
      */
     GuestWalletUnreachable("OMS_GUEST_WALLET_UNREACHABLE"),
@@ -144,6 +185,11 @@ data class OMSWalletUpstreamError(
 
 /**
  * Base exception type thrown by public OMS Wallet SDK APIs.
+ *
+ * @property retryable whether the failed operation may work when called again. It never means that a
+ * transaction may be sent again: after [OMSWalletErrorCode.TransactionExecutionUnconfirmed] or
+ * [OMSWalletErrorCode.TransactionStatusLookupFailed], check the transaction with
+ * [technology.polygon.omswallet.wallet.WalletClient.getTransactionStatus] using [txnId] instead of resending it.
  */
 sealed class OMSWalletException(
     val code: OMSWalletErrorCode,
@@ -159,7 +205,7 @@ sealed class OMSWalletException(
 class OMSWalletSessionException(
     code: OMSWalletErrorCode = OMSWalletErrorCode.SessionMissing,
     operation: OMSWalletOperation? = null,
-    message: String = "No active wallet session",
+    message: String = NO_ACTIVE_SESSION_MESSAGE,
     cause: Throwable? = null,
 ) : OMSWalletException(
         code = code,
@@ -204,7 +250,10 @@ class OMSWalletRequestException(
                 code == OMSWalletErrorCode.WalletOutcomeUnconfirmed ||
                 code == OMSWalletErrorCode.StepUpRequired ||
                 code == OMSWalletErrorCode.GuardRejected ||
-                code == OMSWalletErrorCode.GuardUnavailable,
+                code == OMSWalletErrorCode.GuardUnavailable ||
+                code == OMSWalletErrorCode.CodeIncorrect ||
+                code == OMSWalletErrorCode.CodeExpired ||
+                code == OMSWalletErrorCode.SignInCancelled,
         ) {
             "OMSWalletRequestException requires a request error code"
         }
@@ -261,7 +310,8 @@ class OMSWalletTransactionException(
     init {
         require(
             code == OMSWalletErrorCode.TransactionExecutionUnconfirmed ||
-                code == OMSWalletErrorCode.TransactionStatusLookupFailed,
+                code == OMSWalletErrorCode.TransactionStatusLookupFailed ||
+                code == OMSWalletErrorCode.FeeOptionNotSelected,
         ) {
             "OMSWalletTransactionException requires a transaction error code"
         }
@@ -347,7 +397,7 @@ internal suspend fun <T> runOMSWalletOperation(
     } catch (throwable: IllegalStateException) {
         throw OMSWalletSessionException(
             operation = operation,
-            message = throwable.message ?: "No active wallet session",
+            message = throwable.message ?: NO_ACTIVE_SESSION_MESSAGE,
             cause = throwable,
         )
     }
@@ -355,7 +405,8 @@ internal suspend fun <T> runOMSWalletOperation(
 private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMSWalletException {
     val normalizedStatus = normalizedStatus()
     val upstreamError = toWaasUpstreamError(normalizedStatus)
-    val normalizedMessage = normalizedMessage()
+    val normalizedMessage = errorMessage(normalizedStatus)
+    emailCodeFailure(operation, normalizedStatus, upstreamError)?.let { return it }
 
     return when {
         errorKind == ErrorKind.ADDRESS_ALREADY_IMPORTED || error == "AddressAlreadyImported" -> {
@@ -499,7 +550,7 @@ internal fun Throwable.toOMSWalletException(operation: OMSWalletOperation): OMSW
         is IllegalStateException -> {
             OMSWalletSessionException(
                 operation = operation,
-                message = message ?: "No active wallet session",
+                message = message ?: NO_ACTIVE_SESSION_MESSAGE,
                 cause = this,
             )
         }
@@ -611,6 +662,49 @@ private fun WebRpcError.normalizedStatus(): Int? {
         return null
     }
     return status
+}
+
+private fun WebRpcError.emailCodeFailure(
+    operation: OMSWalletOperation,
+    status: Int?,
+    upstreamError: OMSWalletUpstreamError,
+): OMSWalletRequestException? {
+    val startMethod =
+        when (operation) {
+            OMSWalletOperation.WalletCompleteEmailAuth -> "startEmailAuth"
+            OMSWalletOperation.WalletCompleteEmailLink -> "startEmailLink"
+            else -> return null
+        }
+    val (code, message) =
+        when (errorKind) {
+            ErrorKind.ANSWER_INCORRECT -> {
+                OMSWalletErrorCode.CodeIncorrect to "The code is incorrect. Check it and try again."
+            }
+
+            ErrorKind.CHALLENGE_EXPIRED, ErrorKind.TOO_MANY_ATTEMPTS -> {
+                OMSWalletErrorCode.CodeExpired to "This code can no longer be used. Call $startMethod to send a new one."
+            }
+
+            else -> {
+                return null
+            }
+        }
+    return OMSWalletRequestException(
+        code = code,
+        operation = operation,
+        status = status,
+        retryable = false,
+        upstreamError = upstreamError,
+        message = message,
+        cause = this,
+    )
+}
+
+private fun WebRpcError.errorMessage(status: Int?): String {
+    if (code == ErrorKind.UNKNOWN.code && status != null && status >= 500) return unreadableResponseMessage(status)
+    val reason = serviceCause()?.takeIf { it != message }
+    val detailed = if (reason == null) normalizedMessage() else "${normalizedMessage()}: $reason"
+    return if (code in SESSION_ERROR_CODES) detailed else withUnauthorizedHint(detailed, status)
 }
 
 private fun WebRpcError.toWaasUpstreamError(status: Int? = normalizedStatus()): OMSWalletUpstreamError =
