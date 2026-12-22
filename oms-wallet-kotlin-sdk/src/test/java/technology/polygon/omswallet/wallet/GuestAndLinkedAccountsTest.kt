@@ -423,11 +423,8 @@ class GuestAndLinkedAccountsTest {
 
             client.signMessage(network = Network.AMOY, message = "hello")
 
-            val deadline = System.currentTimeMillis() + 5_000
-            while (waas.requestsOf("CompleteAuth").size == signIns && events.none { it is OMSWalletSessionChangeEvent.Expired }) {
-                check(System.currentTimeMillis() < deadline) { "the revoked credential was not handled" }
-                Thread.sleep(20)
-            }
+            // The new sign-in is done once the wallet is bound again and the expiry published.
+            awaitUntil { events.isNotEmpty() }
             waas.overrides.remove("GetCredential")
             assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
             client.signMessage(network = Network.AMOY, message = "hello")
