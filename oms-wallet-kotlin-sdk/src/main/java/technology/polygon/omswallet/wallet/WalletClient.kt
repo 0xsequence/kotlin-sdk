@@ -193,7 +193,24 @@ private class WalletScopeRuntime(
     /** The policy of the client that created the scope; every client sharing it must use the same one. */
     val attestationPolicy: OMSWalletAttestationPolicy,
 ) {
-    val lifecycleLock = Any()
+    private val lifecycleLock = Any()
+
+    /**
+     * Runs [block] under the scope's lock. Changes it queued are dispatched once no lock is held, so a
+     * dispatcher that runs inline never calls a listener under it.
+     */
+    inline fun <T> locked(block: () -> T): T {
+        try {
+            return synchronized(lifecycleLock) { block() }
+        } finally {
+            if (!Thread.holdsLock(lifecycleLock)) dispatchDueChanges()
+        }
+    }
+
+    private fun dispatchDueChanges() {
+        val due = synchronized(lifecycleLock) { sessionChangeDispatchDue.also { sessionChangeDispatchDue = false } }
+        if (due) sessionChangeDispatcher.dispatch(::deliverSessionChanges)
+    }
 
     /**
      * The publishable key the scope's requests carry: the one of the latest client created for it.
@@ -213,6 +230,40 @@ private class WalletScopeRuntime(
     /** Changes not yet delivered, each with the listeners registered when it happened. */
     val pendingSessionChanges = ArrayDeque<Pair<OMSWalletSessionChangeEvent, List<SessionChangeRegistration>>>()
     var sessionChangeDeliveryScheduled = false
+    private var sessionChangeDispatchDue = false
+
+    fun queueSessionChangeLocked(
+        event: OMSWalletSessionChangeEvent,
+        listeners: List<SessionChangeRegistration>,
+    ) {
+        if (listeners.isEmpty()) return
+        pendingSessionChanges.addLast(event to listeners)
+        if (sessionChangeDeliveryScheduled) return
+        sessionChangeDeliveryScheduled = true
+        sessionChangeDispatchDue = true
+    }
+
+    /** Delivers queued changes in order; a change a listener causes is delivered after the ones before it. */
+    private fun deliverSessionChanges() {
+        while (true) {
+            val (event, listeners) =
+                locked {
+                    pendingSessionChanges.removeFirstOrNull()
+                        ?: run {
+                            sessionChangeDeliveryScheduled = false
+                            return
+                        }
+                }
+            for (registration in listeners) {
+                if (!locked { registration in sessionChangeListeners }) continue
+                try {
+                    registration.listener(event)
+                } catch (_: Throwable) {
+                    // App callbacks must not change SDK operation results.
+                }
+            }
+        }
+    }
 
     /** The last expiry, replayed to listeners added before the next sign-in or sign-out. */
     var latestExpiredChange: OMSWalletSessionChangeEvent.Expired? = null
@@ -465,8 +516,8 @@ class WalletClient private constructor(
 
     internal val hasPendingSignIn: Boolean
         get() =
-            synchronized(runtime.lifecycleLock) {
-                val snapshot = walletSession.snapshot() ?: return@synchronized false
+            runtime.locked {
+                val snapshot = walletSession.snapshot() ?: return@locked false
                 snapshot.walletAddress.isNullOrBlank()
             }
 
@@ -478,7 +529,7 @@ class WalletClient private constructor(
      * code.
      */
     val activeWallet: Wallet?
-        get() = synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.wallet }
+        get() = runtime.locked { walletSession.snapshot()?.wallet }
 
     /**
      * Expiry and auth metadata for the active wallet session. Non-null exactly
@@ -488,7 +539,7 @@ class WalletClient private constructor(
      * intentionally not exposed here.
      */
     val session: OMSWalletSession?
-        get() = synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.toPublicSession() }
+        get() = runtime.locked { walletSession.snapshot()?.toPublicSession() }
 
     /**
      * Calls [listener] on the main thread after every change of [activeWallet] or [session], in
@@ -502,15 +553,15 @@ class WalletClient private constructor(
      */
     fun onSessionChange(listener: (OMSWalletSessionChangeEvent) -> Unit): () -> Unit {
         val registration = SessionChangeRegistration(listener)
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             runtime.sessionChangeListeners += registration
             val replay = runtime.latestExpiredChange
             if (replay != null && walletSession.snapshot()?.wallet == null) {
-                queueSessionChangeLocked(replay, listOf(registration))
+                runtime.queueSessionChangeLocked(replay, listOf(registration))
             }
         }
         return {
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 runtime.sessionChangeListeners -= registration
             }
         }
@@ -560,7 +611,7 @@ class WalletClient private constructor(
                     OMSWalletSessionChangeEvent.SignedOut
                 }
             }
-        queueSessionChangeLocked(event, runtime.sessionChangeListeners.toList())
+        runtime.queueSessionChangeLocked(event, runtime.sessionChangeListeners.toList())
     }
 
     /** The state later changes compare with, without publishing: a session restored at creation. */
@@ -569,49 +620,15 @@ class WalletClient private constructor(
         runtime.publishedState = snapshot?.wallet to snapshot?.toPublicSession()
     }
 
-    private fun queueSessionChangeLocked(
-        event: OMSWalletSessionChangeEvent,
-        listeners: List<SessionChangeRegistration>,
-    ) {
-        if (listeners.isEmpty()) return
-        runtime.pendingSessionChanges.addLast(event to listeners)
-        if (runtime.sessionChangeDeliveryScheduled) return
-        runtime.sessionChangeDeliveryScheduled = true
-        runtime.sessionChangeDispatcher.dispatch(::deliverSessionChanges)
-    }
-
-    /** Delivers queued changes in order; a change a listener causes is delivered after the ones before it. */
-    private fun deliverSessionChanges() {
-        while (true) {
-            val (event, listeners) =
-                synchronized(runtime.lifecycleLock) {
-                    runtime.pendingSessionChanges.removeFirstOrNull()
-                        ?: run {
-                            runtime.sessionChangeDeliveryScheduled = false
-                            return
-                        }
-                }
-            for (registration in listeners) {
-                val registered = synchronized(runtime.lifecycleLock) { registration in runtime.sessionChangeListeners }
-                if (!registered) continue
-                try {
-                    registration.listener(event)
-                } catch (_: Throwable) {
-                    // App callbacks must not change SDK operation results.
-                }
-            }
-        }
-    }
-
     internal val signerAddress: String?
-        get() = synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.signerAddress }
+        get() = runtime.locked { walletSession.snapshot()?.signerAddress }
 
     /**
      * Installs [snapshot] as the current session with its expiry read just now, as after sign-in.
      * Unlike [restorePersistedSession], it does not treat the expiry as possibly stale.
      */
     internal fun restoreSession(snapshot: OMSWalletSessionSnapshot) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             runtime.initialized = true
             clearLatestSessionExpiredEventLocked()
             val revision = walletSession.restore(snapshot)
@@ -621,7 +638,7 @@ class WalletClient private constructor(
         }
     }
 
-    internal fun snapshotSession(): OMSWalletSessionSnapshot? = synchronized(runtime.lifecycleLock) { walletSession.snapshot() }
+    internal fun snapshotSession(): OMSWalletSessionSnapshot? = runtime.locked { walletSession.snapshot() }
 
     /**
      * The credential whose turns a signed request takes: the signer's key, read before queueing, or
@@ -636,15 +653,15 @@ class WalletClient private constructor(
     internal fun restorePersistedSession(): Boolean {
         var restoredRevision: Long? = null
         val restored =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (runtime.initialized) {
-                    return@synchronized walletSession.snapshot()?.walletId?.isNotBlank() == true
+                    return@locked walletSession.snapshot()?.walletId?.isNotBlank() == true
                 }
                 if (runtime.initializationCleanupPending) {
                     clearInvalidPersistedSessionLocked()
                     runtime.initializationCleanupPending = false
                     runtime.initialized = true
-                    return@synchronized false
+                    return@locked false
                 }
                 val snapshot =
                     try {
@@ -654,7 +671,7 @@ class WalletClient private constructor(
                         clearInvalidPersistedSessionLocked()
                         runtime.initializationCleanupPending = false
                         runtime.initialized = true
-                        return@synchronized false
+                        return@locked false
                     } catch (throwable: Throwable) {
                         throw OMSWalletStorageException(
                             message = "Failed to restore wallet session",
@@ -664,7 +681,7 @@ class WalletClient private constructor(
                 if (snapshot == null) {
                     clearConsumedOidcRedirectAuthLocked()
                     runtime.initialized = true
-                    return@synchronized false
+                    return@locked false
                 }
                 // A guest session is signed by the guest key; without a guest signer it is not restorable.
                 signer.usesGuest = snapshot.guestSigner && signer.guest != null
@@ -682,7 +699,7 @@ class WalletClient private constructor(
                     runCatching { releaseSessionKeyLocked(snapshot.auth, endedOnItsOwn = true, credentialId = snapshot.signerAddress) }
                     recordSessionExpiredLocked(snapshot)
                     runtime.initialized = true
-                    return@synchronized false
+                    return@locked false
                 }
                 val existingSignerAddress =
                     try {
@@ -705,7 +722,7 @@ class WalletClient private constructor(
                     clearInvalidPersistedSessionLocked()
                     runtime.initializationCleanupPending = false
                     runtime.initialized = true
-                    return@synchronized false
+                    return@locked false
                 }
                 clearLatestSessionExpiredEventLocked()
                 val revision = walletSession.restore(snapshot)
@@ -730,7 +747,7 @@ class WalletClient private constructor(
      */
     private fun readSessionExpiryInForeground(requiredSessionRevision: Long) {
         val readBefore =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (walletSession.revision() != requiredSessionRevision ||
                     runtime.sessionReadRevision == requiredSessionRevision
                 ) {
@@ -758,9 +775,9 @@ class WalletClient private constructor(
             val cancel =
                 foregroundRunner.runInForeground {
                     val current =
-                        synchronized(runtime.lifecycleLock) {
+                        runtime.locked {
                             runtime.cancelSessionRead = null
-                            if (walletSession.revision() != requiredSessionRevision) return@synchronized false
+                            if (walletSession.revision() != requiredSessionRevision) return@locked false
                             (runtime.credentialReadAt == readBefore).also { if (!it) finishSessionReadLocked() }
                         }
                     if (current) {
@@ -771,7 +788,7 @@ class WalletClient private constructor(
                 }
             // A read that already ran here may have scheduled its retry, whose cancel is kept.
             val stillCurrent =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     (walletSession.revision() == requiredSessionRevision).also { current ->
                         if (current && runtime.cancelSessionRead == null) runtime.cancelSessionRead = cancel
                     }
@@ -779,7 +796,7 @@ class WalletClient private constructor(
             if (!stillCurrent) cancel()
         } catch (_: Throwable) {
             // The read is best effort; local expiry stays in effect.
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (walletSession.revision() == requiredSessionRevision) finishSessionReadLocked()
             }
         }
@@ -794,7 +811,7 @@ class WalletClient private constructor(
         requiredSessionRevision: Long,
         outcome: CredentialRefreshOutcome,
     ) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             if (walletSession.revision() != requiredSessionRevision) return
             if (outcome is CredentialRefreshOutcome.Unavailable || outcome == CredentialRefreshOutcome.Busy) {
                 // Leave the stored expiry due for a read on the next successful signed request.
@@ -817,7 +834,7 @@ class WalletClient private constructor(
         cancelSessionReadLocked()
         val task =
             runtime.sessionExpiryScheduler.schedule(delayMillis) {
-                synchronized(runtime.lifecycleLock) { runtime.cancelSessionRead = null }
+                runtime.locked { runtime.cancelSessionRead = null }
                 readSessionExpiryInForeground(requiredSessionRevision, readBefore)
             }
         runtime.cancelSessionRead = { task.cancel() }
@@ -868,7 +885,7 @@ class WalletClient private constructor(
         throwOnFailure: Boolean = true,
         requiredSessionRevision: Long? = null,
     ): Long? =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             runtime.initialized = true
             clearSessionUnlocked(
                 clearOidcRedirectAuth = clearOidcRedirectAuth,
@@ -965,14 +982,14 @@ class WalletClient private constructor(
         pending: PendingOidcRedirectAuth,
         requiredSessionRevision: Long,
     ) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.requireRevision(requiredSessionRevision)
             store.save(pending)
         }
     }
 
     private fun loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             store.load()
         }
 
@@ -980,7 +997,7 @@ class WalletClient private constructor(
         store: OidcRedirectAuthStore,
         pending: PendingOidcRedirectAuth,
     ): Boolean =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             val flowIdentifier = pending.flowIdentifier
             val current = store.load()
             if (
@@ -998,7 +1015,7 @@ class WalletClient private constructor(
         pending: PendingOidcRedirectAuth,
         block: () -> T,
     ): T =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             val current = oidcRedirectAuthStore?.load()
             check(current?.flowIdentifier == pending.flowIdentifier && current.consumed) {
                 "OIDC redirect auth flow is stale"
@@ -1025,7 +1042,7 @@ class WalletClient private constructor(
         pending: PendingOidcRedirectAuth,
     ) {
         runCatching {
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (store.load()?.flowIdentifier == pending.flowIdentifier) {
                     store.clear()
                 }
@@ -1054,7 +1071,7 @@ class WalletClient private constructor(
                 val response = commitVerifier(ownedSessionRevision, emailCommitRequest(email))
 
                 ownedSessionRevision =
-                    synchronized(runtime.lifecycleLock) {
+                    runtime.locked {
                         walletSession.requireRevision(ownedSessionRevision)
                         val pendingSessionRevision =
                             walletSession.replaceForPendingAuth(
@@ -1130,7 +1147,7 @@ class WalletClient private constructor(
             val response = commitVerifier(ownedSessionRevision, oidcIdTokenCommitRequest(idToken, issuer, audience))
 
             ownedSessionRevision =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     walletSession.requireRevision(ownedSessionRevision)
                     walletSession.replaceForPendingAuth(
                         challenge = response.challenge,
@@ -1300,7 +1317,7 @@ class WalletClient private constructor(
                     "OIDC redirect auth requires an OIDC redirect auth store"
                 }
             val previousSessionEmail =
-                synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.auth?.email }
+                runtime.locked { walletSession.snapshot()?.auth?.email }
             val requestedSessionLifetimeSeconds =
                 sessionLifetimeSeconds?.also {
                     requireWaasSessionLifetimeSeconds(it)
@@ -1330,7 +1347,7 @@ class WalletClient private constructor(
                     )
 
                 ownedSessionRevision =
-                    synchronized(runtime.lifecycleLock) {
+                    runtime.locked {
                         walletSession.requireRevision(ownedSessionRevision)
                         walletSession.replaceForPendingAuth(
                             challenge = response.challenge,
@@ -1341,7 +1358,7 @@ class WalletClient private constructor(
                         )
                     }
                 val signerAddress =
-                    synchronized(runtime.lifecycleLock) {
+                    runtime.locked {
                         walletSession.requireRevision(ownedSessionRevision)
                         checkNotNull(signer.existingCredentialId())
                     }
@@ -1467,7 +1484,7 @@ class WalletClient private constructor(
                 return@runOMSWalletOperation OidcRedirectAuthResult.NoPendingAuth
             }
             var ownedSessionRevision =
-                synchronized(runtime.lifecycleLock) { walletSession.revision() }
+                runtime.locked { walletSession.revision() }
 
             try {
                 callback.error?.let { error ->
@@ -1533,7 +1550,7 @@ class WalletClient private constructor(
     ): SignInCompletion {
         val snapshot =
             try {
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     walletSession.requireRevision(requiredSessionRevision)
                     walletSession.requirePendingAuth()
                 }
@@ -1565,7 +1582,7 @@ class WalletClient private constructor(
         requiredSessionRevision: Long,
     ): SignInCompletion {
         val snapshot =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 walletSession.requireRevision(requiredSessionRevision)
                 walletSession.requirePendingAuth()
             }
@@ -1598,11 +1615,11 @@ class WalletClient private constructor(
     ): CompleteAuthResult =
         runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailAuth) {
             val requiredSessionRevision =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     walletSession.revision()
                 }
             val pendingEmailAuth =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     runtime.pendingEmailAuth
                         ?.takeIf { it.sessionRevision == requiredSessionRevision }
                         ?: throw OMSWalletSessionException(
@@ -1625,7 +1642,7 @@ class WalletClient private constructor(
                     if (throwable !is CancellationException &&
                         throwable.toOMSWalletException(OMSWalletOperation.WalletCompleteEmailAuth) is OMSWalletAttestationException
                     ) {
-                        synchronized(runtime.lifecycleLock) {
+                        runtime.locked {
                             if (runtime.pendingEmailAuth === pendingEmailAuth) {
                                 runtime.pendingEmailAuth = null
                             }
@@ -1641,7 +1658,7 @@ class WalletClient private constructor(
                     sessionAuth = OMSWalletEmailSessionAuth(email = signIn.auth.email ?: pendingEmailAuth.email),
                     requiredSessionRevision = requiredSessionRevision,
                 )
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (runtime.pendingEmailAuth === pendingEmailAuth) {
                     runtime.pendingEmailAuth = null
                 }
@@ -1791,7 +1808,7 @@ class WalletClient private constructor(
 
     private suspend fun walletImportOwner(walletType: WalletType): ActivationOwner {
         val revision = requireWalletSelectionOrActiveSession()
-        return synchronized(runtime.lifecycleLock) {
+        return runtime.locked {
             val snapshot = walletSession.requireSnapshot(revision)
             val pendingId = snapshot.pendingWalletSelectionId
             if (pendingId != null) {
@@ -1821,12 +1838,12 @@ class WalletClient private constructor(
         expiry: LocalExpiry,
     ): Long {
         val revision =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 val snapshot = walletSession.snapshot()
                 if (snapshot?.isExpired(runtime.now()) == true) {
                     if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(walletSession.revision())
                     expireSessionLocked(snapshot, walletSession.revision())
-                    return@synchronized null
+                    return@locked null
                 }
                 try {
                     walletSession.requirePendingWalletSelection(
@@ -2013,7 +2030,7 @@ class WalletClient private constructor(
         wallet: Wallet,
         selectedSessionRevision: Long,
     ): WalletActivationResult =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             try {
                 persistCurrentSession(selectedSessionRevision)
                 WalletActivationResult(wallet = wallet)
@@ -2150,7 +2167,7 @@ class WalletClient private constructor(
         pending: PendingOidcRedirectAuth?,
         block: () -> T,
     ): T =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             if (pending == null) {
                 block()
             } else {
@@ -2183,7 +2200,7 @@ class WalletClient private constructor(
         }
 
     private fun persistCurrentSession(requiredSessionRevision: Long) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             val snapshot = walletSession.requireSnapshot(requiredSessionRevision)
             clearLatestSessionExpiredEventLocked()
             try {
@@ -2967,7 +2984,7 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletRevokeAccess) {
             val activeSession = requireActiveWalletSession(OMSWalletOperation.WalletRevokeAccess)
             // A guest wallet's only direct binding is the guest key's own; revoking it loses the wallet.
-            if (sessionId == null && synchronized(runtime.lifecycleLock) { walletSession.snapshot()?.auth } is OMSWalletGuestSessionAuth) {
+            if (sessionId == null && runtime.locked { walletSession.snapshot()?.auth } is OMSWalletGuestSessionAuth) {
                 throw OMSWalletValidationException(
                     operation = OMSWalletOperation.WalletRevokeAccess,
                     message =
@@ -3000,7 +3017,7 @@ class WalletClient private constructor(
         expiry: LocalExpiry,
     ): ActiveWalletSession {
         val activeSession =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 val snapshot =
                     walletSession.snapshot()
                         ?: throw OMSWalletSessionException(operation = operation)
@@ -3008,7 +3025,7 @@ class WalletClient private constructor(
                 if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
                     if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(revision)
                     expireSessionLocked(snapshot, revision)
-                    return@synchronized null
+                    return@locked null
                 }
                 val wallet =
                     snapshot.wallet
@@ -3039,14 +3056,14 @@ class WalletClient private constructor(
         expiry: LocalExpiry,
     ): Long {
         val revision =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 requiredSessionRevision?.let(walletSession::requireRevision)
                 val snapshot = walletSession.requireSnapshot()
                 val currentRevision = walletSession.revision()
                 if (expiry != LocalExpiry.Confirmed && snapshot.isExpired(runtime.now())) {
                     if (expiry == LocalExpiry.Read) throw LocallyExpiredSession(currentRevision)
                     expireSessionLocked(snapshot, currentRevision)
-                    return@synchronized null
+                    return@locked null
                 }
                 if (snapshot.walletId.isNullOrBlank() && snapshot.expiresAt.isNullOrBlank()) {
                     throw OMSWalletSessionException()
@@ -3165,7 +3182,7 @@ class WalletClient private constructor(
                 expired
             }
         fun checkAgain(expiry: LocalExpiry): T =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 // The check itself reports a session that ended, and a stale pending selection.
                 if (walletSession.snapshot() != null && operation != OMSWalletOperation.PendingWalletSelection) {
                     walletSession.requireRevision(locallyExpired.revision)
@@ -3174,7 +3191,7 @@ class WalletClient private constructor(
             }
         // Past its lifetime cap the session has ended, whatever WaaS would say.
         val capPassed =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 val snapshot = walletSession.snapshot()
                 if (walletSession.revision() != locallyExpired.revision || snapshot?.hasPassedLifetimeCap(runtime.now()) != true) {
                     false
@@ -3250,7 +3267,7 @@ class WalletClient private constructor(
         val awaitedDeadline = if (background) null else deadline ?: SignedRequestDeadline(signedRequestTimeoutMillis)
         var owner = false
         val inFlight =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (
                     walletSession.revision() != requiredSessionRevision ||
                     walletSession.snapshot()?.expiresAt.isNullOrBlank()
@@ -3295,7 +3312,7 @@ class WalletClient private constructor(
             } catch (throwable: Throwable) {
                 CredentialRefreshOutcome.Unavailable(throwable)
             }
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             if (runtime.credentialRefresh === inFlight) {
                 runtime.credentialRefresh = null
             }
@@ -3313,7 +3330,7 @@ class WalletClient private constructor(
         requiredSessionRevision: Long,
         deadline: SignedRequestDeadline?,
     ): CredentialRefreshOutcome {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             runtime.credentialRefreshAttemptedAt = runtime.now()
         }
         val expiresAt =
@@ -3359,18 +3376,18 @@ class WalletClient private constructor(
             } catch (throwable: Throwable) {
                 return CredentialRefreshOutcome.Unavailable(throwable)
             }
-        return synchronized(runtime.lifecycleLock) {
+        return runtime.locked {
             if (walletSession.revision() != requiredSessionRevision) {
-                return@synchronized CredentialRefreshOutcome.Stale
+                return@locked CredentialRefreshOutcome.Stale
             }
             if (OMSWalletIsoTimestamps.parseEpochMillis(expiresAt) == null) {
-                return@synchronized CredentialRefreshOutcome.Unavailable(
+                return@locked CredentialRefreshOutcome.Unavailable(
                     OMSWalletResponseException(message = "Credential expiry response is invalid"),
                 )
             }
             val updated =
                 walletSession.updateExpiresAt(expiresAt, requiredSessionRevision)
-                    ?: return@synchronized CredentialRefreshOutcome.Stale
+                    ?: return@locked CredentialRefreshOutcome.Stale
             if (updated.wallet != null) {
                 try {
                     sessionStore?.save(updated.copy(guestSigner = signer.usesGuest))
@@ -3397,12 +3414,12 @@ class WalletClient private constructor(
      */
     private fun endSessionRejectedForCredential(credentialId: String): Boolean {
         val revision =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (!isCurrentSessionCredentialLocked(credentialId)) return false
                 walletSession.revision()
             }
         endSessionRejectedByServer(revision)
-        return synchronized(runtime.lifecycleLock) {
+        return runtime.locked {
             walletSession.revision() == revision && walletSession.snapshot() != null
         }
     }
@@ -3412,7 +3429,7 @@ class WalletClient private constructor(
      * Unauthorized from GetCredential). A guest session signs in again with its key instead.
      */
     private fun endSessionRejectedByServer(requiredSessionRevision: Long) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             if (walletSession.revision() != requiredSessionRevision) return
             val snapshot = walletSession.snapshot() ?: return
             if (!expireSessionLocked(snapshot, requiredSessionRevision)) {
@@ -3430,7 +3447,7 @@ class WalletClient private constructor(
     /** After a successful authenticated call, refreshes the expiry in the background when due. */
     private fun refreshCredentialIfDue(requiredSessionRevision: Long) {
         val due =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 val attemptedAt = runtime.credentialRefreshAttemptedAt
                 runtime.credentialRefresh == null &&
                     walletSession.revision() == requiredSessionRevision &&
@@ -3452,7 +3469,7 @@ class WalletClient private constructor(
      * reads its expiry once the app is in the foreground: WaaS may have extended it.
      */
     private fun onSessionExpiryTimer(requiredSessionRevision: Long) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             if (walletSession.revision() != requiredSessionRevision) return
             val snapshot = walletSession.snapshot() ?: return
             val now = runtime.now()
@@ -3540,7 +3557,7 @@ class WalletClient private constructor(
                 )
             }
             var ownedSessionRevision =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     runtime.initialized = true
                     checkNotNull(
                         clearSessionUnlocked(
@@ -3556,7 +3573,7 @@ class WalletClient private constructor(
                 val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
                 val commitment = commitVerifier(ownedSessionRevision, deviceCommitRequest())
                 ownedSessionRevision =
-                    synchronized(runtime.lifecycleLock) {
+                    runtime.locked {
                         walletSession.replaceForPendingAuth(
                             challenge = commitment.challenge,
                             verifier = commitment.verifier,
@@ -3570,7 +3587,7 @@ class WalletClient private constructor(
                 requireDeviceIdentity(auth)
                 val signIn = SignInCompletion(auth, sentAt, lifetimeSeconds)
                 ownedSessionRevision =
-                    synchronized(runtime.lifecycleLock) {
+                    runtime.locked {
                         val (_, revision) =
                             walletSession.markAuthVerified(
                                 expiresAt = auth.credential.expiresAt,
@@ -3599,7 +3616,7 @@ class WalletClient private constructor(
                         owned?.let { requestUseWallet(it.id, ownedSessionRevision) }
                             ?: requestCreateWallet(walletType, null, ownedSessionRevision)
                     }
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     walletSession.requireRevision(ownedSessionRevision)
                     saveGuestRecord(record, walletType, wallet.id, operation)
                     val selectedSessionRevision = walletSession.selectWallet(wallet, ownedSessionRevision)
@@ -3640,7 +3657,7 @@ class WalletClient private constructor(
     suspend fun deleteGuestAccount(): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) {
             val operation = OMSWalletOperation.WalletDeleteGuestAccount
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 runtime.initialized = true
                 val snapshot = walletSession.snapshot()
                 if (snapshot?.auth is OMSWalletGuestSessionAuth || (signer.usesGuest && snapshot?.wallet == null)) {
@@ -3672,7 +3689,7 @@ class WalletClient private constructor(
             var cursor: String? = null
             do {
                 val (page, nextCursor) = listAccountsPage(waas.signed(activeSession.revision), activeSession.walletId, cursor)
-                synchronized(runtime.lifecycleLock) { walletSession.requireRevision(activeSession.revision) }
+                runtime.locked { walletSession.requireRevision(activeSession.revision) }
                 accounts += page
                 cursor = nextCursor
             } while (cursor != null)
@@ -3688,10 +3705,10 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletStartEmailLink) {
             val operation = OMSWalletOperation.WalletStartEmailLink
             val activeSession = requireActiveWalletSession(operation)
-            synchronized(runtime.lifecycleLock) { runtime.pendingEmailLink = null }
+            runtime.locked { runtime.pendingEmailLink = null }
             val walletIds = linkWalletIds(activeSession, operation)
             val response = commitVerifier(activeSession.revision, emailCommitRequest(email, AuthPurpose.Link))
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 walletSession.requireRevision(activeSession.revision)
                 runtime.pendingEmailLink =
                     PendingEmailLink(
@@ -3712,7 +3729,7 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailLink) {
             val operation = OMSWalletOperation.WalletCompleteEmailLink
             val attempt =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     runtime.pendingEmailLink?.takeIf { it.sessionRevision == walletSession.revision() }
                 } ?: throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             val activeSession = requireActiveWalletSession(operation)
@@ -3735,14 +3752,14 @@ class WalletClient private constructor(
                 if (throwable !is CancellationException) {
                     val failure = throwable.toOMSWalletException(operation)
                     if (failure.code == OMSWalletErrorCode.AuthCommitmentConsumed || failure is OMSWalletAttestationException) {
-                        synchronized(runtime.lifecycleLock) {
+                        runtime.locked {
                             if (runtime.pendingEmailLink === attempt) runtime.pendingEmailLink = null
                         }
                     }
                 }
                 throw throwable
             }
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (runtime.pendingEmailLink === attempt) runtime.pendingEmailLink = null
             }
         }
@@ -3829,7 +3846,7 @@ class WalletClient private constructor(
         val nonce = oidcNonceGenerator()
         val state = OidcRedirectAuth.encodeState(nonce = nonce, scope = projectId, redirectUri = redirect.uris.stateRedirectUri)
         val pending =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 walletSession.requireRevision(activeSession.revision)
                 PendingOidcRedirectAuth(
                     verifier = response.verifier,
@@ -3911,7 +3928,7 @@ class WalletClient private constructor(
                 callback.error?.let { error -> throw providerFailure(error, callback.errorDescription, operation) }
                 val code = requireNotNull(callback.code) { "OIDC callback URL is missing code" }
                 val activeSession = requireActiveWalletSession(operation)
-                val signerAddress = synchronized(runtime.lifecycleLock) { signer.existingCredentialId() }
+                val signerAddress = runtime.locked { signer.existingCredentialId() }
                 if (activeSession.walletId !in walletIds || signerAddress != pending.signerAddress) {
                     throw OMSWalletSessionException(
                         operation = operation,
@@ -4017,17 +4034,17 @@ class WalletClient private constructor(
     )
 
     private fun isGuestSession(requiredSessionRevision: Long): Boolean =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.revision() == requiredSessionRevision && walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
         }
 
     private fun isStillGuest(signInId: Long): Boolean =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.signInId() == signInId && walletSession.snapshot()?.auth is OMSWalletGuestSessionAuth
         }
 
     private fun activeWalletIdOf(signInId: Long): String =
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.requireSignIn(signInId)
             checkNotNull(walletSession.snapshot()?.walletId) { "No wallet selected" }
         }
@@ -4042,7 +4059,7 @@ class WalletClient private constructor(
     ): T {
         while (true) {
             val revision =
-                synchronized(runtime.lifecycleLock) {
+                runtime.locked {
                     walletSession.requireSignIn(signInId)
                     walletSession.revision()
                 }
@@ -4095,7 +4112,7 @@ class WalletClient private constructor(
                 throw guestWalletUnreachable(linkOperation, throwable)
             }
         } while (walletId != activeWalletIdOf(signInId))
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.requireSignIn(signInId)
             applyRenewedCredential(
                 signIn = SignInCompletion(auth, sentAt, lifetimeSeconds),
@@ -4118,7 +4135,7 @@ class WalletClient private constructor(
         requiredSessionRevision: Long,
         change: SessionChange?,
     ) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.requireRevision(requiredSessionRevision)
             val current = walletSession.requireSnapshot(requiredSessionRevision)
             if (current.auth !is OMSWalletGuestSessionAuth) throw SessionRevisionChangedException()
@@ -4173,11 +4190,11 @@ class WalletClient private constructor(
                             try {
                                 // An upgrade that finished first leaves a fresh account session.
                                 if (isStillGuest(signInId)) refreshGuestSession(signInId)
-                                synchronized(runtime.lifecycleLock) { walletSession.signInId() == signInId }
+                                runtime.locked { walletSession.signInId() == signInId }
                             } catch (_: Throwable) {
                                 false
                             }
-                        synchronized(runtime.lifecycleLock) {
+                        runtime.locked {
                             if (runtime.guestReauth === reauth) runtime.guestReauth = null
                             if (!continued) endSessionAfterGuestReauthLocked(signInId)
                         }
@@ -4211,10 +4228,10 @@ class WalletClient private constructor(
 
     /** Waits for a guest re-auth in flight; true when the session of [requiredSessionRevision] continues. */
     private suspend fun guestSessionContinues(requiredSessionRevision: Long): Boolean {
-        val reauth = synchronized(runtime.lifecycleLock) { runtime.guestReauth }
+        val reauth = runtime.locked { runtime.guestReauth }
         if (reauth != null) return reauth.continued.await()
         // It may have finished already; a re-auth that failed ended the session.
-        return synchronized(runtime.lifecycleLock) {
+        return runtime.locked {
             walletSession.revision() == requiredSessionRevision && walletSession.snapshot() != null
         }
     }
@@ -4229,7 +4246,7 @@ class WalletClient private constructor(
         operation: OMSWalletOperation,
     ): List<String> {
         val signInId =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 walletSession.requireRevision(activeSession.revision)
                 walletSession.signInId()
             }
@@ -4252,7 +4269,7 @@ class WalletClient private constructor(
         operation: OMSWalletOperation,
     ) {
         val signInId =
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 walletSession.requireRevision(activeSession.revision)
                 walletSession.signInId()
             }
@@ -4422,7 +4439,7 @@ class WalletClient private constructor(
         walletBound: Boolean,
         operation: OMSWalletOperation,
     ) {
-        synchronized(runtime.lifecycleLock) {
+        runtime.locked {
             walletSession.requireSignIn(signInId)
             // Stored before the wallet is bound, so a process killed now does not restore a guest.
             applyRenewedCredential(signIn, sessionAuth, walletSession.revision(), change = null)
@@ -4438,7 +4455,7 @@ class WalletClient private constructor(
             // The switch leaves the session's wallet bindings dormant.
             if (!walletBound) bindWalletAfterUpgrade(signInId, operation)
         } finally {
-            synchronized(runtime.lifecycleLock) {
+            runtime.locked {
                 if (walletSession.signInId() == signInId) publishSessionChangeLocked(SessionChange.SignedIn)
             }
         }
@@ -4557,31 +4574,27 @@ class WalletClient private constructor(
         endpoint: String,
         body: String,
     ): SignedRequestAuthorization {
-        val key: CredentialSigner
-        val credentialId: String
-        val usesSessionCredential: Boolean
-        synchronized(runtime.lifecycleLock) {
-            walletSession.requireRevision(requiredSessionRevision)
-            val snapshot = walletSession.snapshot()
-            val expectedSignerAddress = snapshot?.signerAddress
-            val actualSignerAddress =
-                if (allowCredentialCreation && snapshot == null) {
-                    signer.credentialId()
-                } else {
-                    signer.existingCredentialId()
+        val (key, credentialId, usesSessionCredential) =
+            runtime.locked {
+                walletSession.requireRevision(requiredSessionRevision)
+                val snapshot = walletSession.snapshot()
+                val expectedSignerAddress = snapshot?.signerAddress
+                val actualSignerAddress =
+                    if (allowCredentialCreation && snapshot == null) {
+                        signer.credentialId()
+                    } else {
+                        signer.existingCredentialId()
+                    }
+                if (
+                    actualSignerAddress == null ||
+                    (!expectedSignerAddress.isNullOrBlank() && expectedSignerAddress != actualSignerAddress) ||
+                    (snapshot?.signerKeyType != null && snapshot.signerKeyType != signer.signingAlgorithm)
+                ) {
+                    endSessionWithMismatchedSignerLocked(snapshot, requiredSessionRevision, actualSignerAddress)
                 }
-            if (
-                actualSignerAddress == null ||
-                (!expectedSignerAddress.isNullOrBlank() && expectedSignerAddress != actualSignerAddress) ||
-                (snapshot?.signerKeyType != null && snapshot.signerKeyType != signer.signingAlgorithm)
-            ) {
-                endSessionWithMismatchedSignerLocked(snapshot, requiredSessionRevision, actualSignerAddress)
+                // Sign-in requests run before WaaS has verified the credential.
+                Triple(signer.current, actualSignerAddress, !snapshot?.expiresAt.isNullOrBlank())
             }
-            key = signer.current
-            credentialId = actualSignerAddress
-            // Sign-in requests run before WaaS has verified the credential.
-            usesSessionCredential = !snapshot?.expiresAt.isNullOrBlank()
-        }
         val header =
             runCatching {
                 // The nonce is stored before it is used; a failed write is the device's storage, not the session.
@@ -4608,7 +4621,7 @@ class WalletClient private constructor(
                 )
             }
         // Checked before a signing failure is reported: an ended session's key is already gone.
-        synchronized(runtime.lifecycleLock) { walletSession.requireRevision(requiredSessionRevision) }
+        runtime.locked { walletSession.requireRevision(requiredSessionRevision) }
         return SignedRequestAuthorization(header.getOrThrow(), usesSessionCredential, credentialId)
     }
 
@@ -4703,7 +4716,7 @@ class WalletClient private constructor(
             if (attempt > 0) {
                 transactionStatusDelay(EXECUTE_RESEND_BACKOFF_MILLIS[attempt - 1])
                 // A resend must not run under a session that ended, replaced, or switched the one that sent first.
-                if (synchronized(runtime.lifecycleLock) { walletSession.revision() } != requiredSessionRevision) break
+                if (runtime.locked { walletSession.revision() } != requiredSessionRevision) break
             }
             try {
                 return waas

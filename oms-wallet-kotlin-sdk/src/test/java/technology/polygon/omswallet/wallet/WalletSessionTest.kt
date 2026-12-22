@@ -2644,6 +2644,32 @@ class WalletSessionTest {
             assertEquals(before, server.requestCount)
         }
 
+    @Test
+    fun listenersRunWithoutTheSessionLockWhenChangesAreDeliveredInline() {
+        val client =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = InMemorySessionStore(activeSessionSnapshot()),
+                credentialSigner = TrackingCredentialSigner(),
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                // As on a JVM without a main looper.
+                sessionChangeDispatcher = { it() },
+            )
+        client.restoreSession(activeSessionSnapshot())
+        var readByAnotherThread = false
+        client.onSessionChange {
+            CompletableFuture.runAsync { client.session }.get(2, TimeUnit.SECONDS)
+            readByAnotherThread = true
+        }
+
+        client.signOut()
+
+        assertTrue(readByAnotherThread)
+    }
+
     private fun expiryTimerClient(
         store: OMSWalletSessionMetadataStore,
         scheduler: RecordingSessionExpiryScheduler,
