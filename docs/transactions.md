@@ -48,11 +48,12 @@ val txResult =
         network = network,
         to = "0x1111111111111111111111111111111111111111",
         value = parseUnits("0.001", 18),
-        onPrepared = TransactionPreparedCallback { txnId -> pendingTransactions.save(txnId) },
+        onPrepared = { txnId -> pendingTransactions.save(txnId) },
     )
 ```
 
-If it throws, nothing is submitted.
+If it throws, nothing is submitted. `onPrepared` and `selectFeeOption` run on the dispatcher you
+called the SDK from.
 
 Cancelling the coroutine cancels the request in flight. It does not reverse a transaction already
 submitted, and a send cancelled while it is being submitted may still go through: check its ID

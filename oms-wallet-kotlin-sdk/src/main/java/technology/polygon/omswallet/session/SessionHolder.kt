@@ -1,8 +1,5 @@
 package technology.polygon.omswallet.session
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import technology.polygon.omswallet.OMSWalletExpiredSession
 import technology.polygon.omswallet.OMSWalletGuestSessionAuth
 import technology.polygon.omswallet.OMSWalletSession
@@ -51,15 +48,6 @@ private class SessionChangeRegistration(
     val listener: (OMSWalletSessionChangeEvent) -> Unit,
 )
 
-/** One step at a time, in call order. */
-private val storageDispatcher = Dispatchers.IO.limitedParallelism(1)
-
-/**
- * Runs [block], which reads or writes storage, the Keystore or attestation data, on the IO
- * dispatcher. As with a plain call, the caller's cancellation neither skips it nor drops its result.
- */
-internal suspend fun <T> offCallerThread(block: () -> T): T = withContext(NonCancellable) { withContext(storageDispatcher) { block() } }
-
 /**
  * The one writer of a scope's session: its state, its stored record, its keys and its change events.
  * Everything but [onSessionChange] is called inside [locked].
@@ -78,6 +66,7 @@ internal class SessionHolder(
         private set
 
     /** Counts `signOut` calls, so that one made after a sign-in call also wins over its later start. */
+    @Volatile
     var signOuts = 0
 
     private val listeners = mutableListOf<SessionChangeRegistration>()

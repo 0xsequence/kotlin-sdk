@@ -1,6 +1,9 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import technology.polygon.omswallet.CallerDispatcher
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
@@ -22,7 +25,6 @@ import technology.polygon.omswallet.models.FeeToken
 import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.TokenBalance
-import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
@@ -39,6 +41,7 @@ import technology.polygon.omswallet.waas.toModel
 import technology.polygon.omswallet.waas.toWaas
 import java.math.BigInteger
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal suspend fun WalletClient.requestTransactionStatus(
     txnId: String,
@@ -64,7 +67,7 @@ internal fun SessionState.Active.requireNotOwnAddress(
  */
 internal suspend fun WalletClient.executePreparedTransaction(
     operation: OMSWalletOperation,
-    onPrepared: TransactionPreparedCallback?,
+    onPrepared: (suspend (txnId: String) -> Unit)?,
     enrichFeeOptions: suspend (List<FeeOption>) -> List<FeeOptionWithBalance>,
     prepared: PreparedWalletTransaction,
     owner: SessionOwner,
@@ -77,7 +80,7 @@ internal suspend fun WalletClient.executePreparedTransaction(
             statusPolling ?: defaultStatusPolling,
         )
     }
-    onPrepared?.let { callback -> appCallback(operation, "onPrepared") { callback.onPrepared(prepared.txnId) } }
+    onPrepared?.let { appCallback(operation, "onPrepared") { it(prepared.txnId) } }
     val feeOption =
         when {
             prepared.sponsored -> {
@@ -134,19 +137,19 @@ internal suspend fun WalletClient.executePreparedTransaction(
     )
 }
 
-/** Runs the app's callback [name]; its failure, other than cancellation, is the app's. */
+/** Runs the app's callback [name] on the caller's dispatcher; its failure, other than cancellation, is the app's. */
 private suspend fun <T> appCallback(
     operation: OMSWalletOperation,
     name: String,
     callback: suspend () -> T,
-): T =
-    try {
-        callback()
-    } catch (throwable: CancellationException) {
-        throw throwable
-    } catch (throwable: Throwable) {
+): T {
+    val caller = currentCoroutineContext()[CallerDispatcher]?.context ?: EmptyCoroutineContext
+    // Returned as a value, so the dispatcher switch leaves the app's exception as it was thrown.
+    return withContext(caller) { runCatching { callback() } }.getOrElse { throwable ->
+        if (throwable is CancellationException) throw throwable
         throw OMSWalletValidationException(operation = operation, message = "$name threw an exception", cause = throwable)
     }
+}
 
 /**
  * Sends `Execute` for [txnId] and sends it again, with the same [txnId], while its outcome is

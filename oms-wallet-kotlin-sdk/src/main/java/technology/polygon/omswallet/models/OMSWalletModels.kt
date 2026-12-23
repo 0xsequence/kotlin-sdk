@@ -332,17 +332,6 @@ fun interface FeeOptionSelector {
     }
 }
 
-/**
- * Called with a send's transaction ID after it is prepared and before fee selection and the request
- * that submits it. Store the ID here to check the transaction with `getTransactionStatus` if the
- * send does not return. An exception stops the send before anything is submitted and reaches the
- * caller as the cause of an [technology.polygon.omswallet.OMSWalletValidationException]; cancellation
- * passes through.
- */
-class TransactionPreparedCallback(
-    internal val onPrepared: suspend (txnId: String) -> Unit,
-)
-
 data class FeeOptionWithBalance(
     val feeOption: FeeOption,
     val selection: FeeOptionSelection = FeeOptionSelection(feeOption),

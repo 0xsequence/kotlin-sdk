@@ -1,12 +1,19 @@
 package technology.polygon.omswallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
 import technology.polygon.omswallet.network.RequestNeverSent
 import technology.polygon.omswallet.session.SessionChangedException
 import technology.polygon.omswallet.waas.SignedRequestNotSentException
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal const val NO_ACTIVE_SESSION_MESSAGE: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest."
 
@@ -371,24 +378,45 @@ class OMSWalletStorageException(
         cause = cause,
     )
 
+/** The dispatcher a public operation was called on, for the app callbacks it runs. */
+internal class CallerDispatcher(
+    val context: CoroutineContext,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CallerDispatcher>
+}
+
+/**
+ * Runs a public operation off the caller's thread, so that its storage, Keystore and attestation work
+ * does not block it, and classifies its failure.
+ */
 internal suspend fun <T> runOMSWalletOperation(
     operation: OMSWalletOperation,
     block: suspend (OMSWalletOperation) -> T,
-): T =
-    try {
-        block(operation)
-    } catch (throwable: CancellationException) {
-        throw throwable
-    } catch (throwable: Throwable) {
-        // Any other failure is not the SDK's to classify and reaches the caller unchanged.
-        val classified =
-            when (throwable) {
-                is OMSWalletException -> !throwable.isNestedTransactionBoundary()
-                is WebRpcError, is WebRpcTransportException, is IllegalArgumentException, is IllegalStateException -> true
-                else -> false
-            }
-        throw if (classified) throwable.toOMSWalletException(operation) else throwable
+): T {
+    val context = currentCoroutineContext()
+    val interceptor = context[ContinuationInterceptor]
+    // A nested operation keeps the dispatcher the outer one was called on.
+    val caller =
+        context[CallerDispatcher].takeIf { interceptor === Dispatchers.IO }
+            ?: CallerDispatcher(interceptor ?: EmptyCoroutineContext)
+    return withContext(Dispatchers.IO + caller) {
+        // Classified before it crosses back, where debugging may copy an exception.
+        try {
+            block(operation)
+        } catch (throwable: CancellationException) {
+            throw throwable
+        } catch (throwable: Throwable) {
+            // Any other failure is not the SDK's to classify and reaches the caller unchanged.
+            val classified =
+                when (throwable) {
+                    is OMSWalletException -> !throwable.isNestedTransactionBoundary()
+                    is WebRpcError, is WebRpcTransportException, is IllegalArgumentException, is IllegalStateException -> true
+                    else -> false
+                }
+            throw if (classified) throwable.toOMSWalletException(operation) else throwable
+        }
     }
+}
 
 private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMSWalletException {
     val status = normalizedStatus()

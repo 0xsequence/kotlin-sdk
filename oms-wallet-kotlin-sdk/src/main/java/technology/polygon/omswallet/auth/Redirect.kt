@@ -15,7 +15,6 @@ import technology.polygon.omswallet.internal.generated.waas.AuthPurpose
 import technology.polygon.omswallet.internal.generated.waas.IdentityType
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.session.SessionState
-import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.waas.WalletAuthCompletion
 import technology.polygon.omswallet.waas.redirectCommitRequest
 import technology.polygon.omswallet.wallet.AppleOmsRelayOidcProvider
@@ -40,7 +39,7 @@ internal const val DEFAULT_GOOGLE_OIDC_CLIENT_ID: String =
 private const val DEFAULT_APPLE_OIDC_CLIENT_ID: String = "service.oms.polygon.technology"
 
 /** The pending redirect; a record a released version marked as being handled counts as gone. */
-internal fun WalletClient.loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
+private fun WalletClient.loadPendingOidcRedirectAuth(store: OidcRedirectAuthStore): PendingOidcRedirectAuth? =
     holder.locked {
         store.load()?.takeUnless { it.consumed }
     }
@@ -162,45 +161,43 @@ internal suspend fun WalletClient.startRedirect(
         )
     val nonce = oidcNonceGenerator()
     val state = OidcRedirectAuth.encodeState(nonce = nonce, scope = projectId, redirectUri = redirect.uris.stateRedirectUri)
-    offCallerThread {
-        holder.locked {
-            holder.requireCurrent(owner)
-            if (owner is SessionState.SigningIn) commitSignInLocked(owner, commitment.challenge, commitment.verifier)
-            val key = holder.key(checkNotNull(owner.login).slot)
-            val pending =
-                PendingOidcRedirectAuth(
-                    verifier = commitment.verifier,
-                    challenge = commitment.challenge,
-                    nonce = nonce,
-                    authMode = redirect.authMode,
-                    identityType = redirect.identityType,
-                    redirectUri = redirect.uris.expectedCallbackUri,
-                    issuer = redirect.issuer,
-                    provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
-                    providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
-                    projectId = projectId,
-                    walletType = walletType.wireValue,
-                    walletSelection = walletSelection,
-                    sessionLifetimeSeconds = sessionLifetimeSeconds,
-                    signerAddress = checkNotNull(key.existingCredentialId()),
-                    signerKeyType = key.signingAlgorithm,
-                    linkWalletIds = linkWalletIds,
-                )
-            try {
-                store.save(pending)
-            } catch (throwable: Throwable) {
-                val purpose = if (linkWalletIds == null) "auth" else "link"
-                throw OMSWalletStorageException(
-                    operation =
-                        if (linkWalletIds == null) {
-                            OMSWalletOperation.WalletStartOidcRedirectAuth
-                        } else {
-                            OMSWalletOperation.WalletStartOidcRedirectLink
-                        },
-                    message = "OIDC redirect $purpose state persistence failed",
-                    cause = throwable,
-                )
-            }
+    holder.locked {
+        holder.requireCurrent(owner)
+        if (owner is SessionState.SigningIn) commitSignInLocked(owner, commitment.challenge, commitment.verifier)
+        val key = holder.key(checkNotNull(owner.login).slot)
+        val pending =
+            PendingOidcRedirectAuth(
+                verifier = commitment.verifier,
+                challenge = commitment.challenge,
+                nonce = nonce,
+                authMode = redirect.authMode,
+                identityType = redirect.identityType,
+                redirectUri = redirect.uris.expectedCallbackUri,
+                issuer = redirect.issuer,
+                provider = redirect.providerName ?: builtInOidcProviderForIssuer(redirect.issuer),
+                providerLabel = redirect.providerLabel ?: builtInOidcProviderLabelForIssuer(redirect.issuer),
+                projectId = projectId,
+                walletType = walletType.wireValue,
+                walletSelection = walletSelection,
+                sessionLifetimeSeconds = sessionLifetimeSeconds,
+                signerAddress = checkNotNull(key.existingCredentialId()),
+                signerKeyType = key.signingAlgorithm,
+                linkWalletIds = linkWalletIds,
+            )
+        try {
+            store.save(pending)
+        } catch (throwable: Throwable) {
+            val purpose = if (linkWalletIds == null) "auth" else "link"
+            throw OMSWalletStorageException(
+                operation =
+                    if (linkWalletIds == null) {
+                        OMSWalletOperation.WalletStartOidcRedirectAuth
+                    } else {
+                        OMSWalletOperation.WalletStartOidcRedirectLink
+                    },
+                message = "OIDC redirect $purpose state persistence failed",
+                cause = throwable,
+            )
         }
     }
     return StartOidcRedirectAuthResult(
@@ -231,7 +228,7 @@ internal data class AnsweredRedirect(
  * to [unanswered]. A malformed escape makes an unrelated link not a callback, and is refused in
  * this redirect's own.
  */
-internal suspend inline fun WalletClient.answeredRedirect(
+internal inline fun WalletClient.answeredRedirect(
     callbackUrl: String?,
     link: Boolean,
     unanswered: (OidcRedirectAuthResult) -> Nothing,
@@ -242,7 +239,7 @@ internal suspend inline fun WalletClient.answeredRedirect(
     if (parsed.getOrNull()?.hasOidcResponse == false) unanswered(other)
     val nothingPending = if (parsed.isSuccess) OidcRedirectAuthResult.NoPendingAuth else other
     val store = oidcRedirectAuthStore ?: unanswered(nothingPending)
-    val pending = offCallerThread { loadPendingOidcRedirectAuth(store) } ?: unanswered(nothingPending)
+    val pending = loadPendingOidcRedirectAuth(store) ?: unanswered(nothingPending)
     // The other purpose's callback is for its own handler.
     if ((pending.linkWalletIds != null) != link) unanswered(other)
     // A URL with a malformed escape in its query does not parse as a URI, so match what precedes it.

@@ -39,7 +39,6 @@ import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.session.endIfCurrent
 import technology.polygon.omswallet.session.expireSessionLocked
 import technology.polygon.omswallet.session.markCredentialReadLocked
-import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.toOMSWalletException
@@ -199,14 +198,12 @@ private suspend fun WalletClient.refreshGuestSession(
             throw guestWalletUnreachable(linkOperation, throwable)
         }
     } while (walletId != activeWalletIdOf(login))
-    offCallerThread {
-        applyRenewedCredential(
-            login = login,
-            signIn = signIn,
-            sessionAuth = OMSWalletGuestSessionAuth,
-            change = SessionChange.ExpiryUpdated,
-        )
-    }
+    applyRenewedCredential(
+        login = login,
+        signIn = signIn,
+        sessionAuth = OMSWalletGuestSessionAuth,
+        change = SessionChange.ExpiryUpdated,
+    )
     return (bound + walletId).distinct()
 }
 
@@ -490,18 +487,16 @@ private suspend fun WalletClient.finishGuestUpgrade(
     walletBound: Boolean,
     operation: OMSWalletOperation,
 ) {
-    offCallerThread {
-        holder.locked {
-            holder.requireCurrent(login)
-            // Stored before the wallet is bound, so a process killed now does not restore a guest.
-            applyRenewedCredential(login, signIn, sessionAuth, change = null)
-            login.unsettledUpgrade = null
-            login.emailLink = null
-            try {
-                guestAccountStore?.clear()
-            } catch (_: Throwable) {
-                // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
-            }
+    holder.locked {
+        holder.requireCurrent(login)
+        // Stored before the wallet is bound, so a process killed now does not restore a guest.
+        applyRenewedCredential(login, signIn, sessionAuth, change = null)
+        login.unsettledUpgrade = null
+        login.emailLink = null
+        try {
+            guestAccountStore?.clear()
+        } catch (_: Throwable) {
+            // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
         }
     }
     try {

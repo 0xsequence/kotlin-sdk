@@ -1531,20 +1531,6 @@ data class SendTransactionResponse(
 )
 ```
 
-### `TransactionPreparedCallback`
-
-Called with a send's transaction ID after it is prepared and before fee selection and the request
-that submits it. Store the ID here to check the transaction with `getTransactionStatus` if the
-send does not return. An exception stops the send before anything is submitted and reaches the
-caller as the cause of an `technology.polygon.omswallet.OMSWalletValidationException`; cancellation
-passes through.
-
-```kotlin
-class TransactionPreparedCallback(
-    internal val onPrepared: suspend (txnId: String) -> Unit,
-)
-```
-
 ### `TransactionStatusResolution`
 
 ```kotlin
@@ -1708,25 +1694,7 @@ suspend fun sendTransaction(
     mode: TransactionMode = TransactionMode.Relayer,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-): SendTransactionResponse
-
-suspend fun sendTransaction(
-    network: Network,
-    to: String,
-    value: BigInteger,
-    mode: TransactionMode = TransactionMode.Relayer,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-    onPrepared: TransactionPreparedCallback?,
-): SendTransactionResponse
-
-suspend fun sendTransaction(
-    network: Network,
-    request: SendTransactionRequest,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
 ): SendTransactionResponse
 
@@ -1735,8 +1703,8 @@ suspend fun sendTransaction(
     request: SendTransactionRequest,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
-    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1753,19 +1721,8 @@ suspend fun sendSolanaTransfer(
     mode: TransactionMode = TransactionMode.Relayer,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
-): SendTransactionResponse
-
-suspend fun sendSolanaTransfer(
-    network: SolanaNetwork,
-    asset: String,
-    to: String,
-    amount: BigInteger,
-    mode: TransactionMode = TransactionMode.Relayer,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1782,20 +1739,9 @@ suspend fun sendTronTransaction(
     data: String? = null,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
     maxBurn: BigInteger? = null,
-): SendTransactionResponse
-
-suspend fun sendTronTransaction(
-    network: TronNetwork,
-    to: String,
-    value: BigInteger = BigInteger.ZERO,
-    data: String? = null,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-    maxBurn: BigInteger? = null,
-    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1813,19 +1759,8 @@ suspend fun callContract(
     mode: TransactionMode = TransactionMode.Relayer,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
-): SendTransactionResponse
-
-suspend fun callContract(
-    network: Network,
-    contractAddress: String,
-    method: String,
-    args: List<AbiArg>? = null,
-    mode: TransactionMode = TransactionMode.Relayer,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1843,20 +1778,9 @@ suspend fun callTronContract(
     args: List<AbiArg>? = null,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
+    onPrepared: (suspend (txnId: String) -> Unit)? = null,
     selectFeeOption: FeeOptionSelector? = null,
     maxBurn: BigInteger? = null,
-): SendTransactionResponse
-
-suspend fun callTronContract(
-    network: TronNetwork,
-    contractAddress: String,
-    method: String,
-    args: List<AbiArg>? = null,
-    waitForStatus: Boolean = true,
-    statusPolling: TransactionStatusPollingOptions? = null,
-    selectFeeOption: FeeOptionSelector? = null,
-    maxBurn: BigInteger? = null,
-    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 

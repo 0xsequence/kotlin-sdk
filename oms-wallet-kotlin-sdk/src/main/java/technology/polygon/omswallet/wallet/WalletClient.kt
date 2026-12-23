@@ -95,7 +95,6 @@ import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionGrantUsage
 import technology.polygon.omswallet.models.TransactionMode
-import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResponse
 import technology.polygon.omswallet.models.Wallet
@@ -117,7 +116,6 @@ import technology.polygon.omswallet.session.authorizeSignedRequest
 import technology.polygon.omswallet.session.endSessionLocked
 import technology.polygon.omswallet.session.endSessionRejectedForCredential
 import technology.polygon.omswallet.session.markCredentialReadLocked
-import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.session.refreshCredentialIfDue
 import technology.polygon.omswallet.session.refreshRejectedCredential
 import technology.polygon.omswallet.session.requireActiveWalletSession
@@ -342,7 +340,7 @@ class WalletClient private constructor(
     fun signOut() {
         holder.locked {
             runtime.initialized = true
-            holder.signOuts++
+            holder.signOuts += 1
             endSessionLocked(OMSWalletOperation.WalletSignOut)
         }
     }
@@ -357,17 +355,15 @@ class WalletClient private constructor(
         email: String,
         sessionLifetimeSeconds: Long = DEFAULT_SESSION_LIFETIME_SECONDS,
     ): Unit =
-        runOMSWalletOperation(OMSWalletOperation.WalletStartEmailAuth) {
+        runSignInOperation(OMSWalletOperation.WalletStartEmailAuth) { _, signOuts ->
             val validatedSessionLifetimeSeconds =
                 requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
-            val signingIn = beginSignIn(KeySlot.Session)
+            val signingIn = beginSignIn(KeySlot.Session, signOuts)
             endingSignInOnFailure(signingIn.login) {
                 val response = commitVerifier(signingIn, emailCommitRequest(email))
-                offCallerThread {
-                    holder.locked {
-                        commitSignInLocked(signingIn, response.challenge, response.verifier)
-                        signingIn.email = PendingEmailSignIn(email, validatedSessionLifetimeSeconds)
-                    }
+                holder.locked {
+                    commitSignInLocked(signingIn, response.challenge, response.verifier)
+                    signingIn.email = PendingEmailSignIn(email, validatedSessionLifetimeSeconds)
                 }
             }
         }
@@ -387,15 +383,13 @@ class WalletClient private constructor(
         provider: String? = null,
         providerLabel: String? = null,
     ): CompleteAuthResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) {
+        runSignInOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) { _, signOuts ->
             val lifetimeSeconds = requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
             val commitRequest = oidcIdTokenCommitRequest(idToken, issuer, audience)
-            val signingIn = beginSignIn(KeySlot.Session)
+            val signingIn = beginSignIn(KeySlot.Session, signOuts)
             endingSignInOnFailure(signingIn.login) {
                 val commitment = commitVerifier(signingIn, commitRequest)
-                offCallerThread {
-                    holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
-                }
+                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
                 val signIn = completeAuth(signingIn, idTokenProof(commitment.verifier, idToken), lifetimeSeconds)
                 completeWalletAuth(
                     signIn = signIn,
@@ -462,7 +456,7 @@ class WalletClient private constructor(
         authorizeParams: Map<String, String>,
         loginHint: String?,
     ): StartOidcRedirectAuthResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletStartOidcRedirectAuth) {
+        runSignInOperation(OMSWalletOperation.WalletStartOidcRedirectAuth) { _, signOuts ->
             val redirectAuthStore =
                 requireNotNull(oidcRedirectAuthStore) {
                     "OIDC redirect auth requires an OIDC redirect auth store"
@@ -479,7 +473,7 @@ class WalletClient private constructor(
                     requireWaasSessionLifetimeSeconds(it)
                 }
             val resolved = redirect()
-            val signingIn = beginSignIn(KeySlot.Session)
+            val signingIn = beginSignIn(KeySlot.Session, signOuts)
             endingSignInOnFailure(signingIn.login) {
                 val started =
                     startRedirect(
@@ -515,13 +509,11 @@ class WalletClient private constructor(
                 answeredRedirect(callbackUrl, link = false) { return@runOMSWalletOperation it }
             val signingIn =
                 try {
-                    offCallerThread {
-                        holder.locked {
-                            if (takeOidcRedirectAuth(redirectAuthStore, pending)) {
-                                holder.install(SessionState.SigningIn(Login(KeySlot.Session)))
-                            } else {
-                                null
-                            }
+                    holder.locked {
+                        if (takeOidcRedirectAuth(redirectAuthStore, pending)) {
+                            holder.install(SessionState.SigningIn(Login(KeySlot.Session)))
+                        } else {
+                            null
                         }
                     }
                 } catch (throwable: Throwable) {
@@ -535,15 +527,13 @@ class WalletClient private constructor(
 
             try {
                 val code = authorizationCode(callback, operation)
-                offCallerThread {
-                    holder.locked {
-                        val key = holder.key(login.slot)
-                        val keyId = key.existingCredentialId()
-                        check(keyId != null && keyId == pending.signerAddress && pending.signerKeyType == key.signingAlgorithm) {
-                            "OIDC redirect auth signer mismatch"
-                        }
-                        commitSignInLocked(signingIn, pending.challenge, pending.verifier)
+                holder.locked {
+                    val key = holder.key(login.slot)
+                    val keyId = key.existingCredentialId()
+                    check(keyId != null && keyId == pending.signerAddress && pending.signerKeyType == key.signingAlgorithm) {
+                        "OIDC redirect auth signer mismatch"
                     }
+                    commitSignInLocked(signingIn, pending.challenge, pending.verifier)
                 }
                 val resolvedWalletSelection =
                     walletSelection
@@ -835,7 +825,7 @@ class WalletClient private constructor(
         waitForStatus: Boolean,
         statusPolling: TransactionStatusPollingOptions?,
         selectFeeOption: FeeOptionSelector?,
-        onPrepared: TransactionPreparedCallback?,
+        onPrepared: (suspend (txnId: String) -> Unit)?,
         enrichFeeOptions: suspend (walletAddress: String, List<FeeOption>) -> List<FeeOptionWithBalance>,
         prepare: suspend (SessionState.Active) -> PreparedWalletTransaction,
     ): SendTransactionResponse =
@@ -851,6 +841,15 @@ class WalletClient private constructor(
                 statusPolling = statusPolling,
             )
         }
+
+    /** Runs a sign-in; `signOut` calls made from now on win over it. */
+    private suspend fun <T> runSignInOperation(
+        operation: OMSWalletOperation,
+        block: suspend (OMSWalletOperation, signOuts: Int) -> T,
+    ): T {
+        val signOuts = holder.signOuts
+        return runOMSWalletOperation(operation) { block(it, signOuts) }
+    }
 
     /** Activates the wallet [request] returns for the verified sign-in. */
     private suspend fun activateWith(
@@ -970,8 +969,10 @@ class WalletClient private constructor(
      * This overload sends [value] to [to] without calldata. [mode] defaults to
      * [TransactionMode.Relayer].
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -986,33 +987,8 @@ class WalletClient private constructor(
         mode: TransactionMode = TransactionMode.Relayer,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
-    ): SendTransactionResponse =
-        sendTransaction(
-            network = network,
-            to = to,
-            value = value,
-            mode = mode,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            onPrepared = null,
-        )
-
-    /**
-     * Sends a transaction from the currently selected wallet on [network].
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun sendTransaction(
-        network: Network,
-        to: String,
-        value: BigInteger,
-        mode: TransactionMode = TransactionMode.Relayer,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         sendTransaction(
             network = network,
@@ -1038,8 +1014,10 @@ class WalletClient private constructor(
      * called before execution. When no selector is provided, the first required
      * fee option is used, or no fee option when the transaction is sponsored.
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -1052,29 +1030,8 @@ class WalletClient private constructor(
         request: SendTransactionRequest,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
-    ): SendTransactionResponse =
-        sendTransaction(
-            network = network,
-            request = request,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            onPrepared = null,
-        )
-
-    /**
-     * Sends a transaction from the currently selected wallet on [network].
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun sendTransaction(
-        network: Network,
-        request: SendTransactionRequest,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendTransaction,
@@ -1106,8 +1063,10 @@ class WalletClient private constructor(
     /**
      * Sends a native SOL or SPL token transfer from the selected Solana wallet.
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -1123,35 +1082,8 @@ class WalletClient private constructor(
         mode: TransactionMode = TransactionMode.Relayer,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
-    ): SendTransactionResponse =
-        sendSolanaTransfer(
-            network = network,
-            asset = asset,
-            to = to,
-            amount = amount,
-            mode = mode,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            onPrepared = null,
-        )
-
-    /**
-     * Sends a native SOL or SPL token transfer from the selected Solana wallet.
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun sendSolanaTransfer(
-        network: SolanaNetwork,
-        asset: String,
-        to: String,
-        amount: BigInteger,
-        mode: TransactionMode = TransactionMode.Relayer,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendSolanaTransfer,
@@ -1192,8 +1124,10 @@ class WalletClient private constructor(
      * that cannot fit, and refuses Execute if current prices no longer fit it. The SDK sends nothing
      * unless the quote confirms a worst case within the cap.
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -1208,37 +1142,9 @@ class WalletClient private constructor(
         data: String? = null,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
-    ): SendTransactionResponse =
-        sendTronTransaction(
-            network = network,
-            to = to,
-            value = value,
-            data = data,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            maxBurn = maxBurn,
-            onPrepared = null,
-        )
-
-    /**
-     * Sends a Tron transaction from the selected Tron wallet. Tron wallets are
-     * EOAs and always execute in native mode.
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun sendTronTransaction(
-        network: TronNetwork,
-        to: String,
-        value: BigInteger = BigInteger.ZERO,
-        data: String? = null,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        maxBurn: BigInteger? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendTronTransaction,
@@ -1281,8 +1187,10 @@ class WalletClient private constructor(
      * the [args] types. [maxBurn] caps the TRX, in sun, the call may burn, as for
      * [sendTronTransaction].
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -1297,38 +1205,9 @@ class WalletClient private constructor(
         args: List<AbiArg>? = null,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
-    ): SendTransactionResponse =
-        callTronContract(
-            network = network,
-            contractAddress = contractAddress,
-            method = method,
-            args = args,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            maxBurn = maxBurn,
-            onPrepared = null,
-        )
-
-    /**
-     * Calls a state-changing Tron contract function from the selected Tron
-     * wallet in native mode. The wallet service ABI-encodes [args];
-     * address-typed arguments accept Base58Check (`T…`) addresses.
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun callTronContract(
-        network: TronNetwork,
-        contractAddress: String,
-        method: String,
-        args: List<AbiArg>? = null,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        maxBurn: BigInteger? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletCallTronContract,
@@ -1365,8 +1244,10 @@ class WalletClient private constructor(
      * [method] is the function name only, such as `"transfer"`; the wallet
      * service builds the signature from the [args] types.
      *
-     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
-     * `onPrepared` to check it with [getTransactionStatus].
+     * [onPrepared] receives the transaction ID before fee selection and before anything is submitted.
+     * Cancelling the coroutine does not reverse a submitted transaction: keep the ID to check it with
+     * [getTransactionStatus]. An exception from [onPrepared] stops the send with
+     * [OMSWalletValidationException].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -1382,36 +1263,8 @@ class WalletClient private constructor(
         mode: TransactionMode = TransactionMode.Relayer,
         waitForStatus: Boolean = true,
         statusPolling: TransactionStatusPollingOptions? = null,
+        onPrepared: (suspend (txnId: String) -> Unit)? = null,
         selectFeeOption: FeeOptionSelector? = null,
-    ): SendTransactionResponse =
-        callContract(
-            network = network,
-            contractAddress = contractAddress,
-            method = method,
-            args = args,
-            mode = mode,
-            waitForStatus = waitForStatus,
-            statusPolling = statusPolling,
-            selectFeeOption = selectFeeOption,
-            onPrepared = null,
-        )
-
-    /**
-     * Calls a state-changing smart contract function through the wallet service's
-     * prepare/execute flow.
-     *
-     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
-     */
-    suspend fun callContract(
-        network: Network,
-        contractAddress: String,
-        method: String,
-        args: List<AbiArg>? = null,
-        mode: TransactionMode = TransactionMode.Relayer,
-        waitForStatus: Boolean = true,
-        statusPolling: TransactionStatusPollingOptions? = null,
-        selectFeeOption: FeeOptionSelector? = null,
-        onPrepared: TransactionPreparedCallback?,
     ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletCallContract,
@@ -1668,7 +1521,7 @@ class WalletClient private constructor(
      * is used or created.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
-        runOMSWalletOperation(OMSWalletOperation.WalletSignInAsGuest) { operation ->
+        runSignInOperation(OMSWalletOperation.WalletSignInAsGuest) { operation, signOuts ->
             require(walletType != WalletType.UNKNOWN_DEFAULT) { "walletType must be a known wallet type" }
             if (runtime.guestKey == null || guestAccountStore == null) {
                 throw OMSWalletValidationException(
@@ -1677,7 +1530,6 @@ class WalletClient private constructor(
                 )
             }
             // A sign-in with the guest key while an upgrade is on its way would take the key back.
-            val signOuts = holder.locked { holder.signOuts }
             runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation, signOuts) }
         }
 
@@ -1687,13 +1539,11 @@ class WalletClient private constructor(
         operation: OMSWalletOperation,
         signOuts: Int,
     ): WalletActivationResult {
-        val signingIn = beginSignIn(KeySlot.Guest, operation, signOuts)
+        val signingIn = beginSignIn(KeySlot.Guest, signOuts, operation)
         return endingSignInOnFailure(signingIn.login) {
-            val record = offCallerThread { loadGuestRecord(operation) }
+            val record = loadGuestRecord(operation)
             val commitment = commitVerifier(signingIn, deviceCommitRequest())
-            offCallerThread {
-                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
-            }
+            holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
             val signIn = completeDeviceAuth(signingIn, commitment.verifier)
             val auth = signIn.auth
             val choosing = verifySignIn(signingIn, signIn, OMSWalletGuestSessionAuth, walletType)
@@ -1713,12 +1563,10 @@ class WalletClient private constructor(
                     owned?.let { requestUseWallet(it.id, choosing) }
                         ?: requestCreateWallet(walletType, null, choosing)
                 }
-            offCallerThread {
-                holder.locked {
-                    holder.requireCurrent(choosing)
-                    saveGuestRecord(record, walletType, wallet.id, operation)
-                    persistSelectedWallet(choosing.login, wallet)
-                }
+            holder.locked {
+                holder.requireCurrent(choosing)
+                saveGuestRecord(record, walletType, wallet.id, operation)
+                persistSelectedWallet(choosing.login, wallet)
             }
         }
     }
@@ -1731,26 +1579,24 @@ class WalletClient private constructor(
      */
     suspend fun deleteGuestAccount(): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) { operation ->
-            offCallerThread {
-                holder.locked {
-                    runtime.initialized = true
-                    val state = holder.state
-                    val login = state.login
-                    if (login?.grant?.auth is OMSWalletGuestSessionAuth ||
-                        (login?.slot == KeySlot.Guest && state !is SessionState.Active)
-                    ) {
-                        endSessionLocked(operation)
-                    }
-                    try {
-                        if (holder.state.login?.slot != KeySlot.Guest) runtime.guestKey?.clear()
-                        guestAccountStore?.clear()
-                    } catch (throwable: Throwable) {
-                        throw OMSWalletStorageException(
-                            operation = operation,
-                            message = "Guest account cleanup failed",
-                            cause = throwable,
-                        )
-                    }
+            holder.locked {
+                runtime.initialized = true
+                val state = holder.state
+                val login = state.login
+                if (login?.grant?.auth is OMSWalletGuestSessionAuth ||
+                    (login?.slot == KeySlot.Guest && state !is SessionState.Active)
+                ) {
+                    endSessionLocked(operation)
+                }
+                try {
+                    if (holder.state.login?.slot != KeySlot.Guest) runtime.guestKey?.clear()
+                    guestAccountStore?.clear()
+                } catch (throwable: Throwable) {
+                    throw OMSWalletStorageException(
+                        operation = operation,
+                        message = "Guest account cleanup failed",
+                        cause = throwable,
+                    )
                 }
             }
         }
@@ -1923,7 +1769,7 @@ class WalletClient private constructor(
             val walletIds = checkNotNull(pending.linkWalletIds)
             val taken =
                 try {
-                    offCallerThread { takeOidcRedirectAuth(redirectAuthStore, pending) }
+                    takeOidcRedirectAuth(redirectAuthStore, pending)
                 } catch (throwable: Throwable) {
                     throw OMSWalletStorageException(
                         operation = operation,
@@ -1934,8 +1780,7 @@ class WalletClient private constructor(
             if (!taken) return@runOMSWalletOperation false
             val code = authorizationCode(callback, operation)
             val activeSession = requireActiveWalletSession(operation)
-            val signerAddress =
-                offCallerThread { holder.locked { holder.key(activeSession.login.slot).existingCredentialId() } }
+            val signerAddress = holder.locked { holder.key(activeSession.login.slot).existingCredentialId() }
             if (signerAddress != pending.signerAddress) {
                 throw OMSWalletSessionException(
                     operation = operation,

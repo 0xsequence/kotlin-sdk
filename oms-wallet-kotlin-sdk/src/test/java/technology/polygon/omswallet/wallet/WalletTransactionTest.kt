@@ -34,7 +34,6 @@ import technology.polygon.omswallet.models.FeeOptionSelector
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.TransactionMode
-import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
@@ -458,7 +457,7 @@ class WalletTransactionTest {
     private class Send(
         val name: String,
         val walletType: WalletType,
-        val send: suspend WalletClient.(TransactionPreparedCallback?, FeeOptionSelector?) -> SendTransactionResponse,
+        val send: suspend WalletClient.((suspend (String) -> Unit)?, FeeOptionSelector?) -> SendTransactionResponse,
     )
 
     /** Every send and contract call, with the app's callbacks. */
@@ -532,8 +531,23 @@ class WalletTransactionTest {
                 val client = restoredWalletClient(nonceValue = "1710000140", walletType = case.walletType)
                 val before = server.requestCount
                 val seen = mutableListOf<Pair<String, Int>>()
+                val caller = Thread.currentThread()
+                val callbackThreads = mutableListOf<Thread>()
 
-                val sent = case.send(client, TransactionPreparedCallback { seen += it to server.requestCount - before }, null)
+                val sent =
+                    case.send(
+                        client,
+                        {
+                            seen += it to server.requestCount - before
+                            callbackThreads += Thread.currentThread()
+                        },
+                        FeeOptionSelector {
+                            callbackThreads += Thread.currentThread()
+                            null
+                        },
+                    )
+
+                assertEquals(case.name, listOf(caller, caller), callbackThreads)
 
                 // Told once, when only the prepare had been sent.
                 assertEquals(case.name, listOf("txn-prepared" to 1), seen)
@@ -546,9 +560,10 @@ class WalletTransactionTest {
     fun aFailingAppCallbackStopsEverySendAsAValidationError() =
         runBlocking {
             val failure = IllegalStateException("not stored")
+            val refusingId: suspend (String) -> Unit = { throw failure }
             val callbacks =
-                mapOf<String, Pair<TransactionPreparedCallback?, FeeOptionSelector?>>(
-                    "onPrepared" to (TransactionPreparedCallback { throw failure } to null),
+                mapOf<String, Pair<(suspend (String) -> Unit)?, FeeOptionSelector?>>(
+                    "onPrepared" to (refusingId to null),
                     "selectFeeOption" to (null to FeeOptionSelector { throw failure }),
                 )
             everySend.forEach { case ->
@@ -574,7 +589,7 @@ class WalletTransactionTest {
 
             val error =
                 runCatching {
-                    everySend.first().send(client, TransactionPreparedCallback { throw CancellationException("stop") }, null)
+                    everySend.first().send(client, { throw CancellationException("stop") }, null)
                 }.exceptionOrNull()
 
             assertTrue("got $error", error is CancellationException)

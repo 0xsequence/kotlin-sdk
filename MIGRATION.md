@@ -118,6 +118,10 @@ and `AccessGrant.Remote` (`identity`, the identity bound to the access entry), a
 `SmartSessionGrantUsage` (`uses`, `window`). Kotlin call sites with named arguments compile
 unchanged; code that constructs or destructures these data classes positionally must be updated.
 
+Every send and contract call takes a new optional `onPrepared` right before `selectFeeOption`, for
+storing the transaction ID before anything is submitted. A trailing lambda is still the fee
+selector; a selector passed by position must be named.
+
 ### New `OMSWalletErrorCode` values
 
 `WalletOutcomeUnconfirmed`, `StepUpRequired`, `GuardRejected`, `GuardUnavailable`,

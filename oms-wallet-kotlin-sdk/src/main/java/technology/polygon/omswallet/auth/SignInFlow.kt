@@ -19,7 +19,6 @@ import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.session.endIfCurrent
 import technology.polygon.omswallet.session.endSessionLocked
 import technology.polygon.omswallet.session.markCredentialReadLocked
-import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
@@ -42,31 +41,27 @@ import technology.polygon.omswallet.wallet.requestCreateWallet
 import technology.polygon.omswallet.wallet.requestUseWallet
 import technology.polygon.omswallet.wallet.walletsFromAuthResponse
 
-/** Ends the current sign-in and starts one signed by the key of [slot]. */
-internal suspend fun WalletClient.beginSignIn(
+/** Ends the current sign-in and starts one signed by the key of [slot], unless `signOut` ran since [signOuts]. */
+internal fun WalletClient.beginSignIn(
     slot: KeySlot,
+    signOuts: Int,
     operation: OMSWalletOperation? = null,
-    signOuts: Int = holder.locked { holder.signOuts },
 ): SessionState.SigningIn =
-    offCallerThread {
-        holder.locked {
-            if (holder.signOuts != signOuts) throw SessionChangedException()
-            runtime.initialized = true
-            endSessionLocked(operation)
-            holder.install(SessionState.SigningIn(Login(slot)))
-        }
+    holder.locked {
+        if (holder.signOuts != signOuts) throw SessionChangedException()
+        runtime.initialized = true
+        endSessionLocked(operation)
+        holder.install(SessionState.SigningIn(Login(slot)))
     }
 
 /** Ends a sign-in that failed, unless it has since been replaced or has a wallet. */
-internal suspend fun WalletClient.endFailedSignIn(login: Login) {
-    offCallerThread {
-        holder.locked {
-            if (holder.state.login === login && holder.state !is SessionState.Active) endIfCurrent(holder.state)
-        }
+internal fun WalletClient.endFailedSignIn(login: Login) {
+    holder.locked {
+        if (holder.state.login === login && holder.state !is SessionState.Active) endIfCurrent(holder.state)
     }
 }
 
-internal suspend inline fun <T> WalletClient.endingSignInOnFailure(
+internal inline fun <T> WalletClient.endingSignInOnFailure(
     login: Login,
     block: () -> T,
 ): T =
