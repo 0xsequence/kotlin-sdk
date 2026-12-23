@@ -87,7 +87,7 @@ On wallets co-signed by a WaaS guard, preparing, signing and Execute can fail wi
 A mixed-case EVM address whose EIP-55 checksum does not match now fails with
 `OMSWalletValidationException` before anything is signed or sent. This covers Ethereum send
 recipients, contract call addresses and `address` arguments, and smart session grant addresses,
-including the values of `address` parameter constraints. All-lowercase and all-uppercase addresses
+including verifying contracts and the values of `address` parameter constraints. All-lowercase and all-uppercase addresses
 are still accepted. Copy a refused address again from its source.
 
 ### Indexer network errors

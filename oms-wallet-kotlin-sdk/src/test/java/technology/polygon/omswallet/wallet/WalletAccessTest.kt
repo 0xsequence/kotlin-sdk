@@ -2,6 +2,7 @@ package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -21,6 +22,7 @@ import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.ContractCallParamConstraint
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionRuleOperation
+import technology.polygon.omswallet.models.TypedDataDomainPin
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import java.math.BigInteger
 
@@ -296,6 +298,12 @@ class WalletAccessTest {
                                     ContractCallParamConstraint("amount", "uint256", SmartSessionRuleOperation.Lte, "10"),
                                     ContractCallParamConstraint("to", "address", SmartSessionRuleOperation.Equal, invalid),
                                 ),
+                        ),
+                    "domain.verifyingContract" to
+                        SmartSessionGrant.TypedDataSign(
+                            domain = TypedDataDomainPin("Permit", "1", chainId = 80002, verifyingContract = invalid),
+                            types = JsonObject(emptyMap()),
+                            primaryType = "Permit",
                         ),
                 )
 

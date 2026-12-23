@@ -80,10 +80,10 @@ val txResult = omsWallet.wallet.sendTransaction(
 
 EVM addresses that receive funds, are called or are granted access are checked before anything is
 signed or sent: Ethereum send recipients, contract addresses, `address` values in contract call
-arguments (also inside arrays and tuples), and the token, recipient, contract and `address`
-parameter constraint values of smart session grants. A mixed-case address whose EIP-55 checksum
-does not match fails with `OMSWalletValidationException`. All-lowercase and all-uppercase
-addresses carry no checksum and are accepted.
+arguments (also inside arrays and tuples), and the token, recipient, contract, verifying contract
+and `address` parameter constraint values of smart session grants. A mixed-case address whose
+EIP-55 checksum does not match fails with `OMSWalletValidationException`. All-lowercase and
+all-uppercase addresses carry no checksum and are accepted.
 
 ## Calls to the wallet itself
 

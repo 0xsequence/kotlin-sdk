@@ -465,6 +465,7 @@ internal fun SmartSessionGrant.toWaas(index: Int): Grant =
         }
 
         is SmartSessionGrant.TypedDataSign -> {
+            domain.verifyingContract?.let { requireValidAddressChecksum(it, "grants[$index].domain.verifyingContract") }
             Grant(
                 kind = GrantKind.TypedDataSign,
                 typedDataSign =
