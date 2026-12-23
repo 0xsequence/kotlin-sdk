@@ -61,17 +61,19 @@ internal suspend fun WalletClient.requireActiveWalletSession(
 ): SessionState.Active {
     val called = holder.locked { holder.state }
     settleExpiry(operation, called)
-    return holder.locked {
-        if (holder.state.snapshot() == null) throw OMSWalletSessionException(operation = operation)
-        if (holder.state !== called) throw SessionChangedException()
-        val active =
-            called as? SessionState.Active
-                ?: throw OMSWalletSessionException(
-                    operation = operation,
-                    message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
-                )
-        if (requireCredential) requireActiveCredentialLocked(active)
-        active
+    return offCallerThread {
+        holder.locked {
+            if (holder.state.snapshot() == null) throw OMSWalletSessionException(operation = operation)
+            if (holder.state !== called) throw SessionChangedException()
+            val active =
+                called as? SessionState.Active
+                    ?: throw OMSWalletSessionException(
+                        operation = operation,
+                        message = "No wallet selected. Call selectWallet or createAndSelectWallet on the pending selection.",
+                    )
+            if (requireCredential) requireActiveCredentialLocked(active)
+            active
+        }
     }
 }
 
@@ -80,11 +82,13 @@ internal suspend fun WalletClient.requireWalletSelectionOrActiveSession(
     called: SessionState = holder.locked { holder.state },
 ): SessionState {
     settleExpiry(operation = null, called)
-    holder.locked {
-        if (holder.state.snapshot() == null) error(NO_ACTIVE_SESSION_MESSAGE)
-        if (holder.state !== called) throw SessionChangedException()
-        if (called is SessionState.SigningIn) throw OMSWalletSessionException()
-        requireActiveCredentialLocked(called)
+    offCallerThread {
+        holder.locked {
+            if (holder.state.snapshot() == null) error(NO_ACTIVE_SESSION_MESSAGE)
+            if (holder.state !== called) throw SessionChangedException()
+            if (called is SessionState.SigningIn) throw OMSWalletSessionException()
+            requireActiveCredentialLocked(called)
+        }
     }
     return called
 }

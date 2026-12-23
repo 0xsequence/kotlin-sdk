@@ -84,6 +84,8 @@ class GuestAndLinkedAccountsTest {
         scheduler: SessionExpiryScheduler = RecordingSessionExpiryScheduler(),
         refreshLauncher: CredentialRefreshLauncher = CredentialRefreshLauncher { block -> thread { runBlocking { block() } } },
         transport: OMSWalletHttpClient = OMSWalletHttpClient(),
+        signer: CredentialSigner = mainKey,
+        guestRecords: GuestAccountStore = guestStore,
     ): WalletClient =
         WalletClient
             .create(
@@ -93,9 +95,9 @@ class GuestAndLinkedAccountsTest {
                     server.environment(),
                 sessionStore = store,
                 oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
-                credentialSigner = mainKey,
+                credentialSigner = signer,
                 guestCredentialSigner = guestKey,
-                guestAccountStore = guestStore,
+                guestAccountStore = guestRecords,
                 sessionExpiryScheduler = scheduler,
                 sessionChangeDispatcher = { it() },
                 credentialRefreshLauncher = refreshLauncher,
@@ -1156,6 +1158,87 @@ class GuestAndLinkedAccountsTest {
             assertNull(upgrade.await().exceptionOrNull())
             assertNotEquals(upgraded, signIn.await().wallet.id)
             assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(upgraded))
+        }
+
+    @Test
+    fun aSignOutWinsOverAGuestSignInStillWaitingToStart() =
+        runBlocking {
+            val client = client()
+            val held = HeldRequest(method = "CompleteAuth")
+            val first = async(Dispatchers.IO) { runCatching { client.signInAsGuest() } }
+            held.await()
+            // Undispatched, the second sign-in runs until it waits for the guest key.
+            val waiting = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { runCatching { client.signInAsGuest() } }
+
+            client.signOut()
+            held.release()
+
+            assertNotNull(first.await().exceptionOrNull())
+            assertNotNull(waiting.await().exceptionOrNull())
+            assertNull(client.session)
+        }
+
+    @Test
+    fun storageKeysAndAttestationAreNotTouchedOnTheCallersThread() =
+        runBlocking {
+            val caller = Thread.currentThread()
+            val onCaller = Collections.synchronizedList(mutableListOf<String>())
+
+            fun record(step: String) {
+                if (Thread.currentThread() === caller) onCaller += step
+            }
+            val client =
+                client(
+                    attestationCheck = WaasAttestationCheck { _, _, _, _, _, _, _, _ -> record("attestation") },
+                    store =
+                        object : OMSWalletSessionMetadataStore {
+                            override fun load() = sessionStore.load().also { record("session load") }
+
+                            override fun save(snapshot: OMSWalletSessionSnapshot) {
+                                record("session save")
+                                sessionStore.save(snapshot)
+                            }
+
+                            override fun clear() {
+                                record("session clear")
+                                sessionStore.clear()
+                            }
+                        },
+                    signer =
+                        object : CredentialSigner by mainKey {
+                            override fun existingCredentialId() = mainKey.existingCredentialId().also { record("key read") }
+
+                            override fun sign(preimage: String) = mainKey.sign(preimage).also { record("key use") }
+
+                            override fun clear() {
+                                record("key delete")
+                                mainKey.clear()
+                            }
+                        },
+                    guestRecords =
+                        object : GuestAccountStore {
+                            override fun load() = guestStore.load().also { record("guest load") }
+
+                            override fun save(record: GuestAccountRecord) {
+                                record("guest save")
+                                guestStore.save(record)
+                            }
+
+                            override fun clear() {
+                                record("guest clear")
+                                guestStore.clear()
+                            }
+                        },
+                )
+            // The constructor restores in place, so activeWallet can be read right after it.
+            onCaller.clear()
+
+            client.signInWithEmail("user@example.com")
+            client.listAccounts()
+            client.signInAsGuest()
+            client.deleteGuestAccount()
+
+            assertEquals(emptyList<String>(), onCaller.distinct())
         }
 
     @Test

@@ -26,6 +26,7 @@ import technology.polygon.omswallet.session.SessionChange
 import technology.polygon.omswallet.session.SessionOwner
 import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.session.endIfCurrent
+import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.session.requireActiveCredentialLocked
 import technology.polygon.omswallet.session.requireWalletSelectionOrActiveSession
 import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
@@ -56,13 +57,15 @@ internal suspend fun WalletClient.activateForSelection(
     return activate(selection, requestWallet())
 }
 
-internal fun WalletClient.activate(
+internal suspend fun WalletClient.activate(
     owner: SessionState,
     wallet: Wallet,
 ): WalletActivationResult =
-    holder.locked {
-        holder.requireCurrent(owner)
-        persistSelectedWallet(checkNotNull(owner.login), wallet)
+    offCallerThread {
+        holder.locked {
+            holder.requireCurrent(owner)
+            persistSelectedWallet(checkNotNull(owner.login), wallet)
+        }
     }
 
 internal suspend fun WalletClient.walletImportOwner(walletType: WalletType): SessionState {
@@ -77,17 +80,19 @@ internal suspend fun WalletClient.walletImportOwner(walletType: WalletType): Ses
 
 private suspend fun WalletClient.requirePendingWalletSelection(selection: SessionState.Choosing) {
     settleExpiry(OMSWalletOperation.PendingWalletSelection, selection)
-    holder.locked {
-        try {
-            check(holder.state === selection) { "Pending wallet selection is no longer active" }
-            requireActiveCredentialLocked(selection)
-        } catch (throwable: IllegalStateException) {
-            throw OMSWalletSelectionException(
-                code = OMSWalletErrorCode.WalletSelectionStale,
-                operation = OMSWalletOperation.PendingWalletSelection,
-                message = throwable.message ?: "Pending wallet selection is no longer active",
-                cause = throwable,
-            )
+    offCallerThread {
+        holder.locked {
+            try {
+                check(holder.state === selection) { "Pending wallet selection is no longer active" }
+                requireActiveCredentialLocked(selection)
+            } catch (throwable: IllegalStateException) {
+                throw OMSWalletSelectionException(
+                    code = OMSWalletErrorCode.WalletSelectionStale,
+                    operation = OMSWalletOperation.PendingWalletSelection,
+                    message = throwable.message ?: "Pending wallet selection is no longer active",
+                    cause = throwable,
+                )
+            }
         }
     }
 }

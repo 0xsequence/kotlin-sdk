@@ -19,6 +19,7 @@ import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.SessionOwner
+import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.wallet.AttestationEndorsement
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletImportBase64
@@ -167,16 +168,18 @@ internal class WaasTransport(
                         if (attestation != null && nonce != null) {
                             val document = response.headers["x-attestation-document"]
                             try {
-                                attestation.verify(
-                                    document = document,
-                                    endorsementHeader = response.headers[AttestationEndorsement.HEADER],
-                                    path = requestPath,
-                                    signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
-                                    requestBody = body,
-                                    responseBody = response.body,
-                                    nonce = nonce,
-                                    minimumVersion = 2,
-                                )
+                                offCallerThread {
+                                    attestation.verify(
+                                        document = document,
+                                        endorsementHeader = response.headers[AttestationEndorsement.HEADER],
+                                        path = requestPath,
+                                        signatureHeader = requestHeaders[OMSWalletEnvironment.walletSignatureHeaderName],
+                                        requestBody = body,
+                                        responseBody = response.body,
+                                        nonce = nonce,
+                                        minimumVersion = 2,
+                                    )
+                                }
                             } catch (exception: OMSWalletAttestationException) {
                                 if (document != null || response.statusCode in 200..299) throw exception
                                 throw exception.withHttpStatus(response.statusCode)
@@ -185,12 +188,9 @@ internal class WaasTransport(
                         SignedResponse(authorization, response.statusCode, response.body)
                     }
                 val answer =
-                    observeSessionCredentialResponse(
-                        signed.authorization,
-                        endpoint,
-                        signed.statusCode,
-                        signed.body,
-                    )
+                    offCallerThread {
+                        observeSessionCredentialResponse(signed.authorization, endpoint, signed.statusCode, signed.body)
+                    }
                 WebRpcHttpResponse(signed.statusCode, signed.body) to answer
             }
         }
@@ -245,7 +245,7 @@ internal class WaasTransport(
             if (endpoint == WaasApi.GetCredential.path) {
                 block()
             } else {
-                keyQueue.inTurn(signingCredentialId(owner), deadline, block)
+                keyQueue.inTurn(offCallerThread { signingCredentialId(owner) }, deadline, block)
             }
         when (answer) {
             SessionCredentialAnswer.Accepted -> onSessionCredentialAccepted(owner)

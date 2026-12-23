@@ -16,6 +16,7 @@ import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
 import technology.polygon.omswallet.models.Wallet
+import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import technology.polygon.omswallet.waas.SignedRequestDeadline
@@ -162,8 +163,8 @@ internal suspend fun WalletClient.settleExpiry(
         if (holder.state !== called || snapshot?.isExpired(runtime.now()) != true) return
         // Past its lifetime cap the session has ended, whatever WaaS would say.
         capPassed = snapshot.hasPassedLifetimeCap(runtime.now())
-        if (capPassed) expireSessionLocked(called)
     }
+    if (capPassed) offCallerThread { holder.locked { if (holder.state === called) expireSessionLocked(called) } }
     val outcome =
         if (capPassed) RenewalOutcome.Ended else renew(called, SignedRequestDeadline(signedRequestTimeoutMillis))
     when (outcome) {
@@ -180,9 +181,11 @@ internal suspend fun WalletClient.settleExpiry(
         RenewalOutcome.Renewed, RenewalOutcome.Skipped -> {
             if (outcome == RenewalOutcome.Renewed && isGuestSession(called)) return
             val stillExpired =
-                holder.locked {
-                    (holder.state === called && called.snapshot()?.isExpired(runtime.now()) == true)
-                        .also { if (it) expireSessionLocked(called) }
+                offCallerThread {
+                    holder.locked {
+                        (holder.state === called && called.snapshot()?.isExpired(runtime.now()) == true)
+                            .also { if (it) expireSessionLocked(called) }
+                    }
                 }
             if (!stillExpired) return
         }
@@ -239,7 +242,9 @@ private suspend fun WalletClient.renew(
         runtime.sessionScope.launch {
             var outcome: RenewalOutcome = RenewalOutcome.Skipped
             try {
-                val credentialId = signingCredentialId(state)
+                // A background read, which has no deadline, already runs off the caller's thread.
+                val credentialId =
+                    if (deadline == null) signingCredentialId(state) else offCallerThread { signingCredentialId(state) }
                 // GetCredential takes the remaining time of the same deadline.
                 val read = suspend { requestCredentialExpiry(state, deadline) }
                 outcome =
@@ -286,7 +291,7 @@ private suspend fun WalletClient.requestCredentialExpiry(
             if (throwable.errorKind == ErrorKind.UNAUTHORIZED) {
                 // GetCredential involves no wallet, so 7207 means WaaS revoked this credential: a guest
                 // signs in again with its key, and the session ends only if that fails.
-                endSessionRejectedByServer(state)
+                offCallerThread { endSessionRejectedByServer(state) }
                 return RenewalOutcome.Ended
             }
             // A guest session outlives a KeyNotFound or KeyExpired: it is signing in again.
@@ -317,28 +322,30 @@ private suspend fun WalletClient.requestCredentialExpiry(
         } catch (throwable: Throwable) {
             return RenewalOutcome.Unreachable(throwable)
         }
-    return holder.locked {
-        val grant = login.grant
-        if (holder.state !== state || grant == null) {
-            return@locked RenewalOutcome.Skipped
-        }
-        if (OMSWalletIsoTimestamps.parseEpochMillis(expiresAt) == null) {
-            return@locked RenewalOutcome.Unreachable(
-                OMSWalletResponseException(message = "Credential expiry response is invalid"),
-            )
-        }
-        login.grant = grant.copy(expiresAt = expiresAt)
-        if (state is SessionState.Active) {
-            try {
-                holder.update(state.snapshot())
-            } catch (_: Throwable) {
-                // The in-memory expiry is still current; the next refresh persists it again.
+    return offCallerThread {
+        holder.locked {
+            val grant = login.grant
+            if (holder.state !== state || grant == null) {
+                return@locked RenewalOutcome.Skipped
             }
+            if (OMSWalletIsoTimestamps.parseEpochMillis(expiresAt) == null) {
+                return@locked RenewalOutcome.Unreachable(
+                    OMSWalletResponseException(message = "Credential expiry response is invalid"),
+                )
+            }
+            login.grant = grant.copy(expiresAt = expiresAt)
+            if (state is SessionState.Active) {
+                try {
+                    holder.update(state.snapshot())
+                } catch (_: Throwable) {
+                    // The in-memory expiry is still current; the next refresh persists it again.
+                }
+            }
+            login.readAt = runtime.now()
+            scheduleSessionExpiryLocked(state)
+            holder.publish(SessionChange.ExpiryUpdated)
+            RenewalOutcome.Renewed
         }
-        login.readAt = runtime.now()
-        scheduleSessionExpiryLocked(state)
-        holder.publish(SessionChange.ExpiryUpdated)
-        RenewalOutcome.Renewed
     }
 }
 

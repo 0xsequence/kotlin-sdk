@@ -93,6 +93,10 @@ clears the active signer/session state, but keeps expired completed-session
 metadata in storage until the app starts a new auth flow or calls `signOut()`, so the
 expiry is replayed to listeners after the process is recreated.
 
+Suspend functions do their storage, Keystore and attestation work off the calling thread, so you
+can call them from the main thread. Creating `OMSWallet` restores the session, and `signOut()`
+clears it, on the thread that calls them.
+
 ## Keep your UI in sync
 
 `onSessionChange` calls your listener on the Android main thread after every change of

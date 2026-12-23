@@ -116,6 +116,7 @@ import technology.polygon.omswallet.session.authorizeSignedRequest
 import technology.polygon.omswallet.session.endSessionLocked
 import technology.polygon.omswallet.session.endSessionRejectedForCredential
 import technology.polygon.omswallet.session.markCredentialReadLocked
+import technology.polygon.omswallet.session.offCallerThread
 import technology.polygon.omswallet.session.refreshCredentialIfDue
 import technology.polygon.omswallet.session.refreshRejectedCredential
 import technology.polygon.omswallet.session.requireActiveWalletSession
@@ -340,6 +341,7 @@ class WalletClient private constructor(
     fun signOut() {
         holder.locked {
             runtime.initialized = true
+            holder.signOuts++
             endSessionLocked(OMSWalletOperation.WalletSignOut)
         }
     }
@@ -360,9 +362,11 @@ class WalletClient private constructor(
             val signingIn = beginSignIn(KeySlot.Session)
             endingSignInOnFailure(signingIn.login) {
                 val response = commitVerifier(signingIn, emailCommitRequest(email))
-                holder.locked {
-                    commitSignInLocked(signingIn, response.challenge, response.verifier)
-                    signingIn.email = PendingEmailSignIn(email, validatedSessionLifetimeSeconds)
+                offCallerThread {
+                    holder.locked {
+                        commitSignInLocked(signingIn, response.challenge, response.verifier)
+                        signingIn.email = PendingEmailSignIn(email, validatedSessionLifetimeSeconds)
+                    }
                 }
             }
         }
@@ -388,7 +392,9 @@ class WalletClient private constructor(
             val signingIn = beginSignIn(KeySlot.Session)
             endingSignInOnFailure(signingIn.login) {
                 val commitment = commitVerifier(signingIn, commitRequest)
-                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+                offCallerThread {
+                    holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+                }
                 val signIn = completeAuth(signingIn, idTokenProof(commitment.verifier, idToken), lifetimeSeconds)
                 completeWalletAuth(
                     signIn = signIn,
@@ -508,11 +514,13 @@ class WalletClient private constructor(
                 answeredRedirect(callbackUrl, link = false) { return@runOMSWalletOperation it }
             val signingIn =
                 try {
-                    holder.locked {
-                        if (takeOidcRedirectAuth(redirectAuthStore, pending)) {
-                            holder.install(SessionState.SigningIn(Login(KeySlot.Session)))
-                        } else {
-                            null
+                    offCallerThread {
+                        holder.locked {
+                            if (takeOidcRedirectAuth(redirectAuthStore, pending)) {
+                                holder.install(SessionState.SigningIn(Login(KeySlot.Session)))
+                            } else {
+                                null
+                            }
                         }
                     }
                 } catch (throwable: Throwable) {
@@ -526,13 +534,15 @@ class WalletClient private constructor(
 
             try {
                 val code = authorizationCode(callback, operation)
-                holder.locked {
-                    val key = holder.key(login.slot)
-                    val keyId = key.existingCredentialId()
-                    check(keyId != null && keyId == pending.signerAddress && pending.signerKeyType == key.signingAlgorithm) {
-                        "OIDC redirect auth signer mismatch"
+                offCallerThread {
+                    holder.locked {
+                        val key = holder.key(login.slot)
+                        val keyId = key.existingCredentialId()
+                        check(keyId != null && keyId == pending.signerAddress && pending.signerKeyType == key.signingAlgorithm) {
+                            "OIDC redirect auth signer mismatch"
+                        }
+                        commitSignInLocked(signingIn, pending.challenge, pending.verifier)
                     }
-                    commitSignInLocked(signingIn, pending.challenge, pending.verifier)
                 }
                 val resolvedWalletSelection =
                     walletSelection
@@ -1626,19 +1636,23 @@ class WalletClient private constructor(
                 )
             }
             // A sign-in with the guest key while an upgrade is on its way would take the key back.
-            runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation) }
+            val signOuts = holder.locked { holder.signOuts }
+            runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation, signOuts) }
         }
 
     /** Call it holding [WalletScopeRuntime.guestKeyMutex]. */
     private suspend fun startGuestSession(
         walletType: WalletType,
         operation: OMSWalletOperation,
+        signOuts: Int,
     ): WalletActivationResult {
-        val signingIn = beginSignIn(KeySlot.Guest, operation)
+        val signingIn = beginSignIn(KeySlot.Guest, operation, signOuts)
         return endingSignInOnFailure(signingIn.login) {
-            val record = loadGuestRecord(operation)
+            val record = offCallerThread { loadGuestRecord(operation) }
             val commitment = commitVerifier(signingIn, deviceCommitRequest())
-            holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+            offCallerThread {
+                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+            }
             val signIn = completeDeviceAuth(signingIn, commitment.verifier)
             val auth = signIn.auth
             val choosing = verifySignIn(signingIn, signIn, OMSWalletGuestSessionAuth, walletType)
@@ -1658,10 +1672,12 @@ class WalletClient private constructor(
                     owned?.let { requestUseWallet(it.id, choosing) }
                         ?: requestCreateWallet(walletType, null, choosing)
                 }
-            holder.locked {
-                holder.requireCurrent(choosing)
-                saveGuestRecord(record, walletType, wallet.id, operation)
-                persistSelectedWallet(choosing.login, wallet)
+            offCallerThread {
+                holder.locked {
+                    holder.requireCurrent(choosing)
+                    saveGuestRecord(record, walletType, wallet.id, operation)
+                    persistSelectedWallet(choosing.login, wallet)
+                }
             }
         }
     }
@@ -1674,24 +1690,26 @@ class WalletClient private constructor(
      */
     suspend fun deleteGuestAccount(): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) { operation ->
-            holder.locked {
-                runtime.initialized = true
-                val state = holder.state
-                val login = state.login
-                if (login?.grant?.auth is OMSWalletGuestSessionAuth ||
-                    (login?.slot == KeySlot.Guest && state !is SessionState.Active)
-                ) {
-                    endSessionLocked(operation)
-                }
-                try {
-                    if (holder.state.login?.slot != KeySlot.Guest) runtime.guestKey?.clear()
-                    guestAccountStore?.clear()
-                } catch (throwable: Throwable) {
-                    throw OMSWalletStorageException(
-                        operation = operation,
-                        message = "Guest account cleanup failed",
-                        cause = throwable,
-                    )
+            offCallerThread {
+                holder.locked {
+                    runtime.initialized = true
+                    val state = holder.state
+                    val login = state.login
+                    if (login?.grant?.auth is OMSWalletGuestSessionAuth ||
+                        (login?.slot == KeySlot.Guest && state !is SessionState.Active)
+                    ) {
+                        endSessionLocked(operation)
+                    }
+                    try {
+                        if (holder.state.login?.slot != KeySlot.Guest) runtime.guestKey?.clear()
+                        guestAccountStore?.clear()
+                    } catch (throwable: Throwable) {
+                        throw OMSWalletStorageException(
+                            operation = operation,
+                            message = "Guest account cleanup failed",
+                            cause = throwable,
+                        )
+                    }
                 }
             }
         }
@@ -1864,7 +1882,7 @@ class WalletClient private constructor(
             val walletIds = checkNotNull(pending.linkWalletIds)
             val taken =
                 try {
-                    takeOidcRedirectAuth(redirectAuthStore, pending)
+                    offCallerThread { takeOidcRedirectAuth(redirectAuthStore, pending) }
                 } catch (throwable: Throwable) {
                     throw OMSWalletStorageException(
                         operation = operation,
@@ -1875,7 +1893,8 @@ class WalletClient private constructor(
             if (!taken) return@runOMSWalletOperation false
             val code = authorizationCode(callback, operation)
             val activeSession = requireActiveWalletSession(operation)
-            val signerAddress = holder.locked { holder.key(activeSession.login.slot).existingCredentialId() }
+            val signerAddress =
+                offCallerThread { holder.locked { holder.key(activeSession.login.slot).existingCredentialId() } }
             if (signerAddress != pending.signerAddress) {
                 throw OMSWalletSessionException(
                     operation = operation,
