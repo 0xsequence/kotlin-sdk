@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -34,6 +35,7 @@ import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.SmartSessionGrant
+import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletHttpClient
@@ -212,8 +214,8 @@ class GuestAndLinkedAccountsTest {
             assertEquals(evm.id, client.activeWallet?.id)
             assertTrue(client.session?.auth is OMSWalletEmailSessionAuth)
             assertNull(guestStore.record)
-            // The step-up was answered with a fresh device sign-in before the retry.
-            assertEquals(2, waas.requestsOf("LinkAndSwitchAccount").size)
+            // The sign-in right before the upgrade is recent enough, so it is sent once.
+            assertEquals(1, waas.requestsOf("LinkAndSwitchAccount").size)
 
             // The upgraded session is signed by the guest key, which goes with it.
             client.signOut()
@@ -609,6 +611,19 @@ class GuestAndLinkedAccountsTest {
                 val refused = runCatching { write() }.exceptionOrNull() as? OMSWalletException
                 assertNotEquals("$method refused", OMSWalletErrorCode.WalletOutcomeUnconfirmed, refused?.code)
                 assertNotNull("$method refused", refused)
+                // Turned away before WaaS: nothing was done.
+                for (status in listOf(403, 429)) {
+                    waas.overrides[method] = {
+                        MockResponse
+                            .Builder()
+                            .code(status)
+                            .body("<html>denied</html>")
+                            .build()
+                    }
+                    val turnedAway = runCatching { write() }.exceptionOrNull() as? OMSWalletException
+                    assertNotEquals("$method, $status", OMSWalletErrorCode.WalletOutcomeUnconfirmed, turnedAway?.code)
+                    assertEquals("$method, $status", status, turnedAway?.status)
+                }
                 waas.overrides.remove(method)
             }
             // A redirect is not followed with the signed headers.
@@ -757,6 +772,15 @@ class GuestAndLinkedAccountsTest {
         return client to checkNotNull(waas.sentCodes["user@example.com"])
     }
 
+    /** The next LinkAndSwitchAccount is answered as arranged so far, and UseWallet fails from then on. */
+    private fun failUseWalletFromTheUpgradeOn() {
+        val upgrade = checkNotNull(waas.overrides["LinkAndSwitchAccount"])
+        waas.overrides["LinkAndSwitchAccount"] = { request ->
+            waas.overrides["UseWallet"] = { unavailable() }
+            upgrade(request)
+        }
+    }
+
     private suspend fun assertUpgraded(client: WalletClient) {
         assertEquals(OMSWalletEmailSessionAuth(email = "user@example.com"), client.session?.auth)
         assertTrue(sessionStore.load()?.auth is OMSWalletEmailSessionAuth)
@@ -790,7 +814,7 @@ class GuestAndLinkedAccountsTest {
         runBlocking {
             val (client, code) = guestLinking()
             waas.loseAnswer("LinkAndSwitchAccount")
-            waas.overrides["UseWallet"] = { unavailable() }
+            failUseWalletFromTheUpgradeOn()
             val failure = runCatching { client.completeEmailLink(code) }.exceptionOrNull()
             assertEquals(503, (failure as OMSWalletException).status)
             assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
@@ -826,7 +850,7 @@ class GuestAndLinkedAccountsTest {
             val store = RecordSessionStore()
             val (client, code) = guestLinking(store)
             waas.loseAnswer("LinkAndSwitchAccount")
-            waas.overrides["UseWallet"] = { unavailable() }
+            failUseWalletFromTheUpgradeOn()
             runCatching { client.completeEmailLink(code) }
             waas.overrides.remove("UseWallet")
             // What was known about the upgrade goes with the process.
@@ -892,8 +916,9 @@ class GuestAndLinkedAccountsTest {
     fun aRefusedWalletAfterAnUpgradeDoesNotSignTheGuestInAgain() =
         runBlocking {
             val (client, code) = guestLinking()
-            val signIns = waas.requestsOf("CompleteAuth").size
+            var signIns = 0
             waas.overrides["LinkAndSwitchAccount"] = {
+                signIns = waas.requestsOf("CompleteAuth").size
                 waas.overrides["UseWallet"] = { FakeWaas.error("Unauthorized", 7207, 401) }
                 null
             }
@@ -908,13 +933,18 @@ class GuestAndLinkedAccountsTest {
     /** A guest whose upgrade lost its answer and could not be checked, committed by WaaS or not. */
     private suspend fun guestWithAnUnsettledUpgrade(committed: Boolean): WalletClient {
         val (client, code) = guestLinking()
-        clock += 24L * 60 * 60 * 1000
+        // A day passes between the guest's sign-in and the upgrade, so the upgraded credential ends later.
+        waas.overrides["UseWallet"] = {
+            clock += 24L * 60 * 60 * 1000
+            waas.overrides.remove("UseWallet")
+            null
+        }
         if (committed) {
             waas.loseAnswer("LinkAndSwitchAccount")
         } else {
             waas.overrides["LinkAndSwitchAccount"] = { unavailable() }
         }
-        waas.overrides["UseWallet"] = { unavailable() }
+        failUseWalletFromTheUpgradeOn()
         runCatching { client.completeEmailLink(code) }
         assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
         waas.overrides.clear()
@@ -1158,6 +1188,28 @@ class GuestAndLinkedAccountsTest {
             assertNull(upgrade.await().exceptionOrNull())
             assertNotEquals(upgraded, signIn.await().wallet.id)
             assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(upgraded))
+        }
+
+    @Test
+    fun aWalletCreatedWhileAGuestIsUpgradedWaitsForTheUpgrade() = addedAfterTheUpgrade { it.createWallet(WalletType.Solana).wallet }
+
+    @Test
+    fun aWalletImportedWhileAGuestIsUpgradedWaitsForTheUpgrade() =
+        addedAfterTheUpgrade { it.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet }
+
+    private fun addedAfterTheUpgrade(add: suspend (WalletClient) -> Wallet) =
+        runBlocking {
+            val (client, code) = guestLinking()
+            val held = HeldRequest(method = "LinkAndSwitchAccount")
+            val upgrade = async(Dispatchers.IO) { runCatching { client.completeEmailLink(code) } }
+            held.await()
+            val added = async(Dispatchers.IO) { add(client) }
+
+            assertNull(withTimeoutOrNull(500) { added.await() })
+            held.release()
+
+            assertNull(upgrade.await().exceptionOrNull())
+            assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(added.await().id))
         }
 
     @Test

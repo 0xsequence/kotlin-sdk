@@ -52,7 +52,6 @@ import technology.polygon.omswallet.waas.toWalletCredential
 import technology.polygon.omswallet.wallet.GuestAccountRecord
 import technology.polygon.omswallet.wallet.WalletClient
 import technology.polygon.omswallet.wallet.WalletClient.Companion.DEFAULT_SESSION_LIFETIME_SECONDS
-import technology.polygon.omswallet.wallet.listWalletsPage
 import technology.polygon.omswallet.wallet.pages
 import technology.polygon.omswallet.wallet.requestUseWallet
 import technology.polygon.omswallet.wallet.walletsFromAuthResponse
@@ -391,67 +390,51 @@ private suspend fun WalletClient.upgradeGuest(
     authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
     operation: OMSWalletOperation,
 ) {
+    // Signed in and listed right before the upgrade, so it is recent enough for WaaS and moves a wallet
+    // created or imported since the link started too.
+    val walletIds = refreshGuestSession(login, operation)
     val lifetimeSeconds = DEFAULT_SESSION_LIFETIME_SECONDS.toUInt()
-
-    suspend fun linkAndSwitch(ids: List<String>) {
-        val sentAt = runtime.now()
-        val unsettled = UnsettledGuestUpgrade(proof.identityType, proof.verifier, sentAt, lifetimeSeconds, authOf)
-        // Marked before it is sent: only a refusal or a stored account session settles it.
-        login.unsettledUpgrade = unsettled
-        val auth =
-            try {
-                waas
-                    .attested(login)
-                    .linkAndSwitchAccount(
-                        LinkAndSwitchAccountRequest(
-                            walletIds = ids,
-                            identityType = proof.identityType,
-                            authMode = proof.authMode,
-                            verifier = proof.verifier,
-                            answer = proof.answer,
-                            lifetime = lifetimeSeconds,
-                        ),
-                    ).toWalletAuthCompletion()
-            } catch (throwable: CancellationException) {
-                throw throwable
-            } catch (throwable: Throwable) {
-                // A commitment an earlier attempt already used may have committed the upgrade.
-                val alreadyUsed = (throwable as? WebRpcError)?.errorKind == ErrorKind.COMMITMENT_CONSUMED
-                if (!alreadyUsed && !throwable.leavesOutcomeUnknown()) {
-                    login.unsettledUpgrade = null
-                    throw throwable
-                }
-                // An answer that failed attestation fails the call; the next attempt asks WaaS again.
-                if (throwable.toOMSWalletException(operation) is OMSWalletAttestationException) throw throwable
-                val finished =
-                    try {
-                        settleGuestUpgrade(login, unsettled, operation)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (_: Throwable) {
-                        false
-                    }
-                if (finished) return
+    val sentAt = runtime.now()
+    val unsettled = UnsettledGuestUpgrade(proof.identityType, proof.verifier, sentAt, lifetimeSeconds, authOf)
+    // Marked before it is sent: only a refusal or a stored account session settles it.
+    login.unsettledUpgrade = unsettled
+    val auth =
+        try {
+            waas
+                .attested(login)
+                .linkAndSwitchAccount(
+                    LinkAndSwitchAccountRequest(
+                        walletIds = walletIds,
+                        identityType = proof.identityType,
+                        authMode = proof.authMode,
+                        verifier = proof.verifier,
+                        answer = proof.answer,
+                        lifetime = lifetimeSeconds,
+                    ),
+                ).toWalletAuthCompletion()
+        } catch (throwable: CancellationException) {
+            throw throwable
+        } catch (throwable: Throwable) {
+            // A commitment an earlier attempt already used may have committed the upgrade.
+            val alreadyUsed = (throwable as? WebRpcError)?.errorKind == ErrorKind.COMMITMENT_CONSUMED
+            if (!alreadyUsed && !throwable.leavesOutcomeUnknown()) {
+                login.unsettledUpgrade = null
                 throw throwable
             }
-        finishGuestUpgrade(login, SignInCompletion(auth, sentAt, lifetimeSeconds), authOf(auth), false, operation)
-    }
-    // Listed again: a wallet created or imported since the link started moves too.
-    val walletIds = pages { listWalletsPage(it, login) }.toList().flatten().map { it.id }
-    try {
-        linkAndSwitch(walletIds)
-    } catch (throwable: CancellationException) {
-        throw throwable
-    } catch (throwable: Throwable) {
-        // A guest sign-in after the upgrade would take the key back from the account.
-        if (!isStillGuest(login)) throw throwable
-        // A guest sign-in since the link started leaves its wallets unbound (`Unauthorized`).
-        val needsSignIn =
-            (throwable as? WebRpcError)?.errorKind == ErrorKind.UNAUTHORIZED ||
-                throwable.toOMSWalletException(operation).code == OMSWalletErrorCode.StepUpRequired
-        if (!needsSignIn) throw throwable
-        linkAndSwitch(refreshGuestSession(login, operation))
-    }
+            // An answer that failed attestation fails the call; the next attempt asks WaaS again.
+            if (throwable.toOMSWalletException(operation) is OMSWalletAttestationException) throw throwable
+            val finished =
+                try {
+                    settleGuestUpgrade(login, unsettled, operation)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    false
+                }
+            if (finished) return
+            throw throwable
+        }
+    finishGuestUpgrade(login, SignInCompletion(auth, sentAt, lifetimeSeconds), authOf(auth), false, operation)
 }
 
 /**

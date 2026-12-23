@@ -37,6 +37,7 @@ import technology.polygon.omswallet.auth.endFailedSignIn
 import technology.polygon.omswallet.auth.endingSignInOnFailure
 import technology.polygon.omswallet.auth.guestWalletUnreachable
 import technology.polygon.omswallet.auth.idTokenProof
+import technology.polygon.omswallet.auth.isGuestSession
 import technology.polygon.omswallet.auth.linkAccount
 import technology.polygon.omswallet.auth.linkWalletIds
 import technology.polygon.omswallet.auth.listAccountsPage
@@ -635,7 +636,9 @@ class WalletClient private constructor(
      * pending manual selection, prefer [PendingWalletSelection.claimAndSelectWallet].
      */
     suspend fun claimWallet(walletId: String): WalletActivationResult =
-        activateWith(OMSWalletOperation.WalletClaimWallet) { requestClaimWallet(walletId, it) }
+        activateWith(OMSWalletOperation.WalletClaimWallet) { owner ->
+            addingWallet(owner) { requestClaimWallet(walletId, owner) }
+        }
 
     /**
      * Creates and selects a new wallet for the authenticated user.
@@ -643,7 +646,10 @@ class WalletClient private constructor(
     suspend fun createWallet(
         walletType: WalletType = WalletType.Ethereum,
         reference: String? = null,
-    ): WalletActivationResult = activateWith(OMSWalletOperation.WalletCreateWallet) { requestCreateWallet(walletType, reference, it) }
+    ): WalletActivationResult =
+        activateWith(OMSWalletOperation.WalletCreateWallet) { owner ->
+            addingWallet(owner) { requestCreateWallet(walletType, reference, owner) }
+        }
 
     /** Imports and activates an Ethereum, Solana, or Tron private key through the attested import transport. */
     suspend fun importWallet(
@@ -665,19 +671,15 @@ class WalletClient private constructor(
                         WalletImportBase64.decodeCanonical(recipient.publicKey, "recipient publicKey"),
                         plaintext,
                     )
-                val wallet =
-                    requestImportWallet(
-                        walletType = privateKey.walletType,
-                        keyMaterial =
-                            EncryptedWalletImportKeyMaterial(
-                                keyId = recipient.keyId,
-                                cipherSuite = recipient.cipherSuite,
-                                encapsulatedKey = WalletImportBase64.encode(sealed.first),
-                                ciphertext = WalletImportBase64.encode(sealed.second),
-                            ),
-                        reference = reference,
-                        owner = owner,
+                val keyMaterial =
+                    EncryptedWalletImportKeyMaterial(
+                        keyId = recipient.keyId,
+                        cipherSuite = recipient.cipherSuite,
+                        encapsulatedKey = WalletImportBase64.encode(sealed.first),
+                        ciphertext = WalletImportBase64.encode(sealed.second),
                     )
+                val wallet =
+                    addingWallet(owner) { requestImportWallet(privateKey.walletType, keyMaterial, reference, owner) }
                 activate(owner, wallet)
             } finally {
                 plaintext.fill(0)
@@ -702,7 +704,7 @@ class WalletClient private constructor(
         runOMSWalletOperation(OMSWalletOperation.WalletImportEncryptedWallet) {
             val owner = walletImportOwner(walletType)
             WalletImportCrypto.validateReference(reference)
-            val wallet = requestImportWallet(walletType, keyMaterial, reference, owner)
+            val wallet = addingWallet(owner) { requestImportWallet(walletType, keyMaterial, reference, owner) }
             activate(owner, wallet)
         }
 
@@ -859,6 +861,15 @@ class WalletClient private constructor(
             val called = requireWalletSelectionOrActiveSession()
             activateForSession(called) { request(called) }
         }
+
+    /**
+     * Runs [request], which adds a wallet to [owner]'s sign-in. A guest's waits for the guest key, so no
+     * wallet is added between an upgrade listing the guest's wallets and moving them.
+     */
+    private suspend fun <T> addingWallet(
+        owner: SessionState,
+        request: suspend () -> T,
+    ): T = if (isGuestSession(owner)) runtime.guestKeyMutex.withLock { request() } else request()
 
     /** Runs [block] with the active session, whose wallet has to be of [walletType] when given. */
     private suspend fun <T> onActiveWallet(

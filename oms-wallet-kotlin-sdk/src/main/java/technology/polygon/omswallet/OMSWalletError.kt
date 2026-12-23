@@ -460,7 +460,8 @@ internal fun Throwable.leavesOutcomeUnknown(): Boolean {
     val causes = generateSequence(this) { it.cause }
     if (causes.any { it is SignedRequestNotSentException || it is SessionChangedException }) return false
     if (causes.any { cause -> cause.suppressed.any { it is RequestNeverSent } }) return false
-    if (this is WebRpcError) return code < 0 || status >= 500
+    // A negative code is an answer that could not be read; with a 4xx it still turned the request away.
+    if (this is WebRpcError) return status >= 500 || (code < 0 && status !in 400..499)
     // An HTTP failure without an attestation: below 500 the request was turned away.
     val httpStatus = ((this as? WebRpcTransportException)?.cause as? OMSWalletRequestException)?.status
     if (httpStatus != null) return httpStatus >= 500

@@ -53,7 +53,7 @@ val label =
 `createWallet`, `claimWallet`, wallet import and `authorizeRemoteAccess` fail with the new
 `OMS_WALLET_OUTCOME_UNCONFIRMED`, not retryable, when the request may have left and WaaS did not
 refuse it: a timeout, a lost connection, a 5xx, an unreadable answer, or
-`PreconditionFailed` (7206). An answer that fails attestation verification keeps
+`PreconditionFailed` (7206). An HTTP 4xx is a refusal. An answer that fails attestation verification keeps
 `OMS_ATTESTATION_VERIFICATION_FAILED`. Call `listWallets` (or sign in again) before trying again, or
 `listAccess` and revoke the entry you do not recognise.
 
