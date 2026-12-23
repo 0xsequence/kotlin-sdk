@@ -300,7 +300,7 @@ Every signed wallet API request now fails if it has not finished within 30 secon
 wait for its turn, signing, nonce resends, and the HTTP call. A shorter call, connect, read, or
 write timeout on the `OkHttpClient` passed to `OMSWallet` still applies. An operation on a locally expired session
 waits for its expiry read within the same 30 seconds; when they pass first, it fails with the
-request error and the session is kept. Signing runs under the session lock and cannot be
+request error and the session is kept. Signing cannot be
 interrupted, so a call returns within 30 seconds unless the device's signer itself is stuck; a
 signature that finishes after the deadline is never sent. An `Execute` that times out after it was
 sent stays `OMS_TRANSACTION_EXECUTION_UNCONFIRMED` with its `txnId`.

@@ -241,11 +241,6 @@ X accepts the authorization code for 30 seconds after the redirect, so pass the 
 `handleOidcRedirectCallback` as soon as it arrives. `email` is null for X accounts without a
 confirmed email.
 
-Pass `loginHint` only to prefill a Google account, such as during session-expiry
-reauth. When omitted, the SDK can use the previous active session email. Pass an
-empty string to suppress `login_hint`. Custom provider scopes and auth mode are
-used as supplied; empty scopes omit the `scope` parameter.
-
 ## Guest sessions
 
 Guest sign-in has to be enabled for your project. Otherwise `signInAsGuest` fails with
