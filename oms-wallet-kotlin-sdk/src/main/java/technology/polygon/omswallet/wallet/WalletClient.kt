@@ -94,6 +94,7 @@ import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.SmartSessionGrantUsage
 import technology.polygon.omswallet.models.TransactionMode
+import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResponse
 import technology.polygon.omswallet.models.Wallet
@@ -814,11 +815,14 @@ class WalletClient private constructor(
         waitForStatus: Boolean,
         statusPolling: TransactionStatusPollingOptions?,
         selectFeeOption: FeeOptionSelector?,
+        onPrepared: TransactionPreparedCallback?,
         enrichFeeOptions: suspend (walletAddress: String, List<FeeOption>) -> List<FeeOptionWithBalance>,
         prepare: suspend (SessionState.Active) -> PreparedWalletTransaction,
     ): SendTransactionResponse =
         onActiveWallet(operation, walletType) { active ->
             executePreparedTransaction(
+                operation = operation,
+                onPrepared = onPrepared,
                 enrichFeeOptions = { enrichFeeOptions(active.walletAddress, it) },
                 prepared = prepare(active),
                 owner = active,
@@ -937,6 +941,9 @@ class WalletClient private constructor(
      * This overload sends [value] to [to] without calldata. [mode] defaults to
      * [TransactionMode.Relayer].
      *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
+     *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
      * [OMSWalletErrorCode.TransactionStatusLookupFailed].
@@ -954,6 +961,28 @@ class WalletClient private constructor(
     ): SendTransactionResponse =
         sendTransaction(
             network = network,
+            to = to,
+            value = value,
+            mode = mode,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun sendTransaction(
+        network: Network,
+        to: String,
+        value: BigInteger,
+        mode: TransactionMode = TransactionMode.Relayer,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
+        sendTransaction(
+            network = network,
             request =
                 SendTransactionRequest(
                     to = to,
@@ -963,6 +992,7 @@ class WalletClient private constructor(
             selectFeeOption = selectFeeOption,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
+            onPrepared = onPrepared,
         )
 
     /**
@@ -971,6 +1001,9 @@ class WalletClient private constructor(
      * If the prepared transaction returns fee options, [selectFeeOption] is
      * called before execution. When no selector is provided, the first required
      * fee option is used, or no fee option when the transaction is sponsored.
+     *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
      *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
@@ -985,12 +1018,31 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
+        sendTransaction(
+            network = network,
+            request = request,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun sendTransaction(
+        network: Network,
+        request: SendTransactionRequest,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendTransaction,
             walletType = WalletType.Ethereum,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
             selectFeeOption = selectFeeOption,
+            onPrepared = onPrepared,
             enrichFeeOptions = { address, options -> enrichFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(request.value.signum() >= 0) { "Transaction value must be non-negative" }
@@ -1012,6 +1064,9 @@ class WalletClient private constructor(
     /**
      * Sends a native SOL or SPL token transfer from the selected Solana wallet.
      *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
+     *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
      * [OMSWalletErrorCode.TransactionStatusLookupFailed].
@@ -1028,12 +1083,37 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
+        sendSolanaTransfer(
+            network = network,
+            asset = asset,
+            to = to,
+            amount = amount,
+            mode = mode,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun sendSolanaTransfer(
+        network: SolanaNetwork,
+        asset: String,
+        to: String,
+        amount: BigInteger,
+        mode: TransactionMode = TransactionMode.Relayer,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendSolanaTransfer,
             walletType = WalletType.Solana,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
             selectFeeOption = selectFeeOption,
+            onPrepared = onPrepared,
             enrichFeeOptions = { address, options -> enrichSolanaFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(amount.signum() >= 0) { "Transfer amount must be non-negative" }
@@ -1065,6 +1145,9 @@ class WalletClient private constructor(
      * that cannot fit, and refuses Execute if current prices no longer fit it. The SDK sends nothing
      * unless the quote confirms a worst case within the cap.
      *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
+     *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
      * [OMSWalletErrorCode.TransactionStatusLookupFailed].
@@ -1081,12 +1164,37 @@ class WalletClient private constructor(
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
+        sendTronTransaction(
+            network = network,
+            to = to,
+            value = value,
+            data = data,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            maxBurn = maxBurn,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun sendTronTransaction(
+        network: TronNetwork,
+        to: String,
+        value: BigInteger = BigInteger.ZERO,
+        data: String? = null,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        maxBurn: BigInteger? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletSendTronTransaction,
             walletType = WalletType.Tron,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
             selectFeeOption = selectFeeOption,
+            onPrepared = onPrepared,
             enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(value.signum() >= 0) { "Transaction value must be non-negative" }
@@ -1119,6 +1227,9 @@ class WalletClient private constructor(
      * the [args] types. [maxBurn] caps the TRX, in sun, the call may burn, as for
      * [sendTronTransaction].
      *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
+     *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
      * [OMSWalletErrorCode.TransactionStatusLookupFailed].
@@ -1135,12 +1246,37 @@ class WalletClient private constructor(
         selectFeeOption: FeeOptionSelector? = null,
         maxBurn: BigInteger? = null,
     ): SendTransactionResponse =
+        callTronContract(
+            network = network,
+            contractAddress = contractAddress,
+            method = method,
+            args = args,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            maxBurn = maxBurn,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun callTronContract(
+        network: TronNetwork,
+        contractAddress: String,
+        method: String,
+        args: List<AbiArg>? = null,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        maxBurn: BigInteger? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletCallTronContract,
             walletType = WalletType.Tron,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
             selectFeeOption = selectFeeOption,
+            onPrepared = onPrepared,
             enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             requireContractMethodName(method)
@@ -1168,6 +1304,9 @@ class WalletClient private constructor(
      * [method] is the function name only, such as `"transfer"`; the wallet
      * service builds the signature from the [args] types.
      *
+     * Cancelling the coroutine does not reverse a transaction already submitted; keep its ID with
+     * `onPrepared` to check it with [getTransactionStatus].
+     *
      * Main error codes: [OMSWalletErrorCode.FeeOptionNotSelected] (nothing was sent),
      * [OMSWalletErrorCode.TransactionExecutionUnconfirmed] (check [getTransactionStatus], do not resend) and
      * [OMSWalletErrorCode.TransactionStatusLookupFailed].
@@ -1184,12 +1323,37 @@ class WalletClient private constructor(
         statusPolling: TransactionStatusPollingOptions? = null,
         selectFeeOption: FeeOptionSelector? = null,
     ): SendTransactionResponse =
+        callContract(
+            network = network,
+            contractAddress = contractAddress,
+            method = method,
+            args = args,
+            mode = mode,
+            waitForStatus = waitForStatus,
+            statusPolling = statusPolling,
+            selectFeeOption = selectFeeOption,
+            onPrepared = null,
+        )
+
+    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    suspend fun callContract(
+        network: Network,
+        contractAddress: String,
+        method: String,
+        args: List<AbiArg>? = null,
+        mode: TransactionMode = TransactionMode.Relayer,
+        waitForStatus: Boolean = true,
+        statusPolling: TransactionStatusPollingOptions? = null,
+        selectFeeOption: FeeOptionSelector? = null,
+        onPrepared: TransactionPreparedCallback?,
+    ): SendTransactionResponse =
         send(
             operation = OMSWalletOperation.WalletCallContract,
             walletType = WalletType.Ethereum,
             waitForStatus = waitForStatus,
             statusPolling = statusPolling,
             selectFeeOption = selectFeeOption,
+            onPrepared = onPrepared,
             enrichFeeOptions = { address, options -> enrichFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             requireContractMethodName(method)

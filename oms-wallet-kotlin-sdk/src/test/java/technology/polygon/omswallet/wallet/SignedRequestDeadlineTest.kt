@@ -1,8 +1,14 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,6 +25,7 @@ import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import java.math.BigInteger
 import java.security.KeyStoreException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SignedRequestDeadlineTest {
@@ -138,9 +145,33 @@ class SignedRequestDeadlineTest {
             assertTrue("took $elapsedMillis ms", elapsedMillis < 1_500)
         }
 
+    @Test
+    fun cancellingACallCancelsItsHttpRequest() =
+        runBlocking {
+            server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+            val cancelled = CountDownLatch(1)
+            val app =
+                OkHttpClient
+                    .Builder()
+                    .eventListener(
+                        object : EventListener() {
+                            override fun canceled(call: Call) = cancelled.countDown()
+                        },
+                    ).build()
+            val client = walletClient(SigningAtCallSigner { }, transport = OMSWalletHttpClient(app))
+            val signing = launch(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "hello") }
+            requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+
+            signing.cancel()
+
+            assertTrue(cancelled.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { signing.join() }
+        }
+
     private fun walletClient(
         signer: CredentialSigner,
         signedRequestTimeoutMillis: Long = 30_000L,
+        transport: OMSWalletHttpClient = OMSWalletHttpClient(),
     ): WalletClient =
         restoredTestWalletClient(
             environment = server.environment(),
@@ -148,6 +179,7 @@ class SignedRequestDeadlineTest {
             nonceValue = NONCE,
             credentialSigner = signer,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
+            transport = transport,
         )
 
     /** Runs [onSign] with the 1-based number of each signature before signing. */

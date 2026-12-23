@@ -379,6 +379,7 @@ internal fun restoredTestWalletClient(
     transactionStatusDelay: suspend (Long) -> Unit = {},
     defaultStatusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
     monotonicNanos: () -> Long = System::nanoTime,
+    transport: OMSWalletHttpClient = OMSWalletHttpClient(),
 ): WalletClient {
     val client =
         WalletClient.create(
@@ -386,7 +387,7 @@ internal fun restoredTestWalletClient(
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
             environment = environment,
-            transport = OMSWalletHttpClient(),
+            transport = transport,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
             transactionStatusDelay = transactionStatusDelay,
             defaultStatusPolling = defaultStatusPolling,

@@ -6,6 +6,7 @@ import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.OMSWalletTransactionException
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
@@ -21,6 +22,7 @@ import technology.polygon.omswallet.models.FeeToken
 import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.TokenBalance
+import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
@@ -48,9 +50,12 @@ internal suspend fun WalletClient.requestTransactionStatus(
 
 /**
  * Executes [prepared]. [enrichFeeOptions] adds the wallet's balances to the
- * fee options; it is only called when the caller passes [selectFeeOption].
+ * fee options; it is only called when the caller passes [selectFeeOption]. A failure of an app
+ * callback is reported as [operation]'s.
  */
 internal suspend fun WalletClient.executePreparedTransaction(
+    operation: OMSWalletOperation,
+    onPrepared: TransactionPreparedCallback?,
     enrichFeeOptions: suspend (List<FeeOption>) -> List<FeeOptionWithBalance>,
     prepared: PreparedWalletTransaction,
     owner: SessionOwner,
@@ -63,10 +68,11 @@ internal suspend fun WalletClient.executePreparedTransaction(
             statusPolling ?: defaultStatusPolling,
         )
     }
+    onPrepared?.let { callback -> appCallback(operation, "onPrepared") { callback.onPrepared(prepared.txnId) } }
     val feeOption =
         when {
             prepared.sponsored -> {
-                selectFeeOption?.select(emptyList())
+                selectFeeOption?.let { appCallback(operation, "selectFeeOption") { it.select(emptyList()) } }
                 null
             }
 
@@ -82,7 +88,7 @@ internal suspend fun WalletClient.executePreparedTransaction(
 
             else -> {
                 val options = enrichFeeOptions(prepared.feeOptions)
-                selectFeeOption.select(options) ?: throw OMSWalletTransactionException(
+                appCallback(operation, "selectFeeOption") { selectFeeOption.select(options) } ?: throw OMSWalletTransactionException(
                     code = OMSWalletErrorCode.FeeOptionNotSelected,
                     retryable = false,
                     message =
@@ -118,6 +124,20 @@ internal suspend fun WalletClient.executePreparedTransaction(
         statusResolution = status.resolution,
     )
 }
+
+/** Runs the app's callback [name]; its failure, other than cancellation, is the app's. */
+private suspend fun <T> appCallback(
+    operation: OMSWalletOperation,
+    name: String,
+    callback: suspend () -> T,
+): T =
+    try {
+        callback()
+    } catch (throwable: CancellationException) {
+        throw throwable
+    } catch (throwable: Throwable) {
+        throw OMSWalletValidationException(operation = operation, message = "$name threw an exception", cause = throwable)
+    }
 
 /**
  * Sends `Execute` for [txnId] and sends it again, with the same [txnId], while its outcome is

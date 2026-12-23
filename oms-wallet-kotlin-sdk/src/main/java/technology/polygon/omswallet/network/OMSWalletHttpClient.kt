@@ -1,7 +1,9 @@
 package technology.polygon.omswallet.network
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,23 +67,33 @@ internal class OMSWalletHttpClient(
                     if (clientCallTimeoutMillis > 0) minOf(clientCallTimeoutMillis, remainingMillis) else remainingMillis
                 call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
             }
-            try {
-                call.execute().use { response ->
-                    val responseBody = response.body.string()
-                    OMSWalletHttpResponse(
-                        statusCode = response.code,
-                        body = responseBody,
-                        headers = response.headers.associate { it.first.lowercase() to it.second },
-                    )
-                }
-            } catch (exception: IOException) {
-                // The types leave out failures of an app interceptor that sends the request itself.
-                val noConnection =
-                    exception is UnknownHostException || exception is ConnectException || exception is NoRouteToHostException
-                // A retry that failed to connect may follow an attempt that was sent.
-                if (noConnection && !connected.get()) exception.addSuppressed(RequestNeverSent())
-                throw exception
+            // The call blocks this thread; cancelling the coroutine cancels it from another one.
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                continuation.resumeWith(runCatching { execute(call, connected) })
             }
+        }
+
+    private fun execute(
+        call: Call,
+        connected: AtomicBoolean,
+    ): OMSWalletHttpResponse =
+        try {
+            call.execute().use { response ->
+                val responseBody = response.body.string()
+                OMSWalletHttpResponse(
+                    statusCode = response.code,
+                    body = responseBody,
+                    headers = response.headers.associate { it.first.lowercase() to it.second },
+                )
+            }
+        } catch (exception: IOException) {
+            // The types leave out failures of an app interceptor that sends the request itself.
+            val noConnection =
+                exception is UnknownHostException || exception is ConnectException || exception is NoRouteToHostException
+            // A retry that failed to connect may follow an attempt that was sent.
+            if (noConnection && !connected.get()) exception.addSuppressed(RequestNeverSent())
+            throw exception
         }
 
     private fun joinUrl(

@@ -36,6 +36,28 @@ Transaction values are raw base-unit integers. Use `parseUnits` to convert
 human-entered decimal values before sending. Import the helpers from
 `technology.polygon.omswallet.utils`.
 
+## Transaction ID before submitting
+
+Every send and contract call takes an optional `onPrepared`, called with the transaction ID after
+the transaction is prepared and before fee selection and the request that submits it. Store the ID
+there to check the transaction with `getTransactionStatus` if the call does not return:
+
+```kotlin
+val txResult =
+    omsWallet.wallet.sendTransaction(
+        network = network,
+        to = "0x1111111111111111111111111111111111111111",
+        value = parseUnits("0.001", 18),
+        onPrepared = TransactionPreparedCallback { txnId -> pendingTransactions.save(txnId) },
+    )
+```
+
+If it throws, nothing is submitted.
+
+Cancelling the coroutine cancels the request in flight. It does not reverse a transaction already
+submitted, and a send cancelled while it is being submitted may still go through: check its ID
+before sending again.
+
 ## Full parameters
 
 For raw calldata or transaction parameters beyond `to` and `value`, use the request overload:
@@ -130,7 +152,9 @@ the raw integer value. `decimals` is exposed as `Int?`, allowing
 network family. `selection` preserves the quoted option index and the API-provided
 `tokenID` when present, falling back to the token symbol. Sponsored
 transactions invoke the selector with an empty list; return `null` after acknowledging
-the free fee, or throw to stop execution. `FeeOptionSelector.firstAvailable` returns
+the free fee, or throw to stop execution. An exception from the selector or from `onPrepared` reaches
+you as the `cause` of an `OMSWalletValidationException`, except cancellation, which passes through.
+`FeeOptionSelector.firstAvailable` returns
 `null` for that empty list and continues execution as before. An unsponsored transaction
 with no selected fee option fails with `OMS_FEE_OPTION_NOT_SELECTED` and nothing is submitted.
 

@@ -310,7 +310,9 @@ data class TransactionStatusResponse(
 
 /**
  * Selects a fee option before execution. Sponsored transactions pass an empty list;
- * returning null acknowledges the free fee, while throwing stops execution. Returning null for an
+ * returning null acknowledges the free fee. An exception stops the send before anything is submitted
+ * and reaches the caller as the cause of an [technology.polygon.omswallet.OMSWalletValidationException];
+ * cancellation passes through. Returning null for an
  * unsponsored transaction fails with [technology.polygon.omswallet.OMSWalletErrorCode.FeeOptionNotSelected]
  * and sends nothing.
  */
@@ -329,6 +331,17 @@ fun interface FeeOptionSelector {
             }
     }
 }
+
+/**
+ * Called with a send's transaction ID after it is prepared and before fee selection and the request
+ * that submits it. Store the ID here to check the transaction with `getTransactionStatus` if the
+ * send does not return. An exception stops the send before anything is submitted and reaches the
+ * caller as the cause of an [technology.polygon.omswallet.OMSWalletValidationException]; cancellation
+ * passes through.
+ */
+class TransactionPreparedCallback(
+    internal val onPrepared: suspend (txnId: String) -> Unit,
+)
 
 data class FeeOptionWithBalance(
     val feeOption: FeeOption,

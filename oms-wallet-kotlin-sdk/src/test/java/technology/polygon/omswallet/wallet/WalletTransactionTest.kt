@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +22,7 @@ import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.internal.generated.waas.ExecuteRequest
@@ -30,7 +32,9 @@ import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.AbiArg
 import technology.polygon.omswallet.models.FeeOptionSelector
 import technology.polygon.omswallet.models.SendTransactionRequest
+import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.TransactionMode
+import technology.polygon.omswallet.models.TransactionPreparedCallback
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
@@ -396,6 +400,132 @@ class WalletTransactionTest {
             }
             // Sponsored sends acknowledge the selector with no options, even when WaaS quotes some.
             assertEquals(listOf(emptyList<technology.polygon.omswallet.models.FeeOptionWithBalance>()), selectorInputs)
+        }
+
+    private class Send(
+        val name: String,
+        val walletType: WalletType,
+        val send: suspend WalletClient.(TransactionPreparedCallback?, FeeOptionSelector?) -> SendTransactionResponse,
+    )
+
+    /** Every send and contract call, with the app's callbacks. */
+    private val everySend: List<Send>
+        get() {
+            val contract = "0x" + "1".repeat(40)
+            val request = SendTransactionRequest(to = contract, value = BigInteger.ONE)
+            return listOf(
+                Send("sendTransaction value", WalletType.Ethereum) { prepared, selector ->
+                    sendTransaction(
+                        Network.AMOY,
+                        contract,
+                        BigInteger.ONE,
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendTransaction request", WalletType.Ethereum) { prepared, selector ->
+                    sendTransaction(Network.AMOY, request, false, selectFeeOption = selector, onPrepared = prepared)
+                },
+                Send("callContract", WalletType.Ethereum) { prepared, selector ->
+                    callContract(
+                        Network.AMOY,
+                        contract,
+                        "poke",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendSolanaTransfer", WalletType.Solana) { prepared, selector ->
+                    sendSolanaTransfer(
+                        SolanaNetwork.Devnet,
+                        "SOL",
+                        "recipient",
+                        BigInteger.ONE,
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendTronTransaction", WalletType.Tron) { prepared, selector ->
+                    sendTronTransaction(
+                        TronNetwork.Nile,
+                        "recipient",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("callTronContract", WalletType.Tron) { prepared, selector ->
+                    callTronContract(
+                        TronNetwork.Nile,
+                        "recipient",
+                        "poke",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+            )
+        }
+
+    @Test
+    fun everySendHandsOverTheTransactionIdBeforeSubmittingIt() =
+        runBlocking {
+            everySend.forEach { case ->
+                server.enqueueJson(prepareResponse(txnId = "txn-prepared", feeOptions = "[]", sponsored = true))
+                server.enqueueJson("""{"status":"executed"}""")
+                val client = restoredWalletClient(nonceValue = "1710000140", walletType = case.walletType)
+                val before = server.requestCount
+                val seen = mutableListOf<Pair<String, Int>>()
+
+                val sent = case.send(client, TransactionPreparedCallback { seen += it to server.requestCount - before }, null)
+
+                // Told once, when only the prepare had been sent.
+                assertEquals(case.name, listOf("txn-prepared" to 1), seen)
+                assertEquals(case.name, "txn-prepared", sent.txnId)
+                assertEquals(case.name, 2, server.requestCount - before)
+            }
+        }
+
+    @Test
+    fun aFailingAppCallbackStopsEverySendAsAValidationError() =
+        runBlocking {
+            val failure = IllegalStateException("not stored")
+            val callbacks =
+                mapOf<String, Pair<TransactionPreparedCallback?, FeeOptionSelector?>>(
+                    "onPrepared" to (TransactionPreparedCallback { throw failure } to null),
+                    "selectFeeOption" to (null to FeeOptionSelector { throw failure }),
+                )
+            everySend.forEach { case ->
+                callbacks.forEach { (callback, arguments) ->
+                    server.enqueueJson(prepareResponse(txnId = "txn-refused", feeOptions = "[]", sponsored = true))
+                    val client = restoredWalletClient(nonceValue = "1710000150", walletType = case.walletType)
+                    val before = server.requestCount
+
+                    val error = runCatching { case.send(client, arguments.first, arguments.second) }.exceptionOrNull()
+
+                    assertTrue("${case.name} $callback: $error", error is OMSWalletValidationException)
+                    assertSame("${case.name} $callback", failure, error?.cause)
+                    assertEquals("${case.name} $callback", 1, server.requestCount - before)
+                }
+            }
+        }
+
+    @Test
+    fun cancellationFromOnPreparedPassesThroughAndSendsNothing() =
+        runBlocking {
+            server.enqueueJson(prepareResponse(txnId = "txn-cancelled", feeOptions = "[]", sponsored = true))
+            val client = restoredWalletClient(nonceValue = "1710000160")
+
+            val error =
+                runCatching {
+                    everySend.first().send(client, TransactionPreparedCallback { throw CancellationException("stop") }, null)
+                }.exceptionOrNull()
+
+            assertTrue("got $error", error is CancellationException)
+            assertEquals(1, server.requestCount)
         }
 
     @Test

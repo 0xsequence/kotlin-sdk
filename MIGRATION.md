@@ -118,6 +118,9 @@ Code that matched the older errors changes:
 - A fee selector that returns no option for an unsponsored transaction threw
   `OMSWalletValidationException`; it now throws `OMSWalletTransactionException` with
   `FeeOptionNotSelected`.
+- An exception from a fee selector reached the caller as a request, validation or session error
+  chosen by its type, or unwrapped; it is now always the `cause` of an `OMSWalletValidationException`.
+  Cancellation still passes through.
 - A wrong or used-up email code threw `RequestFailed`; it now has `CodeIncorrect` or `CodeExpired`.
 - A provider callback with `access_denied` or `user_cancelled_authorize` threw
   `OMSWalletValidationException`; it now throws `OMSWalletRequestException` with `SignInCancelled`.
@@ -629,5 +632,6 @@ val quotedBalance = option.balance
 ```
 
 Sponsored transactions invoke the selector with an empty list. Return `null` to acknowledge the
-free fee, or throw to stop execution. `FeeOptionSelector.firstAvailable` already handles both
+free fee, or throw to stop execution (the exception is the `cause` of an
+`OMSWalletValidationException`). `FeeOptionSelector.firstAvailable` already handles both
 sponsored and non-sponsored transactions.
