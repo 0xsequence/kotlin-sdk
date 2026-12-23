@@ -62,6 +62,12 @@ stored the wallet. A 7206 on any other request that remains after the SDK's rese
 
 The SDK does not follow HTTP redirects, also with your own `OkHttpClient`.
 
+### Reserved messages and calls to the own wallet
+
+`signMessage` refuses a message that starts with `OMS Wallet reserved message:`, as text or
+hex-encoded. `sendTransaction` with `data`, contract calls and token transfers that target the active
+wallet's own address are refused. Both fail with `OMSWalletValidationException` before any request.
+
 ### Execute is resent with the same `txnId`
 
 An Execute that fails without a WaaS answer that settles it (`TransactionBroadcastFailed` 7311, a

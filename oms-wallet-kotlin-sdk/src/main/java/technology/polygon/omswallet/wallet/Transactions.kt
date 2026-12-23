@@ -29,6 +29,7 @@ import technology.polygon.omswallet.models.TransactionStatusResolution
 import technology.polygon.omswallet.models.TransactionStatusResponse
 import technology.polygon.omswallet.models.TronBalance
 import technology.polygon.omswallet.session.SessionOwner
+import technology.polygon.omswallet.session.SessionState
 import technology.polygon.omswallet.session.walletAddress
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.formatUnits
@@ -47,6 +48,14 @@ internal suspend fun WalletClient.requestTransactionStatus(
         .signed(owner)
         .transactionStatus(TransactionStatusRequest(txnId = txnId))
         .toModel()
+
+/** A call by the wallet to itself can change who controls it. */
+internal fun SessionState.Active.requireNotOwnAddress(
+    target: String,
+    name: String,
+) {
+    require(!target.equals(walletAddress, ignoreCase = true)) { "$name must not be the active wallet's own address" }
+}
 
 /**
  * Executes [prepared]. [enrichFeeOptions] adds the wallet's balances to the

@@ -704,12 +704,18 @@ class WalletClient private constructor(
         }
 
     /**
-     * Signs [message] with the currently selected wallet on [network].
+     * Signs [message] with the currently selected wallet on [network]. A message that is, or
+     * hex-encodes, text starting with `OMS Wallet reserved message:` is refused with
+     * [OMSWalletValidationException].
      */
     suspend fun signMessage(
         network: Network,
         message: String,
-    ): String = requestSignature(OMSWalletOperation.WalletSignMessage, WalletType.Ethereum, network.id.toString(), message)
+    ): String =
+        runOMSWalletOperation(OMSWalletOperation.WalletSignMessage) {
+            requireUnreservedMessage(message)
+            requestSignature(OMSWalletOperation.WalletSignMessage, WalletType.Ethereum, network.id.toString(), message)
+        }
 
     /** Signs [message] with the currently selected Solana wallet. */
     suspend fun signSolanaMessage(message: String): String =
@@ -996,7 +1002,8 @@ class WalletClient private constructor(
         )
 
     /**
-     * Sends a transaction from the currently selected wallet on [network].
+     * Sends a transaction from the currently selected wallet on [network]. A [request] with data to
+     * the wallet's own address is refused with [OMSWalletValidationException].
      *
      * If the prepared transaction returns fee options, [selectFeeOption] is
      * called before execution. When no selector is provided, the first required
@@ -1047,6 +1054,8 @@ class WalletClient private constructor(
         ) { active ->
             require(request.value.signum() >= 0) { "Transaction value must be non-negative" }
             requireValidAddressChecksum(request.to, "to")
+            // Only calldata makes a send a call; a plain transfer to the wallet itself is harmless.
+            if (!request.data.isNullOrEmpty() && request.data != "0x") active.requireNotOwnAddress(request.to, "to")
             waas
                 .signed(active)
                 .prepareEthereumTransaction(
@@ -1117,6 +1126,7 @@ class WalletClient private constructor(
             enrichFeeOptions = { address, options -> enrichSolanaFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(amount.signum() >= 0) { "Transfer amount must be non-negative" }
+            active.requireNotOwnAddress(asset, "asset")
             waas
                 .signed(active)
                 .prepareSolanaTransfer(
@@ -1198,6 +1208,8 @@ class WalletClient private constructor(
             enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(value.signum() >= 0) { "Transaction value must be non-negative" }
+            // Any data, even "0x", makes a Tron transaction a contract call.
+            if (data != null) active.requireNotOwnAddress(to, "to")
             requireValidTronMaxBurn(maxBurn)
             waas
                 .signed(active)
@@ -1280,6 +1292,7 @@ class WalletClient private constructor(
             enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             requireContractMethodName(method)
+            active.requireNotOwnAddress(contractAddress, "contractAddress")
             requireValidTronMaxBurn(maxBurn)
             waas
                 .signed(active)
@@ -1358,6 +1371,7 @@ class WalletClient private constructor(
         ) { active ->
             requireContractMethodName(method)
             requireValidAddressChecksum(contractAddress, "contractAddress")
+            active.requireNotOwnAddress(contractAddress, "contractAddress")
             args?.forEachIndexed { index, arg -> requireValidAbiAddressChecksums(arg.type, arg.value, "args[$index]") }
             waas
                 .signed(active)

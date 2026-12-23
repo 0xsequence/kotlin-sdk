@@ -2,6 +2,9 @@
 
 ## Sign and verify messages
 
+`signMessage` refuses a message that starts with `OMS Wallet reserved message:`, as text or
+hex-encoded, with `OMSWalletValidationException`.
+
 Use the selected wallet for signing.
 
 ```kotlin

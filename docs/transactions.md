@@ -85,6 +85,13 @@ parameter constraint values of smart session grants. A mixed-case address whose 
 does not match fails with `OMSWalletValidationException`. All-lowercase and all-uppercase
 addresses carry no checksum and are accepted.
 
+## Calls to the wallet itself
+
+A call by the wallet to its own address can change who controls it, so the SDK refuses it with
+`OMSWalletValidationException` before any request: `sendTransaction` with `data` (or
+`sendTronTransaction` with any `data`), and a contract call or token transfer whose contract is the
+active wallet's address, ignoring case. A plain transfer to the wallet's own address is allowed.
+
 ## Call a smart contract
 
 For ABI-style contract calls, use `callContract`. Pass the bare function name as

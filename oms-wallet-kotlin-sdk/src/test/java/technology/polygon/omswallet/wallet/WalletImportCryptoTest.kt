@@ -125,7 +125,19 @@ class WalletImportCryptoTest {
                 now = now,
             )
         }
-        expectAttestationFailure("freshness window") {
+        // Far enough back that subtracting it from the clock overflows.
+        expectAttestationFailure("invalid timestamp") {
+            verifySyntheticAttestation(
+                timestamp = Long.MIN_VALUE + now,
+                pcr0 = trustedPcr0,
+                nonce = nonce,
+                requestBody = requestBody,
+                responseBody = responseBody,
+                trustedPcr0s = trustedPcr0s,
+                now = now,
+            )
+        }
+        expectAttestationFailure("The device clock may be wrong: it is 360 seconds ahead of the attestation") {
             verifySyntheticAttestation(
                 timestamp = now - 6 * 60 * 1_000,
                 pcr0 = trustedPcr0,

@@ -525,6 +525,47 @@ class WalletEmailAuthTest {
         }
 
     @Test
+    fun startEmailAuthSaysTheDeviceClockMayBeWrongWhenTheAttestationIsOld() =
+        runBlocking {
+            val pcr0 = ByteArray(48) { 0xaa.toByte() }
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse
+                            .Builder()
+                            .code(200)
+                            .addHeader(
+                                "X-Attestation-Document",
+                                syntheticAttestationDocument(
+                                    timestamp = System.currentTimeMillis() - 10 * 60 * 1_000,
+                                    pcr0 = pcr0,
+                                    nonce = requireNotNull(request.headers["X-Attestation-Nonce"]),
+                                    userData = "Sequence/2:hash",
+                                ),
+                            ).body("{}")
+                            .build()
+                }
+            val client =
+                WalletClient.create(
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(),
+                    credentialSigner = TrackingCredentialSigner(),
+                    walletImportTrustedPcr0s = setOf(pcr0.joinToString("") { "%02x".format(it) }),
+                )
+
+            val error =
+                assertThrows(OMSWalletAttestationException::class.java) {
+                    runBlocking { client.startEmailAuth("user@example.com") }
+                }
+
+            assertEquals(OMSWalletErrorCode.AttestationVerificationFailed, error.code)
+            val message = requireNotNull(error.message)
+            assertTrue(message, message.contains("The device clock may be wrong: it is 60"))
+        }
+
+    @Test
     fun completeEmailAuthRecognizesAttestationFailureWrappedByGeneratedClient() {
         // completeEmailAuth clears the pending attempt only for attestation failures. The generated
         // client wraps transport exceptions, so the classification must see through that wrapper.

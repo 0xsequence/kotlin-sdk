@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.Network
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.internal.generated.waas.SignTypedDataRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.network.OMSWalletEnvironment
@@ -86,6 +87,26 @@ class WalletSigningTest {
             assertEquals(1, server.requestCount)
             assertEquals(1, signer.signCalls)
             assertEquals(0, store.saveCalls)
+        }
+
+    @Test
+    fun signMessageRefusesReservedMessagesBeforeAnyRequest() =
+        runBlocking {
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000111")
+            val prefix = "OMS Wallet reserved message:"
+            val hex = prefix.toByteArray().joinToString("") { "%02x".format(it) }
+
+            listOf(prefix, "$prefix derive", "0x$hex", "0x${hex.uppercase()}00ff").forEach { message ->
+                val error = runCatching { client.signMessage(Network.AMOY, message) }.exceptionOrNull()
+                assertTrue("$message: $error", error is OMSWalletValidationException)
+            }
+            assertEquals(0, server.requestCount)
+
+            // Neither the text nor its hex bytes start with the prefix.
+            listOf(" $prefix", prefix.lowercase(), hex, "0x00$hex", "0x${hex}zz").forEach { message ->
+                server.enqueueJson("""{"signature":"0xsigned"}""")
+                assertEquals(message, "0xsigned", client.signMessage(Network.AMOY, message))
+            }
         }
 
     @Test

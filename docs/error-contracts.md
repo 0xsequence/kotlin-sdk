@@ -78,7 +78,7 @@ not an error: send methods return it with status `Failed`.
 | `CodeExpired` | The emailed code can no longer be used | Sent; refused | Send a new code with `startEmailAuth` or `startEmailLink` |
 | `SignInCancelled` | The user cancelled or declined at the provider | Nothing sent after the callback | Return to the sign-in screen |
 | `StorageError` | Device storage failed | Depends on the step; sign-out still clears the session in memory | Retry the call |
-| `AttestationVerificationFailed` | The response could not be proven to come from an approved enclave | Sent; the answer is discarded | For an HTTP status in the message, follow its hint; otherwise update the SDK or check the environment |
+| `AttestationVerificationFailed` | The response could not be proven to come from an approved enclave, or is more than 5 minutes off the device clock | Sent; the answer is discarded | For an HTTP status in the message, follow its hint; if it names the device clock, set the date and time; otherwise update the SDK or check the environment |
 | `WalletAddressAlreadyImported` | The imported address already has a wallet | Sent; refused | Use the existing wallet |
 | `WalletOutcomeUnconfirmed` | A wallet may have been created, claimed or imported, or remote access authorized | Possibly | Call `listWallets` (or `listAccess`) before trying again |
 | `StepUpRequired` | Linking or unlinking needs a recent sign-in | Sent; refused | Sign in again, then repeat |

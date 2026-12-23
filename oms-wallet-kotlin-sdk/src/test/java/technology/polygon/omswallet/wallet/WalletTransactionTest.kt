@@ -114,6 +114,42 @@ class WalletTransactionTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun aCallByTheWalletToItselfIsRefusedBeforeAnyRequest() =
+        runBlocking {
+            val own = "0x52908400098527886E0F7030069857D2E4169EE7"
+            val calls =
+                listOf<Triple<String, WalletType, suspend WalletClient.() -> Unit>>(
+                    Triple("sendTransaction", WalletType.Ethereum) {
+                        sendTransaction(Network.AMOY, SendTransactionRequest(own.lowercase(), BigInteger.ZERO, data = "0x12345678"))
+                    },
+                    Triple("callContract", WalletType.Ethereum) { callContract(Network.AMOY, own, "poke") },
+                    Triple("sendSolanaTransfer", WalletType.Solana) {
+                        sendSolanaTransfer(SolanaNetwork.Devnet, own.lowercase(), "recipient", BigInteger.ONE)
+                    },
+                    Triple("sendTronTransaction", WalletType.Tron) {
+                        sendTronTransaction(TronNetwork.Nile, own, data = "0x")
+                    },
+                    Triple("callTronContract", WalletType.Tron) { callTronContract(TronNetwork.Nile, own.lowercase(), "poke") },
+                )
+
+            calls.forEach { (name, walletType, call) ->
+                val client = restoredWalletClient(nonceValue = "1710000170", walletAddress = own, walletType = walletType)
+                val error = runCatching { call(client) }.exceptionOrNull()
+                assertTrue("$name: $error", error is OMSWalletValidationException)
+            }
+            assertEquals(0, server.requestCount)
+
+            // A plain transfer to the wallet itself is prepared and executed.
+            val client = restoredWalletClient(nonceValue = "1710000171", walletAddress = own)
+            listOf(null, "0x").forEach { data ->
+                server.enqueueJson(prepareResponse(txnId = "txn-self", feeOptions = "[]", sponsored = true))
+                server.enqueueJson("""{"status":"executed"}""")
+                client.sendTransaction(Network.AMOY, SendTransactionRequest(own, BigInteger.ONE, data = data), false)
+            }
+            assertEquals(4, server.requestCount)
+        }
+
     private fun abiObject(
         type: String,
         value: JsonElement,

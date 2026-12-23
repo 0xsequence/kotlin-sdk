@@ -8,6 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletErrorCode
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
 import java.time.Instant
 
 /**
@@ -70,6 +72,18 @@ class AttestationSequence2FixtureTest {
         expectFailure("clock", "freshness window") {
             verify(nowMillis = Instant.parse(field("now")).toEpochMilli() + 6 * 60 * 1_000L)
         }
+    }
+
+    @Test
+    fun acceptsOnlyAP384LeafKey() {
+        val data = "signed".toByteArray()
+        listOf("secp384r1" to true, "secp256r1" to false, "secp521r1" to false).forEach { (curve, accepted) ->
+            val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair()
+            val error = runCatching { AttestationVerifier.requireP384(keys.public) }.exceptionOrNull()
+            assertEquals("$curve: $error", accepted, error == null)
+        }
+        val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        assertTrue(runCatching { AttestationVerifier.requireP384(rsa.public) }.isFailure)
     }
 
     private fun String.flipLast(): String = dropLast(1) + (last().code xor 1).toChar()
