@@ -1324,8 +1324,9 @@ suspend fun startEmailLink(email: String): Unit
 
 ### `WalletClient.completeEmailLink`
 
-Links the email `startEmailLink` sent `code` to. The signed-in identity stays signed in; a
-guest session switches to the email account.
+Links the email `startEmailLink` sent `code` to. The signed-in identity stays signed in, and
+the wallet the link was started on must be active. A guest session switches to the email
+account, which gets every wallet the guest owns.
 
 ```kotlin
 suspend fun completeEmailLink(code: String): Unit
@@ -1366,8 +1367,9 @@ suspend fun startOidcRedirectLink(
 ### `WalletClient.handleOidcRedirectLinkCallback`
 
 Completes a redirect `startOidcRedirectLink` started. Returns false when `callbackUrl` is not
-that redirect's callback or that callback is already being handled. A guest session switches to
-the linked account.
+that redirect's callback or that callback is already being handled. Outside a guest session the
+wallet the link was started on must be active. A guest session switches to the linked account,
+which gets every wallet the guest owns.
 
 ```kotlin
 suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean
@@ -1468,7 +1470,9 @@ data class TransactionStatusResponse(
 ### `FeeOptionSelector`
 
 Selects a fee option before execution. Sponsored transactions pass an empty list;
-returning null acknowledges the free fee, while throwing stops execution. Returning null for an
+returning null acknowledges the free fee. An exception stops the send before anything is submitted
+and reaches the caller as the cause of an `technology.polygon.omswallet.OMSWalletValidationException`;
+cancellation passes through. Returning null for an
 unsponsored transaction fails with `technology.polygon.omswallet.OMSWalletErrorCode.FeeOptionNotSelected`
 and sends nothing.
 
@@ -1527,6 +1531,20 @@ data class SendTransactionResponse(
 )
 ```
 
+### `TransactionPreparedCallback`
+
+Called with a send's transaction ID after it is prepared and before fee selection and the request
+that submits it. Store the ID here to check the transaction with `getTransactionStatus` if the
+send does not return. An exception stops the send before anything is submitted and reaches the
+caller as the cause of an `technology.polygon.omswallet.OMSWalletValidationException`; cancellation
+passes through.
+
+```kotlin
+class TransactionPreparedCallback(
+    internal val onPrepared: suspend (txnId: String) -> Unit,
+)
+```
+
 ### `TransactionStatusResolution`
 
 ```kotlin
@@ -1554,7 +1572,9 @@ data class TransactionStatusPollingOptions(
 
 ### `WalletClient.signMessage`
 
-Signs `message` with the currently selected wallet on `network`.
+Signs `message` with the currently selected wallet on `network`. A message that is, or
+hex-encodes, text starting with `OMS Wallet reserved message:` is refused with
+`OMSWalletValidationException`.
 
 ```kotlin
 suspend fun signMessage(
@@ -1693,10 +1713,30 @@ suspend fun sendTransaction(
 
 suspend fun sendTransaction(
     network: Network,
+    to: String,
+    value: BigInteger,
+    mode: TransactionMode = TransactionMode.Relayer,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    onPrepared: TransactionPreparedCallback?,
+): SendTransactionResponse
+
+suspend fun sendTransaction(
+    network: Network,
     request: SendTransactionRequest,
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
+): SendTransactionResponse
+
+suspend fun sendTransaction(
+    network: Network,
+    request: SendTransactionRequest,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1714,6 +1754,18 @@ suspend fun sendSolanaTransfer(
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
+): SendTransactionResponse
+
+suspend fun sendSolanaTransfer(
+    network: SolanaNetwork,
+    asset: String,
+    to: String,
+    amount: BigInteger,
+    mode: TransactionMode = TransactionMode.Relayer,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1733,6 +1785,18 @@ suspend fun sendTronTransaction(
     selectFeeOption: FeeOptionSelector? = null,
     maxBurn: BigInteger? = null,
 ): SendTransactionResponse
+
+suspend fun sendTronTransaction(
+    network: TronNetwork,
+    to: String,
+    value: BigInteger = BigInteger.ZERO,
+    data: String? = null,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    maxBurn: BigInteger? = null,
+    onPrepared: TransactionPreparedCallback?,
+): SendTransactionResponse
 ```
 
 ### `WalletClient.callContract`
@@ -1750,6 +1814,18 @@ suspend fun callContract(
     waitForStatus: Boolean = true,
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
+): SendTransactionResponse
+
+suspend fun callContract(
+    network: Network,
+    contractAddress: String,
+    method: String,
+    args: List<AbiArg>? = null,
+    mode: TransactionMode = TransactionMode.Relayer,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -1769,6 +1845,18 @@ suspend fun callTronContract(
     statusPolling: TransactionStatusPollingOptions? = null,
     selectFeeOption: FeeOptionSelector? = null,
     maxBurn: BigInteger? = null,
+): SendTransactionResponse
+
+suspend fun callTronContract(
+    network: TronNetwork,
+    contractAddress: String,
+    method: String,
+    args: List<AbiArg>? = null,
+    waitForStatus: Boolean = true,
+    statusPolling: TransactionStatusPollingOptions? = null,
+    selectFeeOption: FeeOptionSelector? = null,
+    maxBurn: BigInteger? = null,
+    onPrepared: TransactionPreparedCallback?,
 ): SendTransactionResponse
 ```
 
@@ -2596,9 +2684,9 @@ enum class OMSWalletErrorCode(
     AttestationVerificationFailed("OMS_ATTESTATION_VERIFICATION_FAILED"),
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
     /**
-     * The wallet service answered `PreconditionFailed` (7206) to a wallet create, claim or import. It stores the
-     * wallet before it grants the session access to it, so the wallet may exist: list the wallets
-     * before trying again.
+     * A wallet create, claim or import, or a remote access authorization, may have happened: the request
+     * may have reached the wallet service, which did not refuse it. Do not repeat it blindly. List the
+     * wallets (or sign in again after a sign-in), or list access and revoke the entry you do not recognise.
      */
     WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
     /**

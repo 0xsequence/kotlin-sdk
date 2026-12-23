@@ -999,7 +999,11 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Sends a transaction from the currently selected wallet on [network].
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun sendTransaction(
         network: Network,
         to: String,
@@ -1025,8 +1029,10 @@ class WalletClient private constructor(
         )
 
     /**
-     * Sends a transaction from the currently selected wallet on [network]. A [request] with data to
-     * the wallet's own address is refused with [OMSWalletValidationException].
+     * Sends a transaction from the currently selected wallet on [network].
+     *
+     * A [request] with data to the wallet's own address is refused with
+     * [OMSWalletValidationException].
      *
      * If the prepared transaction returns fee options, [selectFeeOption] is
      * called before execution. When no selector is provided, the first required
@@ -1057,7 +1063,11 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Sends a transaction from the currently selected wallet on [network].
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun sendTransaction(
         network: Network,
         request: SendTransactionRequest,
@@ -1127,7 +1137,11 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Sends a native SOL or SPL token transfer from the selected Solana wallet.
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun sendSolanaTransfer(
         network: SolanaNetwork,
         asset: String,
@@ -1209,7 +1223,12 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Sends a Tron transaction from the selected Tron wallet. Tron wallets are
+     * EOAs and always execute in native mode.
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun sendTronTransaction(
         network: TronNetwork,
         to: String,
@@ -1293,7 +1312,13 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Calls a state-changing Tron contract function from the selected Tron
+     * wallet in native mode. The wallet service ABI-encodes [args];
+     * address-typed arguments accept Base58Check (`T…`) addresses.
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun callTronContract(
         network: TronNetwork,
         contractAddress: String,
@@ -1371,7 +1396,12 @@ class WalletClient private constructor(
             onPrepared = null,
         )
 
-    /** The same send, calling [onPrepared] with the transaction ID before anything is submitted. */
+    /**
+     * Calls a state-changing smart contract function through the wallet service's
+     * prepare/execute flow.
+     *
+     * This overload calls [onPrepared] with the transaction ID before anything is submitted.
+     */
     suspend fun callContract(
         network: Network,
         contractAddress: String,
