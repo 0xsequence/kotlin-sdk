@@ -188,6 +188,19 @@ class WalletTransactionTest {
                       },
                       "value": "1000",
                       "displayValue": "0.001"
+                    },
+                    {
+                      "token": {
+                        "network": "80002",
+                        "name": "No decimals",
+                        "symbol": "NODEC",
+                        "type": "ERC20",
+                        "logoURL": "https://example.com/nodec.png",
+                        "contractAddress": "0xusdc",
+                        "tokenID": "nodec"
+                      },
+                      "value": "1",
+                      "displayValue": "1"
                     }
                   ],
                   "sponsored": false,
@@ -261,7 +274,7 @@ class WalletTransactionTest {
                             mode = TransactionMode.Native,
                         ),
                 ) { feeOptions ->
-                    assertEquals(2, feeOptions.size)
+                    assertEquals(3, feeOptions.size)
                     assertEquals("POL", feeOptions[0].feeOption.token.symbol)
                     assertEquals("100", feeOptions[0].balance?.balance)
                     assertEquals("0.0000000000000001", feeOptions[0].available)
@@ -272,6 +285,10 @@ class WalletTransactionTest {
                     assertEquals("0.002", feeOptions[1].available)
                     assertEquals("2000", feeOptions[1].availableRaw)
                     assertEquals(6, feeOptions[1].decimals)
+                    // Without decimals there is nothing to format, so only the raw balance is given.
+                    assertNull(feeOptions[2].available)
+                    assertEquals("2000", feeOptions[2].availableRaw)
+                    assertNull(feeOptions[2].decimals)
                     feeOptions[1].selection
                 }
             val prepareRequest = requireNotNull(server.takeRequest())

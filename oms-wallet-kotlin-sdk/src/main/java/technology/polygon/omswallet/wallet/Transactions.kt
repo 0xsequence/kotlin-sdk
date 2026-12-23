@@ -378,10 +378,11 @@ private fun FeeToken.isNativeToken(): Boolean =
 
 private fun FeeToken.balanceDecimals(): Int? = decimals?.toInt() ?: if (isNativeToken()) 18 else null
 
-private fun String.formatTokenAmount(decimals: Int?): String =
+/** Null without [decimals]: base units must not read as a formatted amount. */
+private fun String.formatTokenAmount(decimals: Int?): String? =
     decimals?.let { scale ->
-        runCatching { formatUnits(BigInteger(this), scale) }.getOrDefault(this)
-    } ?: this
+        runCatching { formatUnits(BigInteger(this), scale) }.getOrNull()
+    }
 
 private fun List<FeeOption>.defaultSelection(): FeeOptionSelection = FeeOptionSelection(first(), 0u)
 

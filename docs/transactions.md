@@ -153,8 +153,8 @@ val txResult = omsWallet.wallet.sendTransaction(
 
 The selector receives `FeeOptionWithBalance` values. For Ethereum fees, `balance`
 contains the matching `TokenBalance` when available. For Ethereum, Solana, and Tron
-fees, `available` is formatted with the token decimals, while `availableRaw` keeps
-the raw integer value. `decimals` is exposed as `Int?`, allowing
+fees, `available` is formatted with the token decimals and is `null` when they are unknown, while
+`availableRaw` keeps the raw integer value. `decimals` is exposed as `Int?`, allowing
 `FeeOptionSelector.firstAvailable` to select the first affordable option on any
 network family. `selection` preserves the quoted option index and the API-provided
 `tokenID` when present, falling back to the token symbol. Sponsored

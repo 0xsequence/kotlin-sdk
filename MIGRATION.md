@@ -127,6 +127,8 @@ Code that matched the older errors changes:
 - An exception from a fee selector reached the caller as a request, validation or session error
   chosen by its type, or unwrapped; it is now always the `cause` of an `OMSWalletValidationException`.
   Cancellation still passes through.
+- `FeeOptionWithBalance.available` held the raw base units when the token's decimals were unknown;
+  it is now `null` then, and `availableRaw` keeps the value.
 - A wrong or used-up email code threw `RequestFailed`; it now has `CodeIncorrect` or `CodeExpired`.
 - A Keystore failure reached the caller as the platform's own exception, or as `RequestFailed` when
   signing; it is now `OMSWalletStorageException` (`StorageError`).
