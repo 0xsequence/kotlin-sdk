@@ -138,7 +138,8 @@ Tron wallet. For TRX and TRC-20 transfers, see [Tron transactions](transactions.
 
 ## Import a wallet
 
-Wallet import verifies AWS Nitro enclave attestations; see [Attestation](security.md#attestation).
+Listing, selecting, creating, claiming and importing wallets verify AWS Nitro enclave attestations;
+see [Attestation](security.md#attestation).
 
 ```kotlin
 val omsWallet =

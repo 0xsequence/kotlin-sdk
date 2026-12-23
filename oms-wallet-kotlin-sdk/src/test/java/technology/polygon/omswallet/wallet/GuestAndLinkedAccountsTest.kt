@@ -483,10 +483,51 @@ class GuestAndLinkedAccountsTest {
             client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32)))
 
             assertEquals(
-                listOf("CommitVerifier", "CompleteAuth", "GetRecipientKey", "ImportWallet"),
+                listOf("CommitVerifier", "CompleteAuth", "CreateWallet", "GetRecipientKey", "ImportWallet"),
                 checked.map { it.first.substringAfterLast('/') },
             )
             assertTrue(checked.toString(), checked.all { it.second == header })
+        }
+
+    @Test
+    fun anAnswerThatIsNotAttestedFailsTheCall() =
+        runBlocking {
+            var unproven: String? = null
+            val client =
+                client(
+                    attestationCheck = { _, _, path, _, _, _, _, _ ->
+                        if (path.substringAfterLast('/') == unproven) throw OMSWalletAttestationException(message = "unproven")
+                    },
+                )
+
+            suspend fun failsUnproven(
+                method: String,
+                call: suspend () -> Unit,
+            ) {
+                unproven = method
+                val failure = runCatching { call() }.exceptionOrNull()
+                val causes = generateSequence(failure) { it.cause }
+                assertTrue("$method: $failure", causes.any { it is OMSWalletAttestationException })
+                unproven = null
+            }
+            client.signInWithEmail("first@example.com")
+            val walletId = checkNotNull(client.activeWallet).id
+            client.startEmailLink("second@example.com")
+            val code = checkNotNull(waas.sentCodes["second@example.com"])
+
+            failsUnproven("ListWallets") { client.listWallets() }
+            failsUnproven("UseWallet") { client.useWallet(walletId) }
+            failsUnproven("CreateWallet") { client.createWallet(WalletType.Ethereum) }
+            failsUnproven("ClaimWallet") { client.claimWallet(walletId) }
+            failsUnproven("LinkAccount") { client.completeEmailLink(code) }
+            assertEquals(walletId, client.activeWallet?.id)
+
+            client.signOut()
+            client.signInAsGuest()
+            client.startEmailLink("third@example.com")
+            val upgradeCode = checkNotNull(waas.sentCodes["third@example.com"])
+            failsUnproven("LinkAndSwitchAccount") { client.completeEmailLink(upgradeCode) }
+            assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
         }
 
     @Test

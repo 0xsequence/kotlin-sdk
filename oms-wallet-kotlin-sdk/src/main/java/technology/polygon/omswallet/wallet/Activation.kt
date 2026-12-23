@@ -98,7 +98,7 @@ internal suspend fun WalletClient.listWalletsPage(
     owner: SessionOwner,
 ): Pair<List<Wallet>, String?> =
     waas
-        .signed(owner)
+        .attested(owner)
         .listWallets(ListWalletsRequest(page = cursor?.let { WaasPage(cursor = it) }))
         .toModel()
 
@@ -166,7 +166,7 @@ internal suspend fun WalletClient.requestUseWallet(
     owner: SessionOwner,
 ): Wallet =
     waas
-        .signed(owner)
+        .attested(owner)
         .useWallet(UseWalletRequest(walletId = walletId))
         .wallet
         .toModel()
@@ -176,7 +176,7 @@ internal suspend fun WalletClient.requestClaimWallet(
     owner: SessionOwner,
 ): Wallet =
     outcomeUnconfirmedOnPreconditionFailed("claimed") {
-        waas.signed(owner).claimWallet(ClaimWalletRequest(walletId = walletId))
+        waas.attested(owner).claimWallet(ClaimWalletRequest(walletId = walletId))
     }.wallet
         .toModel()
 
@@ -187,7 +187,7 @@ internal suspend fun WalletClient.requestCreateWallet(
 ): Wallet =
     outcomeUnconfirmedOnPreconditionFailed("created") {
         waas
-            .signed(owner)
+            .attested(owner)
             .createWallet(CreateWalletRequest(networkFamily = walletType.toNetworkFamily(), reference = reference))
     }.wallet
         .toModel()

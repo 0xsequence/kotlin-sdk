@@ -152,7 +152,8 @@ what to do. The three to handle first:
 ## Security
 
 - Wallet API requests are signed with a non-extractable P-256 key in the Android Keystore.
-- Sign-in, account linking and wallet import verify an AWS Nitro enclave attestation.
+- Sign-in, account linking, wallet listing, selection, creation, claim and import verify an AWS
+  Nitro enclave attestation.
 - Session restore does not store private signing material.
 - Publishable keys are public identifiers. Never put a secret key (`sk_`) in an app.
 - Details: [Security model](docs/security.md). To report a vulnerability, see

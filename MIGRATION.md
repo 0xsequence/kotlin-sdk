@@ -8,7 +8,8 @@ versions of `io.github.0xsequence:oms-wallet-kotlin-sdk`.
 ### Requires WaaS v1.3.0
 
 The SDK trusts only the WaaS v1.3.0 enclave measurements (PCR0) for Staging and Production, and
-sign-in and wallet import require `Sequence/2` attestations, which earlier releases do not emit.
+sign-in, account linking, listing, selecting, creating, claiming and importing wallets require
+`Sequence/2` attestations, which earlier releases do not emit.
 Against an older WaaS release they fail with `OMS_ATTESTATION_VERIFICATION_FAILED`. Upgrade once
 v1.3.0 runs in the environment you use. Support for WaaS releases without `GetCredential` was
 removed.

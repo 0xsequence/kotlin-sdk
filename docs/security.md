@@ -6,21 +6,22 @@ session metadata store can restore wallet and session state, but it cannot autho
 ## Attestation
 
 Sign-in (`CommitVerifier` and `CompleteAuth`, including guest sign-in), account linking
-(`startEmailLink`, `completeEmailLink`, `linkOidcIdToken`, and the redirect link), and wallet import
+(`startEmailLink`, `completeEmailLink`, `linkOidcIdToken`, and the redirect link), listing, selecting,
+creating and claiming wallets, and wallet import
 verify the AWS Nitro enclave attestation that the wallet API attaches to each response (`X-Attestation-Document`). Its user data is
 `Sequence/<version>:<base64 SHA-256>` over the method, path, request body, and response body; version 2
 also covers the exact `OMS-Wallet-Signature` header the SDK sent (or an empty line when there is none),
-so a relay cannot re-sign a sign-in with its own credential unnoticed. Sign-in, linking, and wallet
-import require version 2; sign-in fails with `OMSWalletAttestationException` before the SDK submits any OTP
+so a relay cannot re-sign a sign-in with its own credential unnoticed. All of these
+require version 2; sign-in fails with `OMSWalletAttestationException` before the SDK submits any OTP
 or token.
 
-Sign-in, linking and wallet import accept only AWS Nitro enclave measurements managed by each OMS
+These calls accept only AWS Nitro enclave measurements managed by each OMS
 environment. Development uses Nitro debug mode, whose all-zero PCR0 does not identify a specific
 enclave image; use only disposable test keys there. Staging and Production accept only the release
 measurements shipped by the SDK.
 
 The SDK requires wallet service v1.3.0 or later: it trusts only the v1.3.0 enclave measurements (PCR0)
-for Staging and Production, and sign-in and wallet import require `Sequence/2` attestations.
+for Staging and Production, and the attested calls require `Sequence/2` attestations.
 
 ## Attestation policy
 
