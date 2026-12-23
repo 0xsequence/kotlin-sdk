@@ -25,11 +25,17 @@ internal fun withUnauthorizedHint(
 internal fun unreadableResponseMessage(status: Int): String =
     "Unreadable response from the wallet service (HTTP $status). If this repeats, check the publishable key."
 
-/** An attestation failure for a non-2xx response that carried no attestation document. */
-internal fun OMSWalletAttestationException.withHttpStatus(status: Int): OMSWalletAttestationException {
-    val hint =
-        if (status == 401 || status == 403) UNAUTHORIZED_HINT else "The request failed before it reached the wallet service."
-    return OMSWalletAttestationException(message = "$message (HTTP $status). $hint", cause = this)
+/**
+ * A non-2xx answer to an attested call that carried no attestation document, such as a gateway's while
+ * the service is down. Its body is not WaaS's, so only the status is reported.
+ */
+internal fun unattestedHttpFailure(status: Int): OMSWalletRequestException {
+    val message = "The request to the wallet service failed (HTTP $status)."
+    return OMSWalletRequestException(
+        status = status,
+        retryable = status == 429 || status >= 500,
+        message = if (status == 401 || status == 403) "$message $UNAUTHORIZED_HINT" else message,
+    )
 }
 
 /**
@@ -447,21 +453,24 @@ private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMS
 
 /**
  * Whether WaaS may have acted on the request that failed with this: the request may have left, and
- * what came back is no refusal by WaaS. There is no answer, a 5xx, or an answer that is unreadable or
- * not proven to be WaaS's.
+ * what came back is no refusal. There is no answer, a 5xx, or an answer that is unreadable or not
+ * proven to be WaaS's.
  */
 internal fun Throwable.leavesOutcomeUnknown(): Boolean {
     val causes = generateSequence(this) { it.cause }
     if (causes.any { it is SignedRequestNotSentException || it is SessionChangedException }) return false
     if (causes.any { cause -> cause.suppressed.any { it is RequestNeverSent } }) return false
     if (this is WebRpcError) return code < 0 || status >= 500
+    // An HTTP failure without an attestation: below 500 the request was turned away.
+    val httpStatus = ((this as? WebRpcTransportException)?.cause as? OMSWalletRequestException)?.status
+    if (httpStatus != null) return httpStatus >= 500
     // The transport raises a session error for a credential WaaS refused.
     return (this as? WebRpcTransportException)?.cause !is OMSWalletSessionException
 }
 
 /**
  * Runs [request], which creates a wallet or grants access to one, so must not be repeated blindly.
- * Once it may have left, any failure but a refusal by WaaS fails as
+ * Once it may have left, any failure but a refusal or a failed attestation fails as
  * [OMSWalletErrorCode.WalletOutcomeUnconfirmed] with [message], which says how to find out.
  * `PreconditionFailed` (7206) is no refusal: WaaS stores a wallet before it grants the caller access
  * to it, and that grant can fail with 7206.
@@ -475,6 +484,7 @@ internal suspend fun <T> unconfirmedUnlessRefused(
     } catch (throwable: CancellationException) {
         throw throwable
     } catch (throwable: Throwable) {
+        if ((throwable as? WebRpcTransportException)?.cause is OMSWalletAttestationException) throw throwable
         val answer = throwable as? WebRpcError
         if (answer?.errorKind != ErrorKind.PRECONDITION_FAILED && !throwable.leavesOutcomeUnknown()) throw throwable
         val transport = throwable as? WebRpcTransportException
@@ -623,7 +633,7 @@ private fun OMSWalletException.withOperation(operation: OMSWalletOperation): OMS
 
 /**
  * SDK failures raised inside a WaaS transport, which the generated client wraps in
- * [WebRpcTransportException]: attestation failures, the session-expired error raised when WaaS
+ * [WebRpcTransportException]: attestation failures, unattested HTTP failures, the session-expired error raised when WaaS
  * rejects the active session's credential (7202 KeyNotFound or 7203 KeyExpired), and whatever the
  * SDK itself failed with before the request was sent.
  */
@@ -631,6 +641,7 @@ private fun WebRpcTransportException.sdkFailure(operation: OMSWalletOperation): 
     val unsent = (cause as? SignedRequestNotSentException)?.cause
     val failure =
         (cause as? OMSWalletAttestationException)
+            ?: (cause as? OMSWalletRequestException)
             ?: (cause as? OMSWalletSessionException)?.takeIf { it.code == OMSWalletErrorCode.SessionExpired }
             ?: unsent?.takeIf { it is OMSWalletException || it is SessionChangedException }
     return failure?.toOMSWalletException(operation)

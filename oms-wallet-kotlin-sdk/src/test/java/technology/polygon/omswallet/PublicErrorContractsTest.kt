@@ -118,33 +118,66 @@ class PublicErrorContractsTest {
         }
 
     @Test
-    fun aRefusedResponseWithoutAnAttestationDocumentReportsItsHttpStatus() =
+    fun aServerThatIsDownIsARequestFailureNotAnAttestationFailure() =
         runBlocking {
             val hint =
                 "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
-            val cases =
-                listOf(
-                    401 to " (HTTP 401). $hint",
-                    403 to " (HTTP 403). $hint",
-                    502 to " (HTTP 502). The request failed before it reached the wallet service.",
-                )
+            // Without a document the body is not WaaS's: its error code is neither mapped nor shown.
+            val body = """{"error":"AccountNotFound","code":7301,"msg":"unproven","status":404}"""
 
-            cases.forEach { (status, suffix) ->
+            suspend fun failureOf(
+                status: Int,
+                call: suspend (OMSWallet) -> Any?,
+            ): SerializedError {
                 server.enqueue(
                     MockResponse
                         .Builder()
                         .code(status)
-                        .body("{}")
+                        .body(body)
                         .build(),
                 )
                 val client = createOmsClientWithSession(walletImportTrustedPcr0s = setOf("a".repeat(96)))
+                return publicError { call(client) }
+            }
 
-                val failure =
-                    publicError { client.wallet.getWalletImportRecipientKey(WalletImportCipherSuite.P256Sha256Aes256Gcm) }
+            fun requestFailure(
+                operation: String,
+                status: Int,
+                retryable: Boolean,
+            ) = error(
+                name = "OMSWalletRequestException",
+                code = "OMS_REQUEST_FAILED",
+                operation = operation,
+                message =
+                    "The request to the wallet service failed (HTTP $status)." +
+                        if (status == 401 || status == 403) " $hint" else "",
+                status = status,
+                retryable = retryable,
+            )
 
-                assertEquals("OMS_ATTESTATION_VERIFICATION_FAILED", failure.code)
-                assertEquals("WaaS response is missing its attestation document$suffix", failure.message)
-                assertEquals(false, failure.retryable)
+            for ((status, retryable) in listOf(401 to false, 403 to false, 429 to true, 502 to true)) {
+                assertEquals(
+                    requestFailure("wallet.listWallets", status, retryable),
+                    failureOf(status) { it.wallet.listWallets() },
+                )
+            }
+            assertEquals(
+                requestFailure("wallet.startEmailAuth", 502, retryable = true),
+                failureOf(502) { it.wallet.startEmailAuth("user@example.com") },
+            )
+            assertEquals(
+                requestFailure("wallet.createWallet", 401, retryable = false),
+                failureOf(401) { it.wallet.createWallet() },
+            )
+
+            val lostCreate = failureOf(502) { it.wallet.createWallet() }
+            assertEquals("OMS_WALLET_OUTCOME_UNCONFIRMED", lostCreate.code)
+            assertEquals(502, lostCreate.status)
+            assertEquals(false, lostCreate.retryable)
+
+            // An answer that claims success has to prove it is WaaS's.
+            for (call in listOf<suspend (OMSWallet) -> Any?>({ it.wallet.listWallets() }, { it.wallet.createWallet() })) {
+                assertEquals("OMS_ATTESTATION_VERIFICATION_FAILED", failureOf(200, call).code)
             }
         }
 

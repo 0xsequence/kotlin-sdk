@@ -20,10 +20,10 @@ import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.SessionOwner
 import technology.polygon.omswallet.session.offCallerThread
+import technology.polygon.omswallet.unattestedHttpFailure
 import technology.polygon.omswallet.wallet.AttestationEndorsement
 import technology.polygon.omswallet.wallet.WaasAttestationCheck
 import technology.polygon.omswallet.wallet.WalletImportBase64
-import technology.polygon.omswallet.withHttpStatus
 import java.security.SecureRandom
 
 /** How many times a signed request is re-signed after WaaS answers 412, 7206 PreconditionFailed. */
@@ -182,7 +182,7 @@ internal class WaasTransport(
                                 }
                             } catch (exception: OMSWalletAttestationException) {
                                 if (document != null || response.statusCode in 200..299) throw exception
-                                throw exception.withHttpStatus(response.statusCode)
+                                throw unattestedHttpFailure(response.statusCode)
                             }
                         }
                         SignedResponse(authorization, response.statusCode, response.body)

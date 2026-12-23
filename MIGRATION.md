@@ -52,8 +52,9 @@ val label =
 
 `createWallet`, `claimWallet`, wallet import and `authorizeRemoteAccess` fail with the new
 `OMS_WALLET_OUTCOME_UNCONFIRMED`, not retryable, when the request may have left and WaaS did not
-refuse it: a timeout, a lost connection, a 5xx, an unreadable or unattested answer, or
-`PreconditionFailed` (7206). Call `listWallets` (or sign in again) before trying again, or
+refuse it: a timeout, a lost connection, a 5xx, an unreadable answer, or
+`PreconditionFailed` (7206). An answer that fails attestation verification keeps
+`OMS_ATTESTATION_VERIFICATION_FAILED`. Call `listWallets` (or sign in again) before trying again, or
 `listAccess` and revoke the entry you do not recognise.
 
 Create, claim and import are no longer resent when WaaS answers 7206, because WaaS may already have
@@ -61,6 +62,10 @@ stored the wallet. A 7206 on any other request that remains after the SDK's rese
 `retryable = true`, and resends wait 100 and 200 ms.
 
 The SDK does not follow HTTP redirects, also with your own `OkHttpClient`.
+
+On calls that verify an attestation, a non-2xx answer without an attestation document, such as a
+gateway's while the service is down, is `OMS_REQUEST_FAILED` with the HTTP status, not
+`OMS_ATTESTATION_VERIFICATION_FAILED`.
 
 ### Reserved messages and calls to the own wallet
 
