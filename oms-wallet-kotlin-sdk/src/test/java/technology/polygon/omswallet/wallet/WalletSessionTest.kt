@@ -38,6 +38,8 @@ import technology.polygon.omswallet.storage.PersistedSessionRecord
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.io.IOException
 import java.math.BigInteger
+import java.security.GeneralSecurityException
+import java.security.KeyStoreException
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -1996,6 +1998,46 @@ class WalletSessionTest {
         }
 
     @Test
+    fun aKeyThatCannotBeCreatedReadOrUsedIsAStorageError() =
+        runBlocking {
+            val snapshot = expiringSnapshot(expiresAt = "2099-01-01T00:00:00Z")
+
+            fun client(
+                store: InMemorySessionStore,
+                signer: FailingKeySigner,
+            ) = WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                sessionStore = store,
+                credentialSigner = signer,
+                credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            )
+
+            fun assertStorageError(result: Result<*>) {
+                val error = result.exceptionOrNull()
+                assertTrue("got $error", error is OMSWalletStorageException)
+                assertTrue("got $error", generateSequence(error) { it.cause }.any { it is GeneralSecurityException })
+                assertEquals(0, server.requestCount)
+            }
+
+            val creating = FailingKeySigner().apply { failing = "create" }
+            val signedOut = client(InMemorySessionStore(), creating)
+            assertStorageError(runCatching { signedOut.startEmailAuth("user@example.com") })
+
+            val signer = FailingKeySigner()
+            val signedIn = client(InMemorySessionStore(snapshot), signer)
+            signedIn.restoreSession(snapshot)
+            for (step in listOf("read", "sign")) {
+                signer.failing = step
+                assertStorageError(runCatching { signedIn.signMessage(network = Network.AMOY, message = "hello") })
+                assertEquals(snapshot, signedIn.snapshotSession())
+            }
+        }
+
+    @Test
     fun aNonceThatCannotBeStoredIsAStorageErrorForEveryCall() =
         runBlocking {
             val snapshot = expiringSnapshot(expiresAt = "2099-01-01T00:00:00Z")
@@ -3032,6 +3074,31 @@ private class NonceFailingCredentialSigner : TrackingCredentialSigner() {
     override fun nextNonce(): String {
         check(!failNonce) { "Unable to persist OMS Wallet credential nonce" }
         return super.nextNonce()
+    }
+}
+
+/** Fails to create, read or use its key, as [failing] names, the way Android Keystore does. */
+private class FailingKeySigner : TrackingCredentialSigner() {
+    @Volatile
+    var failing: String? = null
+
+    private fun failAt(step: String) {
+        if (failing == step) throw KeyStoreException("keystore unavailable")
+    }
+
+    override fun credentialId(): String {
+        failAt("create")
+        return super.credentialId()
+    }
+
+    override fun existingCredentialId(): String? {
+        failAt("read")
+        return super.existingCredentialId()
+    }
+
+    override fun sign(preimage: String): String {
+        failAt("sign")
+        return super.sign(preimage)
     }
 }
 

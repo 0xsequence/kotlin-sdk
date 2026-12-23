@@ -196,6 +196,7 @@ class WalletClient private constructor(
         ): WalletClient {
             val attestation = attestationCheck ?: walletImportTrustedPcr0s?.let(::EnclaveAttestationCheck)
             val attestationPolicy = (attestation as? EnclaveAttestationCheck)?.policy ?: OMSWalletAttestationPolicy.Pinned
+            val guestKey = guestCredentialSigner?.let(::StorageErrorCredentialSigner)
             val createRuntime = {
                 WalletScopeRuntime(
                     publishableKey = publishableKey,
@@ -203,12 +204,12 @@ class WalletClient private constructor(
                         SessionHolder(
                             sessionStore = sessionStore,
                             oidcRedirectAuthStore = oidcRedirectAuthStore,
-                            sessionKey = credentialSigner ?: MissingCredentialSigner,
-                            guestKey = guestCredentialSigner,
+                            sessionKey = credentialSigner?.let(::StorageErrorCredentialSigner) ?: MissingCredentialSigner,
+                            guestKey = guestKey,
                             dispatcher = sessionChangeDispatcher,
                         ),
                     oidcRedirectAuthStore = oidcRedirectAuthStore,
-                    guestKey = guestCredentialSigner,
+                    guestKey = guestKey,
                     guestAccountStore = guestAccountStore,
                     sessionExpiryScheduler = sessionExpiryScheduler,
                     sessionChangeDispatcher = sessionChangeDispatcher,
@@ -415,7 +416,7 @@ class WalletClient private constructor(
         loginHint: String? = null,
     ): StartOidcRedirectAuthResult =
         startOidcRedirectAuth(
-            redirect = resolveOidcRedirect(provider, omsRelayReturnUri),
+            redirect = { resolveOidcRedirect(provider, omsRelayReturnUri) },
             walletType = walletType,
             walletSelection = walletSelection,
             sessionLifetimeSeconds = sessionLifetimeSeconds,
@@ -438,7 +439,7 @@ class WalletClient private constructor(
         authorizeParams: Map<String, String> = emptyMap(),
     ): StartOidcRedirectAuthResult =
         startOidcRedirectAuth(
-            redirect = resolveOidcRedirect(provider),
+            redirect = { resolveOidcRedirect(provider) },
             walletType = walletType,
             walletSelection = walletSelection,
             sessionLifetimeSeconds = sessionLifetimeSeconds,
@@ -447,7 +448,7 @@ class WalletClient private constructor(
         )
 
     private suspend fun startOidcRedirectAuth(
-        redirect: ResolvedOidcRedirect,
+        redirect: () -> ResolvedOidcRedirect,
         walletType: WalletType,
         walletSelection: WalletSelectionBehavior?,
         sessionLifetimeSeconds: Long?,
@@ -470,12 +471,13 @@ class WalletClient private constructor(
                 sessionLifetimeSeconds?.also {
                     requireWaasSessionLifetimeSeconds(it)
                 }
+            val resolved = redirect()
             val signingIn = beginSignIn(KeySlot.Session)
             endingSignInOnFailure(signingIn.login) {
                 val started =
                     startRedirect(
                         store = redirectAuthStore,
-                        redirect = redirect,
+                        redirect = resolved,
                         owner = signingIn,
                         walletType = walletType,
                         walletSelection = walletSelection,

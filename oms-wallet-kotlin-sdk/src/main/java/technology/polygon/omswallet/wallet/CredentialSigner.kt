@@ -6,6 +6,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import technology.polygon.omswallet.OMSWalletStorageException
 
 @Serializable(with = WalletSigningAlgorithmSerializer::class)
 internal enum class WalletSigningAlgorithm(
@@ -55,6 +56,42 @@ internal interface CredentialSigner {
      */
     fun clearIfCredentialId(credentialId: String) {
         if (existingCredentialId()?.equals(credentialId, ignoreCase = true) == true) clear()
+    }
+}
+
+/** Reports every failure to create, read, use or delete the key of [signer] as the storage error. */
+internal class StorageErrorCredentialSigner(
+    private val signer: CredentialSigner,
+) : CredentialSigner {
+    override val signingAlgorithm: WalletSigningAlgorithm get() = signer.signingAlgorithm
+
+    override fun credentialId(): String = stored("Failed to create the wallet signing key") { signer.credentialId() }
+
+    override fun existingCredentialId(): String? = stored(READ_FAILED) { signer.existingCredentialId() }
+
+    override fun nextNonce(): String = stored("Failed to persist the request nonce") { signer.nextNonce() }
+
+    override fun sign(preimage: String): String = stored("Failed to sign with the wallet signing key") { signer.sign(preimage) }
+
+    override fun hasCredential(): Boolean = stored(READ_FAILED) { signer.hasCredential() }
+
+    override fun clear() = stored(DELETE_FAILED) { signer.clear() }
+
+    override fun clearIfCredentialId(credentialId: String) = stored(DELETE_FAILED) { signer.clearIfCredentialId(credentialId) }
+
+    private inline fun <T> stored(
+        message: String,
+        use: () -> T,
+    ): T =
+        try {
+            use()
+        } catch (throwable: Exception) {
+            throw OMSWalletStorageException(message = message, cause = throwable)
+        }
+
+    private companion object {
+        const val READ_FAILED = "Failed to read the wallet signing key"
+        const val DELETE_FAILED = "Failed to delete the wallet signing key"
     }
 }
 

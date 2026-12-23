@@ -25,6 +25,7 @@ import technology.polygon.omswallet.OMSWalletOAuth2SessionAuth
 import technology.polygon.omswallet.OMSWalletOidcSessionAuthFlow
 import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.OMSWalletStorageException
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.internal.generated.waas.AuthMode
 import technology.polygon.omswallet.internal.generated.waas.CommitVerifierRequest
 import technology.polygon.omswallet.internal.generated.waas.CompleteAuthRequest
@@ -304,6 +305,44 @@ class WalletOidcRedirectAuthTest {
             assertEquals(OMSWalletErrorCode.ValidationError, error.code)
             assertEquals("wallet.startOidcRedirectAuth", error.operation?.id)
             assertEquals("sessionLifetimeSeconds must be an integer between 1 and 15552000", error.message)
+            assertEquals(0, server.requestCount)
+            assertNull(redirectStore.pending)
+        }
+
+    @Test
+    fun startOidcRedirectAuthRefusesABlankRedirectUriBeforeRequest() =
+        runBlocking {
+            val redirectStore = InMemoryOidcRedirectAuthStore()
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(),
+                    oidcRedirectAuthStore = redirectStore,
+                    credentialSigner = TrackingCredentialSigner(),
+                )
+            val provider =
+                CustomOidcProviderConfig(
+                    issuer = "https://issuer.example",
+                    clientId = "client-123",
+                    authorizationUrl = "https://issuer.example/oauth/authorize",
+                    providerRedirectUri = " ",
+                )
+
+            val errors =
+                listOf(
+                    runCatching {
+                        client.startOidcRedirectAuth(provider = OmsRelayOidcProviders.google, omsRelayReturnUri = " ")
+                    },
+                    runCatching { client.startOidcRedirectAuth(provider = provider) },
+                ).map { it.exceptionOrNull() }
+
+            for (error in errors) {
+                assertTrue("got $error", error is OMSWalletValidationException)
+                assertEquals("wallet.startOidcRedirectAuth", (error as OMSWalletValidationException).operation?.id)
+            }
             assertEquals(0, server.requestCount)
             assertNull(redirectStore.pending)
         }

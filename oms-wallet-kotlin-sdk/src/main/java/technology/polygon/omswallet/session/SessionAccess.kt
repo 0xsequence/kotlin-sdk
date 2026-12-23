@@ -175,13 +175,8 @@ internal fun WalletClient.authorizeSignedRequest(
         }
     val header =
         runCatching {
-            // The nonce is stored before it is used; a failed write is the device's storage, not the session.
-            val nonce =
-                try {
-                    key.nextNonce()
-                } catch (throwable: Exception) {
-                    throw OMSWalletStorageException(message = "Failed to persist the request nonce", cause = throwable)
-                }
+            // The nonce is stored before it is used.
+            val nonce = key.nextNonce()
             val preimage =
                 WalletRequestSigner.buildWalletRequestPreimage(
                     endpoint = endpoint,

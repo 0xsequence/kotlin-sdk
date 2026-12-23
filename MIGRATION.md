@@ -128,6 +128,10 @@ Code that matched the older errors changes:
   chosen by its type, or unwrapped; it is now always the `cause` of an `OMSWalletValidationException`.
   Cancellation still passes through.
 - A wrong or used-up email code threw `RequestFailed`; it now has `CodeIncorrect` or `CodeExpired`.
+- A Keystore failure reached the caller as the platform's own exception, or as `RequestFailed` when
+  signing; it is now `OMSWalletStorageException` (`StorageError`).
+- A blank redirect URI passed to `startOidcRedirectAuth` threw `IllegalArgumentException`; it now
+  throws `OMSWalletValidationException`.
 - A provider callback with `access_denied` or `user_cancelled_authorize` threw
   `OMSWalletValidationException`; it now throws `OMSWalletRequestException` with `SignInCancelled`.
 - `indexer.getBalances`, `getTransactionHistory` and the EVM signature checks refuse a

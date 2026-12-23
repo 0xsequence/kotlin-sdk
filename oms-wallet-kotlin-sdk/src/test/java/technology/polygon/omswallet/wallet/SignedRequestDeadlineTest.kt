@@ -18,6 +18,7 @@ import org.junit.Test
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletRequestException
+import technology.polygon.omswallet.OMSWalletStorageException
 import technology.polygon.omswallet.OMSWalletTransactionException
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletType
@@ -43,7 +44,7 @@ class SignedRequestDeadlineTest {
     }
 
     @Test
-    fun executeThatFailsToSignIsARequestFailureNotAnUnconfirmedExecution() =
+    fun executeThatFailsToSignIsAStorageErrorNotAnUnconfirmedExecution() =
         runBlocking {
             server.enqueueJson(SPONSORED_PREPARE)
             // Prepare signs once; the Execute signature fails before its request is sent.
@@ -51,8 +52,8 @@ class SignedRequestDeadlineTest {
 
             val error = runCatching { client.sendTransaction(Network.POLYGON, TRANSFER) }.exceptionOrNull()
 
-            assertTrue("got $error", error is OMSWalletRequestException)
-            assertEquals(OMSWalletErrorCode.RequestFailed, (error as OMSWalletRequestException).code)
+            assertTrue("got $error", error is OMSWalletStorageException)
+            assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
             assertEquals(1, server.requestCount)
         }
 
