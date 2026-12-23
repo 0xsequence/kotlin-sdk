@@ -36,6 +36,9 @@ limit, `authorizeRemoteAccess` throws `OMSWalletRequestException` (`OMS_REQUEST_
 `retryable = false`) with `upstreamError.name = "SessionCapExceeded"` and `upstreamError.code = "7208"`.
 Revoke an existing remote session with `revokeAccess` (find it with `listAccess`) and authorize again.
 
+When `authorizeRemoteAccess` fails with `OMS_WALLET_OUTCOME_UNCONFIRMED`, the access may have been
+authorized: call `listAccess` and revoke the entry you do not recognise before authorizing again.
+
 ```kotlin
 val credentialId = "remote-credential-id"
 val metadata = omsWallet.wallet.inspectRemoteCredential(credentialId)

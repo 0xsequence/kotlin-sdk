@@ -48,13 +48,19 @@ val label =
   SDK version does not know are read as `Unknown` instead of failing the whole read, and cannot be
   passed to `authorizeRemoteAccess`. Exhaustive `when` expressions need the new branches.
 
-### Wallet creation is not resent on `PreconditionFailed`
+### Unconfirmed wallet and access writes
 
-`createWallet`, `claimWallet` and wallet import are no longer resent when WaaS answers
-`PreconditionFailed` (7206), because WaaS may already have stored the wallet. They fail with the new
-`OMS_WALLET_OUTCOME_UNCONFIRMED`; call `listWallets` before trying again. A 7206 on any other
-request that remains after the SDK's resends is now `retryable = true`, and resends wait 100 and
-200 ms.
+`createWallet`, `claimWallet`, wallet import and `authorizeRemoteAccess` fail with the new
+`OMS_WALLET_OUTCOME_UNCONFIRMED`, not retryable, when the request may have left and WaaS did not
+refuse it: a timeout, a lost connection, a 5xx, an unreadable or unattested answer, or
+`PreconditionFailed` (7206). Call `listWallets` (or sign in again) before trying again, or
+`listAccess` and revoke the entry you do not recognise.
+
+Create, claim and import are no longer resent when WaaS answers 7206, because WaaS may already have
+stored the wallet. A 7206 on any other request that remains after the SDK's resends is now
+`retryable = true`, and resends wait 100 and 200 ms.
+
+The SDK does not follow HTTP redirects, also with your own `OkHttpClient`.
 
 ### Execute is resent with the same `txnId`
 

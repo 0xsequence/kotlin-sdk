@@ -6,7 +6,6 @@ import technology.polygon.omswallet.OMSWalletOperation
 import technology.polygon.omswallet.OMSWalletResponseException
 import technology.polygon.omswallet.OMSWalletSelectionException
 import technology.polygon.omswallet.OMSWalletStorageException
-import technology.polygon.omswallet.asWalletOutcomeUnconfirmed
 import technology.polygon.omswallet.auth.completeAuth
 import technology.polygon.omswallet.internal.generated.waas.ClaimWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.CreateWalletRequest
@@ -17,7 +16,6 @@ import technology.polygon.omswallet.internal.generated.waas.KeyFormat
 import technology.polygon.omswallet.internal.generated.waas.ListWalletsRequest
 import technology.polygon.omswallet.internal.generated.waas.TransportPurpose
 import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
-import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.models.EncryptedWalletImportKeyMaterial
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletImportCipherSuite
@@ -33,6 +31,7 @@ import technology.polygon.omswallet.session.requireWalletSelectionOrActiveSessio
 import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
 import technology.polygon.omswallet.session.settleExpiry
 import technology.polygon.omswallet.session.walletId
+import technology.polygon.omswallet.unconfirmedUnlessRefused
 import technology.polygon.omswallet.waas.WalletAuthCompletion
 import technology.polygon.omswallet.waas.toModel
 import technology.polygon.omswallet.waas.toNetworkFamily
@@ -127,39 +126,32 @@ internal suspend fun WalletClient.requestImportWallet(
     WalletImportCrypto.validateReference(reference)
     WalletImportBase64.decodeCanonical(keyMaterial.encapsulatedKey, "keyMaterial.encapsulatedKey")
     WalletImportBase64.decodeCanonical(keyMaterial.ciphertext, "keyMaterial.ciphertext")
-    val wallet =
-        outcomeUnconfirmedOnPreconditionFailed("imported") {
-            waas.attested(owner).importWallet(
-                ImportWalletRequest(
-                    networkFamily = walletType.toNetworkFamily(),
-                    format = KeyFormat.PrivateKey,
-                    keyMaterial =
-                        HPKEPayload(
-                            keyId = keyMaterial.keyId,
-                            suite = keyMaterial.cipherSuite.toWaas(),
-                            encapsulatedKey = keyMaterial.encapsulatedKey,
-                            ciphertext = keyMaterial.ciphertext,
-                        ),
-                    reference = reference,
+    val request =
+        ImportWalletRequest(
+            networkFamily = walletType.toNetworkFamily(),
+            format = KeyFormat.PrivateKey,
+            keyMaterial =
+                HPKEPayload(
+                    keyId = keyMaterial.keyId,
+                    suite = keyMaterial.cipherSuite.toWaas(),
+                    encapsulatedKey = keyMaterial.encapsulatedKey,
+                    ciphertext = keyMaterial.ciphertext,
                 ),
-            )
-        }.wallet
-            .toModel()
-    if (wallet.type != walletType) {
-        throw OMSWalletResponseException(message = "Imported wallet network family does not match the request")
+            reference = reference,
+        )
+    val client = waas.attested(owner)
+    return unconfirmedUnlessRefused(walletMayExist("imported")) {
+        val wallet = client.importWallet(request).wallet.toModel()
+        if (wallet.type != walletType) {
+            throw OMSWalletResponseException(message = "Imported wallet network family does not match the request")
+        }
+        wallet
     }
-    return wallet
 }
 
-private suspend fun <T> outcomeUnconfirmedOnPreconditionFailed(
-    action: String,
-    request: suspend () -> T,
-): T =
-    try {
-        request()
-    } catch (throwable: WebRpcError) {
-        throw throwable.asWalletOutcomeUnconfirmed(action)
-    }
+private fun walletMayExist(done: String): String =
+    "WaaS may have $done the wallet. Before trying again, list the wallets with listWallets, " +
+        "or sign in again if this was a sign-in."
 
 internal suspend fun WalletClient.requestUseWallet(
     walletId: String,
@@ -174,23 +166,24 @@ internal suspend fun WalletClient.requestUseWallet(
 internal suspend fun WalletClient.requestClaimWallet(
     walletId: String,
     owner: SessionOwner,
-): Wallet =
-    outcomeUnconfirmedOnPreconditionFailed("claimed") {
-        waas.attested(owner).claimWallet(ClaimWalletRequest(walletId = walletId))
-    }.wallet
-        .toModel()
+): Wallet {
+    val client = waas.attested(owner)
+    return unconfirmedUnlessRefused(walletMayExist("claimed")) {
+        client.claimWallet(ClaimWalletRequest(walletId = walletId)).wallet.toModel()
+    }
+}
 
 internal suspend fun WalletClient.requestCreateWallet(
     walletType: WalletType,
     reference: String?,
     owner: SessionOwner,
-): Wallet =
-    outcomeUnconfirmedOnPreconditionFailed("created") {
-        waas
-            .attested(owner)
-            .createWallet(CreateWalletRequest(networkFamily = walletType.toNetworkFamily(), reference = reference))
-    }.wallet
-        .toModel()
+): Wallet {
+    val client = waas.attested(owner)
+    val request = CreateWalletRequest(networkFamily = walletType.toNetworkFamily(), reference = reference)
+    return unconfirmedUnlessRefused(walletMayExist("created")) {
+        client.createWallet(request).wallet.toModel()
+    }
+}
 
 internal fun WalletClient.persistSelectedWallet(
     login: Login,

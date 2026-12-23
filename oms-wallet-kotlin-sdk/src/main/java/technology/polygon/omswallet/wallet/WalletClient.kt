@@ -127,6 +127,7 @@ import technology.polygon.omswallet.session.walletAddress
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.toOMSWalletException
+import technology.polygon.omswallet.unconfirmedUnlessRefused
 import technology.polygon.omswallet.waas.PreparedWalletTransaction
 import technology.polygon.omswallet.waas.WaasTransport
 import technology.polygon.omswallet.waas.deviceCommitRequest
@@ -1241,19 +1242,23 @@ class WalletClient private constructor(
         val operation = OMSWalletOperation.WalletAuthorizeRemoteAccess
         return onActiveWallet(operation, WalletType.Ethereum) { activeSession ->
             require(grants.isNotEmpty()) { "At least one grant is required" }
+            val request =
+                AuthorizeRemoteAccessRequest(
+                    credentialId = credentialId,
+                    walletId = activeSession.walletId,
+                    grants = Grants(entries = grants.mapIndexed { index, grant -> grant.toWaas(index) }),
+                    expiry = expiresAt,
+                    chainId = network.id.toString(),
+                    sessionId = sessionId,
+                )
+            val client = waas.signed(activeSession)
             val response =
-                waas
-                    .signed(activeSession)
-                    .authorizeRemoteAccess(
-                        AuthorizeRemoteAccessRequest(
-                            credentialId = credentialId,
-                            walletId = activeSession.walletId,
-                            grants = Grants(entries = grants.mapIndexed { index, grant -> grant.toWaas(index) }),
-                            expiry = expiresAt,
-                            chainId = network.id.toString(),
-                            sessionId = sessionId,
-                        ),
-                    )
+                unconfirmedUnlessRefused(
+                    "WaaS may have authorized the access. Before trying again, call listAccess " +
+                        "and revoke the entry you do not recognise.",
+                ) {
+                    client.authorizeRemoteAccess(request)
+                }
             val result =
                 AuthorizedRemoteAccess(
                     walletId = activeSession.walletId,

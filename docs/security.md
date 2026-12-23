@@ -2,6 +2,8 @@
 
 Wallet API requests are signed with a non-extractable P-256 credential in the Android Keystore. The
 session metadata store can restore wallet and session state, but it cannot authorize requests.
+The SDK does not follow HTTP redirects, so signed headers go only to the address they were signed
+for.
 
 ## Attestation
 

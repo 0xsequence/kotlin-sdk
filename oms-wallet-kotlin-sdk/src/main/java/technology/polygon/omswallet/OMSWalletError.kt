@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import technology.polygon.omswallet.internal.generated.waas.ErrorKind
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
 import technology.polygon.omswallet.internal.generated.waas.WebRpcTransportException
+import technology.polygon.omswallet.network.RequestNeverSent
 import technology.polygon.omswallet.session.SessionChangedException
 import technology.polygon.omswallet.waas.SignedRequestNotSentException
 
@@ -71,9 +72,9 @@ enum class OMSWalletErrorCode(
     WalletAddressAlreadyImported("OMS_WALLET_ADDRESS_ALREADY_IMPORTED"),
 
     /**
-     * The wallet service answered `PreconditionFailed` (7206) to a wallet create, claim or import. It stores the
-     * wallet before it grants the session access to it, so the wallet may exist: list the wallets
-     * before trying again.
+     * A wallet create, claim or import, or a remote access authorization, may have happened: the request
+     * may have reached the wallet service, which did not refuse it. Do not repeat it blindly. List the
+     * wallets (or sign in again after a sign-in), or list access and revoke the entry you do not recognise.
      */
     WalletOutcomeUnconfirmed("OMS_WALLET_OUTCOME_UNCONFIRMED"),
 
@@ -445,21 +446,47 @@ private fun WebRpcError.toOMSWalletException(operation: OMSWalletOperation): OMS
 }
 
 /**
- * A `PreconditionFailed` (7206) answer to `CreateWallet`, `ClaimWallet` or `ImportWallet` as an
- * unconfirmed outcome: WaaS stores the wallet before it grants the caller access, and that grant can
- * fail with 7206, so the wallet may exist. Other errors are returned unchanged.
+ * Whether WaaS may have acted on the request that failed with this: the request may have left, and
+ * what came back is no refusal by WaaS. There is no answer, a 5xx, or an answer that is unreadable or
+ * not proven to be WaaS's.
  */
-internal fun Throwable.asWalletOutcomeUnconfirmed(action: String): Throwable {
-    if (this !is WebRpcError || errorKind != ErrorKind.PRECONDITION_FAILED) return this
-    return OMSWalletRequestException(
-        code = OMSWalletErrorCode.WalletOutcomeUnconfirmed,
-        status = normalizedStatus(),
-        retryable = false,
-        upstreamError = toWaasUpstreamError(),
-        message = "WaaS may have $action the wallet; list the account's wallets before trying again",
-        cause = this,
-    )
+internal fun Throwable.leavesOutcomeUnknown(): Boolean {
+    val causes = generateSequence(this) { it.cause }
+    if (causes.any { it is SignedRequestNotSentException || it is SessionChangedException }) return false
+    if (causes.any { cause -> cause.suppressed.any { it is RequestNeverSent } }) return false
+    if (this is WebRpcError) return code < 0 || status >= 500
+    // The transport raises a session error for a credential WaaS refused.
+    return (this as? WebRpcTransportException)?.cause !is OMSWalletSessionException
 }
+
+/**
+ * Runs [request], which creates a wallet or grants access to one, so must not be repeated blindly.
+ * Once it may have left, any failure but a refusal by WaaS fails as
+ * [OMSWalletErrorCode.WalletOutcomeUnconfirmed] with [message], which says how to find out.
+ * `PreconditionFailed` (7206) is no refusal: WaaS stores a wallet before it grants the caller access
+ * to it, and that grant can fail with 7206.
+ */
+internal suspend fun <T> unconfirmedUnlessRefused(
+    message: String,
+    request: suspend () -> T,
+): T =
+    try {
+        request()
+    } catch (throwable: CancellationException) {
+        throw throwable
+    } catch (throwable: Throwable) {
+        val answer = throwable as? WebRpcError
+        if (answer?.errorKind != ErrorKind.PRECONDITION_FAILED && !throwable.leavesOutcomeUnknown()) throw throwable
+        val transport = throwable as? WebRpcTransportException
+        throw OMSWalletRequestException(
+            code = OMSWalletErrorCode.WalletOutcomeUnconfirmed,
+            status = answer?.normalizedStatus() ?: (transport?.cause as? OMSWalletException)?.status,
+            retryable = false,
+            upstreamError = answer?.toWaasUpstreamError() ?: transport?.toWaasUpstreamError(),
+            message = message,
+            cause = throwable,
+        )
+    }
 
 private fun OMSWalletException.isNestedTransactionBoundary(): Boolean =
     code == OMSWalletErrorCode.TransactionExecutionUnconfirmed ||

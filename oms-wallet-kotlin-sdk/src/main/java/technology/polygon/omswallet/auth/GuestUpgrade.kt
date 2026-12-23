@@ -25,6 +25,7 @@ import technology.polygon.omswallet.internal.generated.waas.ListAccountsRequest
 import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasClient
 import technology.polygon.omswallet.internal.generated.waas.WebRpcError
+import technology.polygon.omswallet.leavesOutcomeUnknown
 import technology.polygon.omswallet.models.LinkedAccount
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.session.CREDENTIAL_ENDED
@@ -42,7 +43,6 @@ import technology.polygon.omswallet.session.scheduleSessionExpiryLocked
 import technology.polygon.omswallet.session.walletId
 import technology.polygon.omswallet.toOMSWalletException
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
-import technology.polygon.omswallet.waas.SignedRequestNotSentException
 import technology.polygon.omswallet.waas.WalletAuthCompletion
 import technology.polygon.omswallet.waas.deviceCommitRequest
 import technology.polygon.omswallet.waas.toModel
@@ -412,7 +412,9 @@ private suspend fun WalletClient.upgradeGuest(
             } catch (throwable: CancellationException) {
                 throw throwable
             } catch (throwable: Throwable) {
-                if (!isUpgradeOutcomeUnknown(throwable)) {
+                // A commitment an earlier attempt already used may have committed the upgrade.
+                val alreadyUsed = (throwable as? WebRpcError)?.errorKind == ErrorKind.COMMITMENT_CONSUMED
+                if (!alreadyUsed && !throwable.leavesOutcomeUnknown()) {
                     login.unsettledUpgrade = null
                     throw throwable
                 }
@@ -447,16 +449,6 @@ private suspend fun WalletClient.upgradeGuest(
         if (!needsSignIn) throw throwable
         linkAndSwitch(refreshGuestSession(login, operation))
     }
-}
-
-/**
- * Whether WaaS may have committed the upgrade that failed with [throwable]: no answer, a 5xx, an
- * answer not proven to be WaaS's, or a commitment an earlier attempt already used.
- */
-private fun isUpgradeOutcomeUnknown(throwable: Throwable): Boolean {
-    if (throwable.hasInChain<SignedRequestNotSentException>() || throwable is SessionChangedException) return false
-    if (throwable !is WebRpcError) return true
-    return throwable.errorKind == ErrorKind.COMMITMENT_CONSUMED || throwable.code < 0 || throwable.status >= 500
 }
 
 /**
@@ -562,8 +554,6 @@ internal class UnsettledGuestUpgrade(
     val lifetimeSeconds: UInt,
     val authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
 )
-
-private inline fun <reified T : Throwable> Throwable.hasInChain(): Boolean = generateSequence(this) { it.cause }.any { it is T }
 
 /** WaaS's answers to UseWallet for a wallet that is gone or in another scope (7300) or not the caller's (7301). */
 internal val WALLET_NOT_REACHABLE = setOf(ErrorKind.WALLET_NOT_FOUND, ErrorKind.ACCOUNT_NOT_FOUND)

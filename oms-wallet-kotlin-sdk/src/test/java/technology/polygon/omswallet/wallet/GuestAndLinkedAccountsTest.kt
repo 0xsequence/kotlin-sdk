@@ -10,6 +10,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,16 +33,24 @@ import technology.polygon.omswallet.OMSWalletSessionChangeEvent
 import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.SendTransactionRequest
+import technology.polygon.omswallet.models.SmartSessionGrant
 import technology.polygon.omswallet.models.WalletImportPrivateKey
 import technology.polygon.omswallet.models.WalletType
+import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.PersistedSessionRecord
 import java.io.IOException
 import java.math.BigInteger
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
 /** Guest sign-in, re-auth, upgrade and linked accounts against [FakeWaas]. */
@@ -73,6 +83,7 @@ class GuestAndLinkedAccountsTest {
         deviceClockAheadMillis: Long = 0,
         scheduler: SessionExpiryScheduler = RecordingSessionExpiryScheduler(),
         refreshLauncher: CredentialRefreshLauncher = CredentialRefreshLauncher { block -> thread { runBlocking { block() } } },
+        transport: OMSWalletHttpClient = OMSWalletHttpClient(),
     ): WalletClient =
         WalletClient
             .create(
@@ -90,6 +101,7 @@ class GuestAndLinkedAccountsTest {
                 credentialRefreshLauncher = refreshLauncher,
                 now = { clock + deviceClockAheadMillis },
                 attestationCheck = attestationCheck,
+                transport = transport,
             ).also { it.onSessionChange { event -> events += event } }
 
     private fun unavailable(): MockResponse = FakeWaas.error("WebrpcServerPanic", -6, 503)
@@ -298,7 +310,14 @@ class GuestAndLinkedAccountsTest {
             complete()
 
             val moved = listOf(first, created, imported)
-            assertEquals(moved.map { it.id }.toSet(), waas.requestsOf("LinkAndSwitchAccount").single().walletIds.toSet())
+            assertEquals(
+                moved.map { it.id }.toSet(),
+                waas
+                    .requestsOf("LinkAndSwitchAccount")
+                    .single()
+                    .walletIds
+                    .toSet(),
+            )
             moved.forEach { assertEquals(waas.ownersOf(first.id), waas.ownersOf(it.id)) }
             assertFalse(client.session?.auth is OMSWalletGuestSessionAuth)
         }
@@ -528,6 +547,96 @@ class GuestAndLinkedAccountsTest {
             val upgradeCode = checkNotNull(waas.sentCodes["third@example.com"])
             failsUnproven("LinkAndSwitchAccount") { client.completeEmailLink(upgradeCode) }
             assertEquals(OMSWalletGuestSessionAuth, client.session?.auth)
+        }
+
+    /** The calls that create a wallet or grant access to one, by the method that does it. */
+    private fun writes(
+        client: WalletClient,
+        walletId: String,
+    ): Map<String, suspend () -> Unit> =
+        mapOf(
+            "CreateWallet" to { client.createWallet(WalletType.Ethereum) },
+            "ClaimWallet" to { client.claimWallet(walletId) },
+            "ImportWallet" to { client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))) },
+            "AuthorizeRemoteAccess" to {
+                client.authorizeRemoteAccess(
+                    credentialId = "credential-1",
+                    network = Network.AMOY,
+                    grants = listOf(SmartSessionGrant.NativeTransfer(to = "0x" + "11".repeat(20), limit = BigInteger.ONE)),
+                    expiresAt = "2099-01-01T00:00:00Z",
+                )
+            },
+        )
+
+    @Test
+    fun aWriteThatMayHaveReachedWaasIsAnUnconfirmedOutcome() =
+        runBlocking {
+            val client = client()
+            client.signInWithEmail("user@example.com")
+            val walletId = checkNotNull(client.activeWallet).id
+            val answers =
+                mapOf(
+                    "a lost connection" to
+                        MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection).build(),
+                    "a 503" to unavailable(),
+                    "a gateway error page" to
+                        MockResponse
+                            .Builder()
+                            .code(502)
+                            .body("Bad Gateway")
+                            .build(),
+                    "an unreadable answer" to MockResponse.Builder().body("not json").build(),
+                    "a redirect" to
+                        MockResponse
+                            .Builder()
+                            .code(307)
+                            .addHeader("Location", "/elsewhere")
+                            .build(),
+                    "7206" to FakeWaas.error("PreconditionFailed", 7206, 412),
+                )
+
+            writes(client, walletId).forEach { (method, write) ->
+                answers.forEach { (label, answer) ->
+                    waas.overrides[method] = { answer }
+                    val failure = runCatching { write() }.exceptionOrNull() as? OMSWalletException
+                    assertEquals("$method, $label: $failure", OMSWalletErrorCode.WalletOutcomeUnconfirmed, failure?.code)
+                    assertEquals("$method, $label", false, failure?.retryable)
+                    assertTrue(failure?.message.orEmpty(), failure?.message.orEmpty().startsWith("WaaS may have "))
+                }
+                waas.overrides[method] = { FakeWaas.error("InvalidRequest", 7200, 400) }
+                val refused = runCatching { write() }.exceptionOrNull() as? OMSWalletException
+                assertNotEquals("$method refused", OMSWalletErrorCode.WalletOutcomeUnconfirmed, refused?.code)
+                assertNotNull("$method refused", refused)
+                waas.overrides.remove(method)
+            }
+            // A redirect is not followed with the signed headers.
+            assertTrue(waas.requestsOf("elsewhere").isEmpty())
+        }
+
+    @Test
+    fun aWriteThatNeverLeftIsARetryableRequestError() =
+        runBlocking {
+            // The signed headers are built, then the connection fails: nothing was sent.
+            val unreachable =
+                listOf(
+                    OkHttpClient.Builder().dns { throw UnknownHostException(it) },
+                    OkHttpClient.Builder().socketFactory(RefusingSocketFactory),
+                )
+            client().signInWithEmail("user@example.com")
+
+            unreachable.forEach { builder ->
+                val offline = client(transport = OMSWalletHttpClient(builder.build()))
+                assertTrue(offline.restorePersistedSession())
+                val failures =
+                    listOf("CreateWallet", "AuthorizeRemoteAccess").map { method ->
+                        runCatching { writes(offline, "wallet-1").getValue(method)() }.exceptionOrNull()
+                    }
+                failures.forEach { failure ->
+                    assertTrue(failure.toString(), failure is OMSWalletRequestException)
+                    assertEquals(OMSWalletErrorCode.RequestFailed, (failure as OMSWalletException).code)
+                    assertEquals(failure.toString(), true, failure.retryable)
+                }
+            }
         }
 
     @Test
@@ -1130,6 +1239,41 @@ class GuestAndLinkedAccountsTest {
             assertNull(relaunched.session)
             assertEquals(before, waas.requests.size)
         }
+}
+
+/** Refuses every connection, as a port nothing listens on does. */
+private object RefusingSocketFactory : SocketFactory() {
+    override fun createSocket(): Socket =
+        object : Socket() {
+            override fun connect(
+                endpoint: SocketAddress?,
+                timeout: Int,
+            ): Unit = throw ConnectException("Connection refused")
+        }
+
+    override fun createSocket(
+        host: String?,
+        port: Int,
+    ): Socket = throw ConnectException("Connection refused")
+
+    override fun createSocket(
+        host: String?,
+        port: Int,
+        localHost: InetAddress?,
+        localPort: Int,
+    ): Socket = throw ConnectException("Connection refused")
+
+    override fun createSocket(
+        host: InetAddress?,
+        port: Int,
+    ): Socket = throw ConnectException("Connection refused")
+
+    override fun createSocket(
+        address: InetAddress?,
+        port: Int,
+        localAddress: InetAddress?,
+        localPort: Int,
+    ): Socket = throw ConnectException("Connection refused")
 }
 
 /** Keeps the session as the encoded record, as the Android store does, so a restore decodes it. */
