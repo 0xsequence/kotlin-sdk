@@ -86,6 +86,9 @@ internal class FakeWaas(
     /** Answers a method ahead of the fake's rules while it returns non-null. */
     val overrides = mutableMapOf<String, (Request) -> MockResponse?>()
 
+    /** Whether the fake's own answers, not the overridden ones, carry an attestation document. */
+    var attestsItsAnswers = false
+
     /** Headers added to every response, as the host proxy adds `X-Attestation-Endorsement`. */
     val responseHeaders = mutableMapOf<String, String>()
 
@@ -158,7 +161,17 @@ internal class FakeWaas(
                 ?.let { Regex("cred=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
         val recorded = Request(method, body, credentialId)
         requests += recorded
-        val response = overrides[method]?.invoke(recorded) ?: synchronized(this) { answer(recorded) }
+        var response = overrides[method]?.invoke(recorded)
+        if (response == null) {
+            response = synchronized(this) { answer(recorded) }
+            if (attestsItsAnswers) {
+                response =
+                    response
+                        .newBuilder()
+                        .addHeader("x-attestation-document", "document")
+                        .build()
+            }
+        }
         if (responseHeaders.isEmpty()) return response
         return response.newBuilder().apply { responseHeaders.forEach { (name, value) -> addHeader(name, value) } }.build()
     }

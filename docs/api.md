@@ -1301,7 +1301,7 @@ upgrade the guest key signs the linked account's session and is deleted when tha
 ends instead.
 
 ```kotlin
-suspend fun deleteGuestAccount(): Unit
+suspend fun deleteGuestAccount()
 ```
 
 ### `WalletClient.listAccounts`

@@ -57,8 +57,13 @@ internal fun SessionState.Active.requireNotOwnAddress(
     target: String,
     name: String,
 ) {
-    require(!target.equals(walletAddress, ignoreCase = true)) { "$name must not be the active wallet's own address" }
+    require(!target.withoutHexPrefix().equals(walletAddress.withoutHexPrefix(), ignoreCase = true)) {
+        "$name must not be the active wallet's own address"
+    }
 }
+
+/** An address means the same with and without its `0x`. */
+private fun String.withoutHexPrefix(): String = removePrefix("0x").removePrefix("0X")
 
 /**
  * Executes [prepared]. [enrichFeeOptions] adds the wallet's balances to the

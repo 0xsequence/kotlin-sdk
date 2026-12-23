@@ -490,9 +490,9 @@ internal fun Throwable.leavesOutcomeUnknown(): Boolean {
     if (causes.any { cause -> cause.suppressed.any { it is RequestNeverSent } }) return false
     // A negative code is an answer that could not be read; with a 4xx it still turned the request away.
     if (this is WebRpcError) return status >= 500 || (code < 0 && status !in 400..499)
-    // An HTTP failure without an attestation: below 500 the request was turned away.
+    // An HTTP failure without an attestation: only a 4xx says the request was turned away.
     val httpStatus = ((this as? WebRpcTransportException)?.cause as? OMSWalletRequestException)?.status
-    if (httpStatus != null) return httpStatus >= 500
+    if (httpStatus != null) return httpStatus !in 400..499
     // The transport raises a session error for a credential WaaS refused.
     return (this as? WebRpcTransportException)?.cause !is OMSWalletSessionException
 }
@@ -515,6 +515,8 @@ internal suspend fun <T> unconfirmedUnlessRefused(
     } catch (throwable: Throwable) {
         if ((throwable as? WebRpcTransportException)?.cause is OMSWalletAttestationException) throw throwable
         val answer = throwable as? WebRpcError
+        // A 4xx that WaaS did not write turned the request away: reported as on an attested call.
+        if (answer?.code == ErrorKind.UNKNOWN.code && answer.status in 400..499) throw unattestedHttpFailure(answer.status)
         if (answer?.errorKind != ErrorKind.PRECONDITION_FAILED && !throwable.leavesOutcomeUnknown()) throw throwable
         val transport = throwable as? WebRpcTransportException
         throw OMSWalletRequestException(

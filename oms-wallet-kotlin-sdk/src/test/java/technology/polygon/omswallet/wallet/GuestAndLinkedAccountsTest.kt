@@ -575,9 +575,16 @@ class GuestAndLinkedAccountsTest {
     @Test
     fun aWriteThatMayHaveReachedWaasIsAnUnconfirmedOutcome() =
         runBlocking {
-            val client = client()
+            waas.attestsItsAnswers = true
+            val client = client(attestationCheck = DocumentRequiringAttestationCheck)
             client.signInWithEmail("user@example.com")
             val walletId = checkNotNull(client.activeWallet).id
+
+            fun attested(answer: MockResponse) =
+                answer
+                    .newBuilder()
+                    .addHeader("x-attestation-document", "document")
+                    .build()
             val answers =
                 mapOf(
                     "a lost connection" to
@@ -589,14 +596,14 @@ class GuestAndLinkedAccountsTest {
                             .code(502)
                             .body("Bad Gateway")
                             .build(),
-                    "an unreadable answer" to MockResponse.Builder().body("not json").build(),
+                    "an unreadable answer" to attested(MockResponse.Builder().body("not json").build()),
                     "a redirect" to
                         MockResponse
                             .Builder()
                             .code(307)
                             .addHeader("Location", "/elsewhere")
                             .build(),
-                    "7206" to FakeWaas.error("PreconditionFailed", 7206, 412),
+                    "7206" to attested(FakeWaas.error("PreconditionFailed", 7206, 412)),
                 )
 
             writes(client, walletId).forEach { (method, write) ->
@@ -607,7 +614,7 @@ class GuestAndLinkedAccountsTest {
                     assertEquals("$method, $label", false, failure?.retryable)
                     assertTrue(failure?.message.orEmpty(), failure?.message.orEmpty().startsWith("WaaS may have "))
                 }
-                waas.overrides[method] = { FakeWaas.error("InvalidRequest", 7200, 400) }
+                waas.overrides[method] = { attested(FakeWaas.error("InvalidRequest", 7200, 400)) }
                 val refused = runCatching { write() }.exceptionOrNull() as? OMSWalletException
                 assertNotEquals("$method refused", OMSWalletErrorCode.WalletOutcomeUnconfirmed, refused?.code)
                 assertNotNull("$method refused", refused)
@@ -621,8 +628,9 @@ class GuestAndLinkedAccountsTest {
                             .build()
                     }
                     val turnedAway = runCatching { write() }.exceptionOrNull() as? OMSWalletException
-                    assertNotEquals("$method, $status", OMSWalletErrorCode.WalletOutcomeUnconfirmed, turnedAway?.code)
+                    assertEquals("$method, $status: $turnedAway", OMSWalletErrorCode.RequestFailed, turnedAway?.code)
                     assertEquals("$method, $status", status, turnedAway?.status)
+                    assertEquals("$method, $status", status == 429, turnedAway?.retryable)
                 }
                 waas.overrides.remove(method)
             }
@@ -1214,20 +1222,47 @@ class GuestAndLinkedAccountsTest {
 
     @Test
     fun aSignOutWinsOverAGuestSignInStillWaitingToStart() =
+        winsOverAWaitingGuestSignIn { client ->
+            client.signOut()
+            return@winsOverAWaitingGuestSignIn { assertNull(client.session) }
+        }
+
+    @Test
+    fun deletingTheGuestWinsOverAGuestSignInStillWaitingToStart() =
+        winsOverAWaitingGuestSignIn { client ->
+            client.deleteGuestAccount()
+            return@winsOverAWaitingGuestSignIn {
+                assertNull(client.session)
+                assertNull(guestStore.record)
+            }
+        }
+
+    @Test
+    fun anEmailSignInWinsOverAGuestSignInStillWaitingToStart() =
+        winsOverAWaitingGuestSignIn { client ->
+            client.startEmailAuth("user@example.com")
+            return@winsOverAWaitingGuestSignIn {
+                client.completeEmailAuth(code())
+                assertEquals(OMSWalletEmailSessionAuth(email = "user@example.com"), client.session?.auth)
+            }
+        }
+
+    /** [request] is made while a second guest sign-in waits for the guest key; it returns what has to hold. */
+    private fun winsOverAWaitingGuestSignIn(request: suspend (WalletClient) -> suspend () -> Unit) =
         runBlocking {
             val client = client()
             val held = HeldRequest(method = "CompleteAuth")
             val first = async(Dispatchers.IO) { runCatching { client.signInAsGuest() } }
             held.await()
-            // Undispatched, the second sign-in runs until it waits for the guest key.
+            // Undispatched, the second sign-in is asked for before [request].
             val waiting = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { runCatching { client.signInAsGuest() } }
 
-            client.signOut()
+            val outcome = request(client)
             held.release()
 
             assertNotNull(first.await().exceptionOrNull())
             assertNotNull(waiting.await().exceptionOrNull())
-            assertNull(client.session)
+            outcome()
         }
 
     @Test

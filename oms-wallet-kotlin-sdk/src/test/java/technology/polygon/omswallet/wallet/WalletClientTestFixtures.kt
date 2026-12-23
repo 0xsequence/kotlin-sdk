@@ -10,6 +10,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.Assert.assertTrue
+import technology.polygon.omswallet.OMSWalletAttestationException
 import technology.polygon.omswallet.OMSWalletExpiredSession
 import technology.polygon.omswallet.OMSWalletSessionChangeEvent
 import technology.polygon.omswallet.internal.generated.waas.CompleteAuthResponse
@@ -457,3 +458,9 @@ internal fun syntheticAttestationDocument(
 
 /** Accepts every WaaS attestation, for tests whose mock servers send no Nitro documents. */
 internal val AcceptingAttestationCheck = WaasAttestationCheck { _, _, _, _, _, _, _, _ -> }
+
+/** As [AcceptingAttestationCheck], but like production it refuses an answer without a document. */
+internal val DocumentRequiringAttestationCheck =
+    WaasAttestationCheck { document, _, _, _, _, _, _, _ ->
+        if (document == null) throw OMSWalletAttestationException(message = "WaaS response is missing its attestation document")
+    }

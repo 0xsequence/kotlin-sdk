@@ -9,6 +9,7 @@ import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.wallet.CredentialSigner
 import technology.polygon.omswallet.wallet.OidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.SessionChangeDispatcher
+import java.util.concurrent.atomic.AtomicInteger
 
 /** How a sign-in ends. */
 internal sealed interface SessionEnd {
@@ -65,9 +66,11 @@ internal class SessionHolder(
     var state: SessionState = SessionState.SignedOut
         private set
 
-    /** Counts `signOut` calls, so that one made after a sign-in call also wins over its later start. */
-    @Volatile
-    var signOuts = 0
+    /**
+     * The number of the latest request to start or end a session, taken as it is made: a sign-in
+     * that is no longer the latest when it gets to start does not.
+     */
+    val sessionRequests = AtomicInteger()
 
     private val listeners = mutableListOf<SessionChangeRegistration>()
 

@@ -340,7 +340,7 @@ class WalletClient private constructor(
     fun signOut() {
         holder.locked {
             runtime.initialized = true
-            holder.signOuts += 1
+            holder.sessionRequests.incrementAndGet()
             endSessionLocked(OMSWalletOperation.WalletSignOut)
         }
     }
@@ -355,10 +355,10 @@ class WalletClient private constructor(
         email: String,
         sessionLifetimeSeconds: Long = DEFAULT_SESSION_LIFETIME_SECONDS,
     ): Unit =
-        runSignInOperation(OMSWalletOperation.WalletStartEmailAuth) { _, signOuts ->
+        runSignInOperation(OMSWalletOperation.WalletStartEmailAuth) { _, request ->
             val validatedSessionLifetimeSeconds =
                 requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
-            val signingIn = beginSignIn(KeySlot.Session, signOuts)
+            val signingIn = beginSignIn(KeySlot.Session, request)
             endingSignInOnFailure(signingIn.login) {
                 val response = commitVerifier(signingIn, emailCommitRequest(email))
                 holder.locked {
@@ -383,10 +383,10 @@ class WalletClient private constructor(
         provider: String? = null,
         providerLabel: String? = null,
     ): CompleteAuthResult =
-        runSignInOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) { _, signOuts ->
+        runSignInOperation(OMSWalletOperation.WalletSignInWithOidcIdToken) { _, request ->
             val lifetimeSeconds = requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
             val commitRequest = oidcIdTokenCommitRequest(idToken, issuer, audience)
-            val signingIn = beginSignIn(KeySlot.Session, signOuts)
+            val signingIn = beginSignIn(KeySlot.Session, request)
             endingSignInOnFailure(signingIn.login) {
                 val commitment = commitVerifier(signingIn, commitRequest)
                 holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
@@ -456,7 +456,7 @@ class WalletClient private constructor(
         authorizeParams: Map<String, String>,
         loginHint: String?,
     ): StartOidcRedirectAuthResult =
-        runSignInOperation(OMSWalletOperation.WalletStartOidcRedirectAuth) { _, signOuts ->
+        runSignInOperation(OMSWalletOperation.WalletStartOidcRedirectAuth) { _, request ->
             val redirectAuthStore =
                 requireNotNull(oidcRedirectAuthStore) {
                     "OIDC redirect auth requires an OIDC redirect auth store"
@@ -473,7 +473,7 @@ class WalletClient private constructor(
                     requireWaasSessionLifetimeSeconds(it)
                 }
             val resolved = redirect()
-            val signingIn = beginSignIn(KeySlot.Session, signOuts)
+            val signingIn = beginSignIn(KeySlot.Session, request)
             endingSignInOnFailure(signingIn.login) {
                 val started =
                     startRedirect(
@@ -842,13 +842,13 @@ class WalletClient private constructor(
             )
         }
 
-    /** Runs a sign-in; `signOut` calls made from now on win over it. */
+    /** Runs a sign-in; a later sign-in, `signOut` or [deleteGuestAccount] wins over its start. */
     private suspend fun <T> runSignInOperation(
         operation: OMSWalletOperation,
-        block: suspend (OMSWalletOperation, signOuts: Int) -> T,
+        block: suspend (OMSWalletOperation, request: Int) -> T,
     ): T {
-        val signOuts = holder.signOuts
-        return runOMSWalletOperation(operation) { block(it, signOuts) }
+        val request = holder.sessionRequests.incrementAndGet()
+        return runOMSWalletOperation(operation) { block(it, request) }
     }
 
     /** Activates the wallet [request] returns for the verified sign-in. */
@@ -1045,7 +1045,8 @@ class WalletClient private constructor(
             require(request.value.signum() >= 0) { "Transaction value must be non-negative" }
             requireValidAddressChecksum(request.to, "to")
             // Only calldata makes a send a call; a plain transfer to the wallet itself is harmless.
-            if (!request.data.isNullOrEmpty() && request.data != "0x") active.requireNotOwnAddress(request.to, "to")
+            val data = request.data?.takeIf { it.isNotEmpty() }
+            if (data != null && data != "0x") active.requireNotOwnAddress(request.to, "to")
             waas
                 .signed(active)
                 .prepareEthereumTransaction(
@@ -1054,7 +1055,7 @@ class WalletClient private constructor(
                         network = network.id.toString(),
                         to = request.to,
                         value = request.value.toString(),
-                        data = request.data,
+                        data = data,
                         mode = request.mode.toWaas(),
                     ),
                 ).toPreparedWalletTransaction()
@@ -1115,8 +1116,8 @@ class WalletClient private constructor(
      * EOAs and always execute in native mode.
      *
      * [to] is a Base58Check address (`T…`) and [value] is in sun
-     * (1 TRX = 1,000,000 sun). Omitting [data] sends a plain TRX transfer; any
-     * [data] value, including `"0x"`, makes the transaction a contract call, and
+     * (1 TRX = 1,000,000 sun). Omitting [data], or passing an empty string, sends a plain TRX
+     * transfer; any other [data] value, including `"0x"`, makes the transaction a contract call, and
      * `"0x"` calls the contract's payable fallback.
      *
      * [maxBurn] caps the TRX, in sun, the transaction may burn: its bandwidth, any account
@@ -1156,20 +1157,21 @@ class WalletClient private constructor(
             enrichFeeOptions = { address, options -> enrichTronFeeOptionsWithBalances(network, address, options) },
         ) { active ->
             require(value.signum() >= 0) { "Transaction value must be non-negative" }
-            // Any data, even "0x", makes a Tron transaction a contract call.
-            if (data != null) active.requireNotOwnAddress(to, "to")
+            // Any data, even "0x", makes a Tron transaction a contract call; an empty string is no data.
+            val calldata = data?.takeIf { it.isNotEmpty() }
+            if (calldata != null) active.requireNotOwnAddress(to, "to")
             requireValidTronMaxBurn(maxBurn)
             waas
                 .signed(active)
                 .prepareTronTransaction(
                     PrepareTronTransactionRequest(
-                        // `data` is forwarded as given: null is omitted from the request (a TRX
-                        // transfer), while any value, even "0x", makes this a contract call.
+                        // Null is omitted from the request (a TRX transfer), while any value, even
+                        // "0x", makes this a contract call.
                         network = network.wireValue,
                         walletId = active.walletId,
                         to = to,
                         value = value.toString(),
-                        data = data,
+                        data = calldata,
                         mode = WaasTransactionMode.Native,
                         maxBurn = maxBurn?.toString(),
                     ),
@@ -1521,7 +1523,7 @@ class WalletClient private constructor(
      * is used or created.
      */
     suspend fun signInAsGuest(walletType: WalletType = WalletType.Ethereum): WalletActivationResult =
-        runSignInOperation(OMSWalletOperation.WalletSignInAsGuest) { operation, signOuts ->
+        runSignInOperation(OMSWalletOperation.WalletSignInAsGuest) { operation, request ->
             require(walletType != WalletType.UNKNOWN_DEFAULT) { "walletType must be a known wallet type" }
             if (runtime.guestKey == null || guestAccountStore == null) {
                 throw OMSWalletValidationException(
@@ -1530,16 +1532,16 @@ class WalletClient private constructor(
                 )
             }
             // A sign-in with the guest key while an upgrade is on its way would take the key back.
-            runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation, signOuts) }
+            runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation, request) }
         }
 
     /** Call it holding [WalletScopeRuntime.guestKeyMutex]. */
     private suspend fun startGuestSession(
         walletType: WalletType,
         operation: OMSWalletOperation,
-        signOuts: Int,
+        request: Int,
     ): WalletActivationResult {
-        val signingIn = beginSignIn(KeySlot.Guest, signOuts, operation)
+        val signingIn = beginSignIn(KeySlot.Guest, request, operation)
         return endingSignInOnFailure(signingIn.login) {
             val record = loadGuestRecord(operation)
             val commitment = commitVerifier(signingIn, deviceCommitRequest())
@@ -1577,7 +1579,8 @@ class WalletClient private constructor(
      * upgrade the guest key signs the linked account's session and is deleted when that session
      * ends instead.
      */
-    suspend fun deleteGuestAccount(): Unit =
+    suspend fun deleteGuestAccount() {
+        holder.sessionRequests.incrementAndGet()
         runOMSWalletOperation(OMSWalletOperation.WalletDeleteGuestAccount) { operation ->
             holder.locked {
                 runtime.initialized = true
@@ -1600,6 +1603,7 @@ class WalletClient private constructor(
                 }
             }
         }
+    }
 
     /** The identities linked to the active wallet, the signed-in one marked [LinkedAccount.isCaller]. */
     suspend fun listAccounts(): List<LinkedAccount> =

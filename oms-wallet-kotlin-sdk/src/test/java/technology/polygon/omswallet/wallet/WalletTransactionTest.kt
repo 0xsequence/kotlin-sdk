@@ -123,6 +123,10 @@ class WalletTransactionTest {
                         sendTransaction(Network.AMOY, SendTransactionRequest(own.lowercase(), BigInteger.ZERO, data = "0x12345678"))
                     },
                     Triple("callContract", WalletType.Ethereum) { callContract(Network.AMOY, own, "poke") },
+                    Triple("sendTransaction without 0x", WalletType.Ethereum) {
+                        sendTransaction(Network.AMOY, SendTransactionRequest(own.drop(2), BigInteger.ZERO, data = "0x12345678"))
+                    },
+                    Triple("callContract without 0x", WalletType.Ethereum) { callContract(Network.AMOY, own.drop(2), "poke") },
                     Triple("sendSolanaTransfer", WalletType.Solana) {
                         sendSolanaTransfer(SolanaNetwork.Devnet, own.lowercase(), "recipient", BigInteger.ONE)
                     },
@@ -141,12 +145,32 @@ class WalletTransactionTest {
 
             // A plain transfer to the wallet itself is prepared and executed.
             val client = restoredWalletClient(nonceValue = "1710000171", walletAddress = own)
-            listOf(null, "0x").forEach { data ->
+            // An empty string is no data: allowed, and left out of the request.
+            listOf(null, "0x", "").forEach { data ->
                 server.enqueueJson(prepareResponse(txnId = "txn-self", feeOptions = "[]", sponsored = true))
                 server.enqueueJson("""{"status":"executed"}""")
                 client.sendTransaction(Network.AMOY, SendTransactionRequest(own, BigInteger.ONE, data = data), false)
+                val prepare =
+                    server
+                        .takeRequest()
+                        .body
+                        ?.utf8()
+                        .orEmpty()
+                server.takeRequest()
+                assertEquals(prepare, data == "0x", "\"data\"" in prepare)
             }
-            assertEquals(4, server.requestCount)
+            val tron = restoredWalletClient(nonceValue = "1710000172", walletAddress = own, walletType = WalletType.Tron)
+            server.enqueueJson(prepareResponse(txnId = "txn-self-tron", feeOptions = "[]", sponsored = true))
+            server.enqueueJson("""{"status":"executed"}""")
+            tron.sendTronTransaction(TronNetwork.Nile, own, BigInteger.ONE, data = "", waitForStatus = false)
+            val prepare =
+                server
+                    .takeRequest()
+                    .body
+                    ?.utf8()
+                    .orEmpty()
+            assertTrue(prepare, "\"data\"" !in prepare)
+            assertEquals(8, server.requestCount)
         }
 
     private fun abiObject(

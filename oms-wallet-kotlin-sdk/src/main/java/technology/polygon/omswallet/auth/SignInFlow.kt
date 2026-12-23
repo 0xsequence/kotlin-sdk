@@ -41,14 +41,14 @@ import technology.polygon.omswallet.wallet.requestCreateWallet
 import technology.polygon.omswallet.wallet.requestUseWallet
 import technology.polygon.omswallet.wallet.walletsFromAuthResponse
 
-/** Ends the current sign-in and starts one signed by the key of [slot], unless `signOut` ran since [signOuts]. */
+/** Ends the current sign-in and starts one signed by the key of [slot], if [request] is still the latest. */
 internal fun WalletClient.beginSignIn(
     slot: KeySlot,
-    signOuts: Int,
+    request: Int,
     operation: OMSWalletOperation? = null,
 ): SessionState.SigningIn =
     holder.locked {
-        if (holder.signOuts != signOuts) throw SessionChangedException()
+        if (holder.sessionRequests.get() != request) throw SessionChangedException()
         runtime.initialized = true
         endSessionLocked(operation)
         holder.install(SessionState.SigningIn(Login(slot)))

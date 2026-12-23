@@ -89,8 +89,8 @@ all-uppercase addresses carry no checksum and are accepted.
 ## Calls to the wallet itself
 
 A call by the wallet to its own address can change who controls it, so the SDK refuses it with
-`OMSWalletValidationException` before any request: `sendTransaction` with `data` (or
-`sendTronTransaction` with any `data`), and a contract call or token transfer whose contract is the
+`OMSWalletValidationException` before any request: `sendTransaction` with `data` other than `"0x"` (or
+`sendTronTransaction` with any non-empty `data`), and a contract call or token transfer whose contract is the
 active wallet's address, ignoring case. A plain transfer to the wallet's own address is allowed.
 
 ## Call a smart contract
@@ -220,8 +220,8 @@ val trc20Transfer =
     )
 ```
 
-Omitting `data` from `sendTronTransaction` sends a plain TRX transfer. Passing `data`,
-even `"0x"`, makes the transaction a contract call: `"0x"` calls the recipient
+Omitting `data` from `sendTronTransaction`, or passing an empty string, sends a plain TRX
+transfer. Any other value, even `"0x"`, makes the transaction a contract call: `"0x"` calls the recipient
 contract's payable fallback.
 
 Pass `maxBurn` (in sun) to `sendTronTransaction` or `callTronContract` to cap the TRX the
