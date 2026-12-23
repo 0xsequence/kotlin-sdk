@@ -230,32 +230,77 @@ class GuestAndLinkedAccountsTest {
             assertEquals(listOf(waas.emailIdentity("first@example.com")), waas.ownersOf(walletId))
         }
 
+    private val redirectProvider =
+        CustomOidcProviderConfig(
+            issuer = "https://issuer.example",
+            clientId = "client-123",
+            authorizationUrl = "https://issuer.example/oauth/authorize",
+            providerRedirectUri = "omsclientkotlindemo://auth/callback",
+        )
+
+    /** The callback of a redirect link started now, answered later. */
+    private suspend fun WalletClient.startRedirectLink(): String {
+        val started = startOidcRedirectLink(provider = redirectProvider)
+        val state = requireNotNull(queryParams(started.authorizationUrl)["state"])
+        return "omsclientkotlindemo://auth/callback?code=code&state=$state"
+    }
+
     @Test
-    fun aRedirectLinkIsRefusedAfterTheWalletChanged() =
+    fun anAccountLinkIsRefusedAfterTheWalletChanged() =
         runBlocking {
             val client = client()
             client.signInWithEmail("first@example.com")
             val linking = checkNotNull(client.activeWallet).id
-            val started =
-                client.startOidcRedirectLink(
-                    provider =
-                        CustomOidcProviderConfig(
-                            issuer = "https://issuer.example",
-                            clientId = "client-123",
-                            authorizationUrl = "https://issuer.example/oauth/authorize",
-                            providerRedirectUri = "omsclientkotlindemo://auth/callback",
-                        ),
-                )
-            val state = requireNotNull(queryParams(started.authorizationUrl)["state"])
+            val callback = client.startRedirectLink()
+            client.startEmailLink("second@example.com")
+            val code = checkNotNull(waas.sentCodes["second@example.com"])
             assertNotEquals(linking, client.createWallet(WalletType.Ethereum).wallet.id)
 
-            val error =
-                runCatching {
-                    client.handleOidcRedirectLinkCallback("omsclientkotlindemo://auth/callback?code=code&state=$state")
-                }.exceptionOrNull() as OMSWalletException
+            val failures =
+                listOf(
+                    runCatching { client.completeEmailLink(code) },
+                    runCatching { client.handleOidcRedirectLinkCallback(callback) },
+                ).map { it.exceptionOrNull() as OMSWalletException }
 
-            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            failures.forEach { error ->
+                assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+                assertEquals("The active session changed since the link started", error.message)
+            }
             assertEquals(emptyList<FakeWaas.Request>(), waas.requestsOf("LinkAccount"))
+            // The email link still adds the wallet it was started for.
+            client.useWallet(linking)
+            client.completeEmailLink(code)
+            assertEquals(listOf(listOf(linking)), waas.requestsOf("LinkAccount").map { it.walletIds })
+        }
+
+    @Test
+    fun aWalletAddedWhileAGuestsEmailLinkIsPendingMovesWithTheGuest() =
+        movesEveryWalletAddedWhileTheLinkIsPending {
+            startEmailLink("user@example.com")
+            suspend { completeEmailLink(code()) }
+        }
+
+    @Test
+    fun aWalletAddedWhileAGuestsRedirectLinkIsPendingMovesWithTheGuest() =
+        movesEveryWalletAddedWhileTheLinkIsPending {
+            val callback = startRedirectLink()
+            suspend { assertTrue(handleOidcRedirectLinkCallback(callback)) }
+        }
+
+    private fun movesEveryWalletAddedWhileTheLinkIsPending(start: suspend WalletClient.() -> (suspend () -> Unit)) =
+        runBlocking {
+            val client = client()
+            val first = client.signInAsGuest().wallet
+            val complete = client.start()
+            val created = client.createWallet(WalletType.Solana).wallet
+            val imported = client.importWallet(WalletImportPrivateKey.Ethereum("0x" + "11".repeat(32))).wallet
+
+            complete()
+
+            val moved = listOf(first, created, imported)
+            assertEquals(moved.map { it.id }.toSet(), waas.requestsOf("LinkAndSwitchAccount").single().walletIds.toSet())
+            moved.forEach { assertEquals(waas.ownersOf(first.id), waas.ownersOf(it.id)) }
+            assertFalse(client.session?.auth is OMSWalletGuestSessionAuth)
         }
 
     @Test
@@ -819,19 +864,24 @@ class GuestAndLinkedAccountsTest {
         }
     }
 
-    /** Holds the next guest CompleteAuth until [release], then answers it with [answer], or the fake's rules. */
-    private inner class HeldGuestSignIn(
+    /**
+     * Holds the next [method] request (for CompleteAuth, the next guest one) until [release], then
+     * answers it with [answer], or the fake's rules.
+     */
+    private inner class HeldRequest(
         answer: MockResponse? = null,
+        method: String = "CompleteAuth",
     ) {
         private val reached = CountDownLatch(1)
         private val released = CountDownLatch(1)
 
         init {
-            waas.overrides["CompleteAuth"] = { request ->
-                if ((request.body["identityType"] as? JsonPrimitive)?.contentOrNull != "device") {
+            waas.overrides[method] = { request ->
+                val identityType = (request.body["identityType"] as? JsonPrimitive)?.contentOrNull
+                if (method == "CompleteAuth" && identityType != "device") {
                     null
                 } else {
-                    waas.overrides.remove("CompleteAuth")
+                    waas.overrides.remove(method)
                     reached.countDown()
                     released.await(5, TimeUnit.SECONDS)
                     answer
@@ -845,12 +895,12 @@ class GuestAndLinkedAccountsTest {
     }
 
     /** Ends the guest credential and makes a request, so a background sign-in starts. */
-    private suspend fun startGuestReauth(client: WalletClient): HeldGuestSignIn = startGuestReauth(client, HeldGuestSignIn())
+    private suspend fun startGuestReauth(client: WalletClient): HeldRequest = startGuestReauth(client, HeldRequest())
 
     private suspend fun startGuestReauth(
         client: WalletClient,
-        held: HeldGuestSignIn,
-    ): HeldGuestSignIn {
+        held: HeldRequest,
+    ): HeldRequest {
         endGuestCredential()
         runCatching { client.listAccounts() }
         held.await()
@@ -882,7 +932,7 @@ class GuestAndLinkedAccountsTest {
             val client = client()
             val first = client.signInAsGuest().wallet
             client.createWallet(WalletType.Ethereum)
-            val held = startGuestReauth(client, HeldGuestSignIn(unavailable()))
+            val held = startGuestReauth(client, HeldRequest(unavailable()))
             val switch = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { runCatching { client.useWallet(first.id) } }
 
             held.release()
@@ -896,7 +946,7 @@ class GuestAndLinkedAccountsTest {
         runBlocking {
             val client = client()
             client.signInAsGuest()
-            val held = startGuestReauth(client, HeldGuestSignIn(unavailable()))
+            val held = startGuestReauth(client, HeldRequest(unavailable()))
             client.signOut()
             client.signInWithEmail("user@example.com")
             events.clear()
@@ -929,7 +979,7 @@ class GuestAndLinkedAccountsTest {
     fun anUpgradeWaitingOnAGuestSignInThatFailsIsNotSent() =
         runBlocking {
             val (client, code) = guestLinking()
-            val held = startGuestReauth(client, HeldGuestSignIn(unavailable()))
+            val held = startGuestReauth(client, HeldRequest(unavailable()))
             val upgrade = async(Dispatchers.IO) { runCatching { client.completeEmailLink(code) } }
             Thread.sleep(200)
 
@@ -938,6 +988,24 @@ class GuestAndLinkedAccountsTest {
             assertTrue(upgrade.await().isFailure)
             assertNull(client.session)
             assertTrue(waas.requestsOf("LinkAndSwitchAccount").isEmpty())
+        }
+
+    @Test
+    fun aGuestSignInWaitsForTheUpgradeInFlight() =
+        runBlocking {
+            val (client, code) = guestLinking()
+            val upgraded = checkNotNull(client.activeWallet).id
+            val held = HeldRequest(method = "LinkAndSwitchAccount")
+            val upgrade = async(Dispatchers.IO) { runCatching { client.completeEmailLink(code) } }
+            held.await()
+            // Undispatched, the sign-in runs until it waits for the guest key.
+            val signIn = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.signInAsGuest() }
+
+            held.release()
+
+            assertNull(upgrade.await().exceptionOrNull())
+            assertNotEquals(upgraded, signIn.await().wallet.id)
+            assertEquals(listOf(waas.emailIdentity("user@example.com")), waas.ownersOf(upgraded))
         }
 
     @Test

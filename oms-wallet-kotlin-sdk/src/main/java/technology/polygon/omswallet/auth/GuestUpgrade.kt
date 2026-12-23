@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import technology.polygon.omswallet.OMSWalletAttestationException
@@ -50,6 +51,7 @@ import technology.polygon.omswallet.waas.toWalletCredential
 import technology.polygon.omswallet.wallet.GuestAccountRecord
 import technology.polygon.omswallet.wallet.WalletClient
 import technology.polygon.omswallet.wallet.WalletClient.Companion.DEFAULT_SESSION_LIFETIME_SECONDS
+import technology.polygon.omswallet.wallet.listWalletsPage
 import technology.polygon.omswallet.wallet.pages
 import technology.polygon.omswallet.wallet.requestUseWallet
 import technology.polygon.omswallet.wallet.walletsFromAuthResponse
@@ -336,8 +338,9 @@ internal suspend fun WalletClient.linkWalletIds(
 }
 
 /**
- * Links the verified account to [walletIds]. A guest's session switches to that account, which
- * replaces the guest on its wallets; the guest key keeps signing the session.
+ * Links the verified account to [walletIds], the active wallet among them. A guest's session
+ * switches to that account, which replaces the guest on every wallet it owns now; the guest key
+ * keeps signing the session.
  */
 internal suspend fun WalletClient.linkAccount(
     walletIds: List<String>,
@@ -356,10 +359,13 @@ internal suspend fun WalletClient.linkAccount(
                     return@withLock unsettled.verifier == proof.verifier
                 }
                 if (!isStillGuest(login)) return@withLock false
-                upgradeGuest(login, walletIds, proof, authOf, operation)
+                upgradeGuest(login, proof, authOf, operation)
                 true
             }
         if (upgraded) return
+    }
+    if (activeSession.walletId !in walletIds) {
+        throw OMSWalletSessionException(operation = operation, message = "The active session changed since the link started")
     }
     waas.attested(login).linkAccount(
         LinkAccountRequest(
@@ -372,10 +378,12 @@ internal suspend fun WalletClient.linkAccount(
     )
 }
 
-/** Moves the guest's wallets, session and key to the verified account. */
+/**
+ * Moves the guest's wallets, session and key to the verified account. Call it holding
+ * [WalletScopeRuntime.guestKeyMutex].
+ */
 private suspend fun WalletClient.upgradeGuest(
     login: Login,
-    walletIds: List<String>,
     proof: Proof,
     authOf: (WalletAuthCompletion) -> OMSWalletSessionAuth,
     operation: OMSWalletOperation,
@@ -423,6 +431,8 @@ private suspend fun WalletClient.upgradeGuest(
             }
         finishGuestUpgrade(login, SignInCompletion(auth, sentAt, lifetimeSeconds), authOf(auth), false, operation)
     }
+    // Listed again: a wallet created or imported since the link started moves too.
+    val walletIds = pages { listWalletsPage(it, login) }.toList().flatten().map { it.id }
     try {
         linkAndSwitch(walletIds)
     } catch (throwable: CancellationException) {
@@ -507,7 +517,7 @@ private suspend fun WalletClient.finishGuestUpgrade(
         // Stored before the wallet is bound, so a process killed now does not restore a guest.
         applyRenewedCredential(login, signIn, sessionAuth, change = null)
         login.unsettledUpgrade = null
-        (holder.state as? SessionState.Active)?.emailLink = null
+        login.emailLink = null
         try {
             guestAccountStore?.clear()
         } catch (_: Throwable) {

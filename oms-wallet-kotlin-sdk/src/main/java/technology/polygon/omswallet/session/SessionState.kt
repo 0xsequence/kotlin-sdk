@@ -91,6 +91,9 @@ internal class Login(
     /** The guest re-auth in flight, shared by everyone who needs that sign-in to continue. */
     var guestReauth: CompletableDeferred<Boolean>? = null
 
+    /** The email link waiting for its code. */
+    var emailLink: PendingEmailLink? = null
+
     /** A guest upgrade sent to WaaS whose outcome is not known yet. */
     var unsettledUpgrade: UnsettledGuestUpgrade? = null
 
@@ -165,9 +168,6 @@ internal sealed interface SessionState : SessionOwner {
         override val login: Login,
         val wallet: Wallet,
     ) : SessionState {
-        /** The email link waiting for its code. */
-        var emailLink: PendingEmailLink? = null
-
         override fun snapshot(): OMSWalletSessionSnapshot = login.snapshot(wallet)
     }
 }

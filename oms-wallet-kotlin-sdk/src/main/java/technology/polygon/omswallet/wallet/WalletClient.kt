@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletAttestationException
@@ -1439,37 +1440,46 @@ class WalletClient private constructor(
                     message = "Guest sign-in needs a guest credential signer and guest account storage",
                 )
             }
-            val signingIn = beginSignIn(KeySlot.Guest, operation)
-            endingSignInOnFailure(signingIn.login) {
-                val record = loadGuestRecord(operation)
-                val commitment = commitVerifier(signingIn, deviceCommitRequest())
-                holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
-                val signIn = completeDeviceAuth(signingIn, commitment.verifier)
-                val auth = signIn.auth
-                val choosing = verifySignIn(signingIn, signIn, OMSWalletGuestSessionAuth, walletType)
-                val storedWalletId = record?.walletIds?.get(walletType.wireValue)
-                val wallet =
-                    if (storedWalletId != null) {
-                        // Never a new wallet in its place: the guest's funds are in this one.
-                        try {
-                            requestUseWallet(storedWalletId, choosing)
-                        } catch (throwable: WebRpcError) {
-                            // Only WaaS saying the wallet is gone or not the guest's; other failures stay request errors.
-                            if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
-                            throw guestWalletUnreachable(operation, throwable)
-                        }
-                    } else {
-                        val owned = walletsFromAuthResponse(auth, choosing).firstOrNull { it.type == walletType }
-                        owned?.let { requestUseWallet(it.id, choosing) }
-                            ?: requestCreateWallet(walletType, null, choosing)
+            // A sign-in with the guest key while an upgrade is on its way would take the key back.
+            runtime.guestKeyMutex.withLock { startGuestSession(walletType, operation) }
+        }
+
+    /** Call it holding [WalletScopeRuntime.guestKeyMutex]. */
+    private suspend fun startGuestSession(
+        walletType: WalletType,
+        operation: OMSWalletOperation,
+    ): WalletActivationResult {
+        val signingIn = beginSignIn(KeySlot.Guest, operation)
+        return endingSignInOnFailure(signingIn.login) {
+            val record = loadGuestRecord(operation)
+            val commitment = commitVerifier(signingIn, deviceCommitRequest())
+            holder.locked { commitSignInLocked(signingIn, commitment.challenge, commitment.verifier) }
+            val signIn = completeDeviceAuth(signingIn, commitment.verifier)
+            val auth = signIn.auth
+            val choosing = verifySignIn(signingIn, signIn, OMSWalletGuestSessionAuth, walletType)
+            val storedWalletId = record?.walletIds?.get(walletType.wireValue)
+            val wallet =
+                if (storedWalletId != null) {
+                    // Never a new wallet in its place: the guest's funds are in this one.
+                    try {
+                        requestUseWallet(storedWalletId, choosing)
+                    } catch (throwable: WebRpcError) {
+                        // Only WaaS saying the wallet is gone or not the guest's; other failures stay request errors.
+                        if (throwable.errorKind !in WALLET_NOT_REACHABLE) throw throwable
+                        throw guestWalletUnreachable(operation, throwable)
                     }
-                holder.locked {
-                    holder.requireCurrent(choosing)
-                    saveGuestRecord(record, walletType, wallet.id, operation)
-                    persistSelectedWallet(choosing.login, wallet)
+                } else {
+                    val owned = walletsFromAuthResponse(auth, choosing).firstOrNull { it.type == walletType }
+                    owned?.let { requestUseWallet(it.id, choosing) }
+                        ?: requestCreateWallet(walletType, null, choosing)
                 }
+            holder.locked {
+                holder.requireCurrent(choosing)
+                saveGuestRecord(record, walletType, wallet.id, operation)
+                persistSelectedWallet(choosing.login, wallet)
             }
         }
+    }
 
     /**
      * Discards the guest: ends a guest session, deletes the guest key and forgets the guest's
@@ -1519,12 +1529,12 @@ class WalletClient private constructor(
     suspend fun startEmailLink(email: String): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletStartEmailLink) { operation ->
             val activeSession = requireActiveWalletSession(operation)
-            holder.locked { activeSession.emailLink = null }
+            holder.locked { activeSession.login.emailLink = null }
             val walletIds = linkWalletIds(activeSession, operation)
             val response = commitVerifier(activeSession, emailCommitRequest(email, AuthPurpose.Link))
             holder.locked {
                 holder.requireCurrent(activeSession)
-                activeSession.emailLink =
+                activeSession.login.emailLink =
                     PendingEmailLink(
                         email = email,
                         verifier = response.verifier,
@@ -1535,24 +1545,25 @@ class WalletClient private constructor(
         }
 
     /**
-     * Links the email [startEmailLink] sent [code] to. The signed-in identity stays signed in; a
-     * guest session switches to the email account.
+     * Links the email [startEmailLink] sent [code] to. The signed-in identity stays signed in, and
+     * the wallet the link was started on must be active. A guest session switches to the email
+     * account, which gets every wallet the guest owns.
      */
     suspend fun completeEmailLink(code: String): Unit =
         runOMSWalletOperation(OMSWalletOperation.WalletCompleteEmailLink) { operation ->
-            val (linking, attempt) =
+            val (login, attempt) =
                 holder.locked {
-                    val linking = holder.state as? SessionState.Active
-                    linking?.emailLink?.let { linking to it }
+                    val login = (holder.state as? SessionState.Active)?.login
+                    login?.emailLink?.let { login to it }
                 } ?: throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             val activeSession = requireActiveWalletSession(operation)
-            if (activeSession !== linking) {
+            if (activeSession.login !== login) {
                 throw OMSWalletSessionException(operation = operation, message = NO_PENDING_EMAIL_LINK)
             }
 
             fun discardAttempt() =
                 holder.locked {
-                    if (activeSession.emailLink === attempt) activeSession.emailLink = null
+                    if (login.emailLink === attempt) login.emailLink = null
                 }
             val proof = emailProof(attempt.verifier, attempt.challenge, code)
             try {
@@ -1657,8 +1668,9 @@ class WalletClient private constructor(
 
     /**
      * Completes a redirect [startOidcRedirectLink] started. Returns false when [callbackUrl] is not
-     * that redirect's callback or that callback is already being handled. A guest session switches to
-     * the linked account.
+     * that redirect's callback or that callback is already being handled. Outside a guest session the
+     * wallet the link was started on must be active. A guest session switches to the linked account,
+     * which gets every wallet the guest owns.
      */
     suspend fun handleOidcRedirectLinkCallback(callbackUrl: String?): Boolean =
         runOMSWalletOperation(OMSWalletOperation.WalletHandleOidcRedirectLinkCallback) { operation ->
@@ -1679,7 +1691,7 @@ class WalletClient private constructor(
             val code = authorizationCode(callback, operation)
             val activeSession = requireActiveWalletSession(operation)
             val signerAddress = holder.locked { holder.key(activeSession.login.slot).existingCredentialId() }
-            if (activeSession.walletId !in walletIds || signerAddress != pending.signerAddress) {
+            if (signerAddress != pending.signerAddress) {
                 throw OMSWalletSessionException(
                     operation = operation,
                     message = "The active session changed since the link started",

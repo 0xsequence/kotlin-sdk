@@ -274,7 +274,8 @@ val guest = omsWallet.wallet.signInAsGuest() // WalletType.Ethereum by default
 - `revokeAccess` without a `sessionId` is refused for a guest: the guest key's own binding is the
   only one its wallet has.
 - To keep the wallet, upgrade the guest by linking an account ([Linked accounts](#linked-accounts)). Every wallet the guest owns
-  moves to the account, including wallets it created, claimed or imported; the session switches to
+  moves to the account, including wallets it created, claimed or imported, also while the link was
+  waiting for its code or callback; the session switches to
   it, and the stored guest record is cleared, so a later `signInAsGuest` starts a new guest. A
   wallet the wallet service reports gone or no longer the guest's is left out. If any other guest wallet cannot be
   bound first, the link fails with the request error and nothing changes: the session, key and
@@ -291,6 +292,9 @@ identity to the active wallet; `listAccounts` lists them and `unlinkAccount` rem
 unlinking need a sign-in less than 10 minutes old, otherwise they fail with
 `OMS_STEP_UP_REQUIRED`; a guest signs in again by itself. A device (guest) identity cannot unlink,
 and nobody unlinks their own identity.
+
+Outside a guest session, finish a link with the wallet it was started on active; with another one
+active it fails with `OMS_SESSION_MISSING`.
 
 ```kotlin
 omsWallet.wallet.startEmailLink("user@example.com")
