@@ -266,11 +266,9 @@ tasks.named("check") {
 
 dependencies {
     implementation(project(":oms-wallet-kotlin-sdk-waas-generated"))
-    implementation(libs.androidx.core.ktx)
     api(libs.okhttp)
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.coroutines.core)
-    implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.lifecycle.process)
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver3)
