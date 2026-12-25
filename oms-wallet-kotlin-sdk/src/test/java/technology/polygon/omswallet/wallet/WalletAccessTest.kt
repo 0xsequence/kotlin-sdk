@@ -2,8 +2,8 @@ package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,10 +19,11 @@ import technology.polygon.omswallet.internal.generated.waas.ListAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.Page
 import technology.polygon.omswallet.internal.generated.waas.RevokeAccessRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
+import technology.polygon.omswallet.models.ContractCallParamConstraint
 import technology.polygon.omswallet.models.SmartSessionGrant
+import technology.polygon.omswallet.models.SmartSessionRuleOperation
+import technology.polygon.omswallet.models.TypedDataDomainPin
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
-import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import java.math.BigInteger
 
 class WalletAccessTest {
@@ -42,79 +43,10 @@ class WalletAccessTest {
     @Test
     fun listAccessFollowsCursorsAndRevokeUsesWalletId() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "credentials": [
-                            {
-                              "credentialId": "credential-1",
-                              "type": "direct",
-                              "expiresAt": "2099-01-01T00:00:00Z",
-                              "isCaller": true
-                            }
-                          ],
-                          "page": {"cursor": "next"}
-                        }
-                        """.trimIndent(),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "credentials": [
-                            {
-                              "credentialId": "credential-2",
-                              "type": "direct",
-                              "expiresAt": "2026-01-02T00:00:00Z",
-                              "isCaller": false
-                            }
-                          ],
-                          "page": {}
-                        }
-                        """.trimIndent(),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"ok":true}""")
-                    .build(),
-            )
+            enqueueTwoAccessPages()
+            server.enqueueJson("""{"ok":true}""")
 
-            val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000111"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
-                )
-            assertTrue(client.restorePersistedSession())
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000111")
 
             val credentials = client.listAccess(pageSize = 2u)
             client.revokeAccess(credentialId = "credential-2")
@@ -161,72 +93,9 @@ class WalletAccessTest {
     @Test
     fun listAccessPagesEmitsEachWaasPage() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "credentials": [
-                            {
-                              "credentialId": "credential-1",
-                              "type": "direct",
-                              "expiresAt": "2099-01-01T00:00:00Z",
-                              "isCaller": true
-                            }
-                          ],
-                          "page": {"cursor": "next"}
-                        }
-                        """.trimIndent(),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "credentials": [
-                            {
-                              "credentialId": "credential-2",
-                              "type": "direct",
-                              "expiresAt": "2026-01-02T00:00:00Z",
-                              "isCaller": false
-                            }
-                          ],
-                          "page": {}
-                        }
-                        """.trimIndent(),
-                    ).build(),
-            )
+            enqueueTwoAccessPages()
 
-            val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000112"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
-                )
-            assertTrue(client.restorePersistedSession())
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000112")
 
             val pages = client.listAccessPages(pageSize = 1u).toList()
             val firstListRequest = requireNotNull(server.takeRequest())
@@ -260,37 +129,15 @@ class WalletAccessTest {
     @Test
     fun ownerSmartSessionFlowMapsRequestsAndResponses() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"metadata":{"appUrl":"https://app.example","appName":"Example","appLogoUrl":"https://app.example/logo.png","custom":{"environment":"test"}}}""",
-                    ).build(),
+            server.enqueueJson(
+                """{"metadata":{"appUrl":"https://app.example","appName":"Example","appLogoUrl":"https://app.example/logo.png","custom":{"environment":"test"}}}""",
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"sessionId":"session-1","expiry":"2099-01-01T00:00:00Z"}""",
-                    ).build(),
+            server.enqueueJson("""{"sessionId":"session-1","expiry":"2099-01-01T00:00:00Z"}""")
+            server.enqueueJson(
+                """{"session":{"sessionId":"session-1","walletId":"wallet-main","signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[{"kind":"nativeTransfer","nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}}]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"session":{"sessionId":"session-1","walletId":"wallet-main","signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[{"kind":"nativeTransfer","nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}}]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"entries":[{"grant":{"kind":"nativeTransfer","nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}},"used":"25"}]}""",
-                    ).build(),
+            server.enqueueJson(
+                """{"entries":[{"grant":{"kind":"nativeTransfer","nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}},"used":"25"}]}""",
             )
             val client = restoredWalletClient("1710000114")
             val grant =
@@ -324,7 +171,7 @@ class WalletAccessTest {
             assertEquals(
                 """{"credentialId":"remote-credential","walletId":"wallet-main",""" +
                     """"grants":{"entries":[{"kind":"nativeTransfer",""" +
-                    """"nativeTransfer":{"to":"0x2222222222222222222222222222222222222222","limit":"100"}}]},""" +
+                    """"nativeTransfer":{"to":["0x2222222222222222222222222222222222222222"],"limit":"100"}}]},""" +
                     """"expiry":"2099-01-01T00:00:00Z","chainId":"137"}""",
                 requireNotNull(authorize.body).utf8(),
             )
@@ -342,39 +189,9 @@ class WalletAccessTest {
     @Test
     fun getIdTokenUsesGeneratedWaasRequest() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"idToken":"id-token-value"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"idToken":"id-token-value"}""")
 
-            val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000113"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
-                )
-            assertTrue(client.restorePersistedSession())
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000113")
 
             val idToken =
                 client.getIdToken(
@@ -410,14 +227,11 @@ class WalletAccessTest {
         runBlocking {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     credentialSigner = TrackingCredentialSigner(available = false, nonceValue = "42"),
                 )
             client.restoreSession(activeSessionSnapshot())
@@ -432,13 +246,120 @@ class WalletAccessTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun remoteAccessSessionReadsContractCallTypedDataAndUnknownGrants() =
+        runBlocking {
+            server.enqueueJson(
+                """{"session":{"sessionId":"session-1","walletId":"wallet-main",""" +
+                    """"signerAddress":"0x3333333333333333333333333333333333333333","grants":{"entries":[""" +
+                    """{"kind":"contractCall","contractCall":{"to":"0x4444444444444444444444444444444444444444",""" +
+                    """"signature":"transfer(address to,uint256 amount)",""" +
+                    """"params":[{"name":"amount","type":"uint256","operation":"lte","value":"10"}]}},""" +
+                    """{"kind":"typedDataSign","typedDataSign":{"domain":{"name":"Permit","chainId":"137"},""" +
+                    """"types":{"Order":[{"name":"amount","type":"uint256"}]},"primaryType":"Order",""" +
+                    """"maxUses":3,"window":{"start":"2099-01-01T00:00:00Z","duration":3600,"maxUses":1}}},""" +
+                    """{"kind":"futureGrant","futureGrant":{"x":1}}""" +
+                    """]},"chainId":"137","expiresAt":"2099-01-01T00:00:00Z"}}""",
+            )
+            val client = restoredWalletClient("1710000115")
+
+            val grants = client.getRemoteAccessSession("session-1").grants
+
+            assertEquals(3, grants.size)
+            val call = grants[0] as SmartSessionGrant.ContractCall
+            assertEquals("transfer(address to,uint256 amount)", call.signature)
+            assertEquals(SmartSessionRuleOperation.Lte, call.params?.single()?.operation)
+            val typed = grants[1] as SmartSessionGrant.TypedDataSign
+            assertEquals(137L, typed.domain.chainId)
+            assertEquals("Order", typed.primaryType)
+            assertEquals(3u, typed.maxUses)
+            assertEquals(3600u, typed.window?.durationSeconds)
+            assertEquals(SmartSessionGrant.Unknown, grants[2])
+        }
+
+    @Test
+    fun smartSessionGrantsRefuseAWrongAddressChecksumBeforeAnyRequest() =
+        runBlocking {
+            val client = restoredWalletClient("1710000131")
+            val valid = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val invalid = "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val grants =
+                listOf(
+                    "to[1]" to SmartSessionGrant.NativeTransfer(listOf(valid, invalid), BigInteger.ONE),
+                    "token" to SmartSessionGrant.Erc20Transfer(token = invalid, limit = BigInteger.ONE),
+                    "to" to SmartSessionGrant.Erc20Transfer(token = valid, to = invalid, limit = BigInteger.ONE),
+                    "to" to SmartSessionGrant.ContractCall(to = invalid, signature = "ping()"),
+                    "params[1].value" to
+                        SmartSessionGrant.ContractCall(
+                            to = valid,
+                            signature = "transfer(address to,uint256 amount)",
+                            params =
+                                listOf(
+                                    ContractCallParamConstraint("amount", "uint256", SmartSessionRuleOperation.Lte, "10"),
+                                    ContractCallParamConstraint("to", "address", SmartSessionRuleOperation.Equal, invalid),
+                                ),
+                        ),
+                    "domain.verifyingContract" to
+                        SmartSessionGrant.TypedDataSign(
+                            domain = TypedDataDomainPin("Permit", "1", chainId = 80002, verifyingContract = invalid),
+                            types = JsonObject(emptyMap()),
+                            primaryType = "Permit",
+                        ),
+                )
+
+            grants.forEach { (field, grant) ->
+                val error =
+                    runCatching {
+                        client.authorizeRemoteAccess("credential-1", Network.AMOY, listOf(grant), "2099-01-01T00:00:00Z")
+                    }.exceptionOrNull() as OMSWalletException
+                assertEquals(OMSWalletErrorCode.ValidationError, error.code)
+                assertEquals(
+                    "grants[0].$field is not a valid address: the checksum of $invalid does not match. " +
+                        "Copy the address again from its source.",
+                    error.message,
+                )
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+    /** Two pages of one credential each; the first carries the cursor "next". */
+    private fun enqueueTwoAccessPages() {
+        server.enqueueJson(
+            """
+            {
+              "credentials": [
+                {
+                  "credentialId": "credential-1",
+                  "type": "direct",
+                  "expiresAt": "2099-01-01T00:00:00Z",
+                  "isCaller": true
+                }
+              ],
+              "page": {"cursor": "next"}
+            }
+            """.trimIndent(),
+        )
+        server.enqueueJson(
+            """
+            {
+              "credentials": [
+                {
+                  "credentialId": "credential-2",
+                  "type": "direct",
+                  "expiresAt": "2026-01-02T00:00:00Z",
+                  "isCaller": false
+                }
+              ],
+              "page": {}
+            }
+            """.trimIndent(),
+        )
+    }
+
     private fun restoredWalletClient(nonce: String): WalletClient =
         restoredTestWalletClient(
             environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                ),
+                server.environment(),
             wallet = testWallet("wallet-main", "0x1111111111111111111111111111111111111111"),
             nonceValue = nonce,
         )

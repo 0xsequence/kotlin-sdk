@@ -36,14 +36,9 @@ fun JavaExec.configureApiDocs(mode: String) {
     inputs.file(presentationConfig)
     if (mode == "generate") {
         outputs.file(apiDocument)
-    } else if (mode == "check") {
+    } else {
         inputs.file(apiDocument)
     }
-}
-
-tasks.register<JavaExec>("listApiDocsSymbols") {
-    description = "Lists source-visible public symbols in source order."
-    configureApiDocs("list")
 }
 
 val generateApiDocs =
@@ -56,9 +51,6 @@ val generateApiDocs =
 tasks.register<JavaExec>("checkApiDocs") {
     description = "Checks docs/api.md drift and public-symbol grouping."
     configureApiDocs("check")
-    dependsOn(
-        tasks.named("test"),
-        ":oms-wallet-kotlin-sdk:checkPublicApiDoesNotExposeGeneratedWaas",
-    )
+    dependsOn(tasks.named("test"))
     mustRunAfter(generateApiDocs)
 }

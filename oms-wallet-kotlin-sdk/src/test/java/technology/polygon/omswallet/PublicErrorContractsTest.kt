@@ -19,14 +19,16 @@ import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.models.AbiArg
+import technology.polygon.omswallet.models.OMSWalletIdentity
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletImportCipherSuite
-import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.CompleteAuthResult
 import technology.polygon.omswallet.wallet.CredentialSigner
 import technology.polygon.omswallet.wallet.CustomOidcProviderConfig
+import technology.polygon.omswallet.wallet.EnclaveAttestationCheck
 import technology.polygon.omswallet.wallet.IgnoringCredentialRefreshLauncher
 import technology.polygon.omswallet.wallet.InMemoryOidcRedirectAuthStore
 import technology.polygon.omswallet.wallet.InMemorySessionStore
@@ -43,6 +45,8 @@ import technology.polygon.omswallet.wallet.WalletSigningAlgorithm
 import technology.polygon.omswallet.wallet.activeSessionSnapshot
 import technology.polygon.omswallet.wallet.completeAuthResponseBody
 import technology.polygon.omswallet.wallet.enqueueJson
+import technology.polygon.omswallet.wallet.environment
+import technology.polygon.omswallet.wallet.restorePersistedSession
 import technology.polygon.omswallet.wallet.testWallet
 import technology.polygon.omswallet.wallet.walletFixture
 import java.io.IOException
@@ -93,13 +97,7 @@ class PublicErrorContractsTest {
     @Test
     fun preservesWalletImportAttestationFailuresAcrossWebRpc() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("{}")
-                    .build(),
-            )
+            server.enqueueJson("{}")
             val client =
                 createOmsClientWithSession(
                     walletImportTrustedPcr0s = setOf("a".repeat(96)),
@@ -117,6 +115,70 @@ class PublicErrorContractsTest {
                     client.wallet.getWalletImportRecipientKey(WalletImportCipherSuite.P256Sha256Aes256Gcm)
                 },
             )
+        }
+
+    @Test
+    fun aServerThatIsDownIsARequestFailureNotAnAttestationFailure() =
+        runBlocking {
+            val hint =
+                "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
+            // Without a document the body is not WaaS's: its error code is neither mapped nor shown.
+            val body = """{"error":"AccountNotFound","code":7301,"msg":"unproven","status":404}"""
+
+            suspend fun failureOf(
+                status: Int,
+                call: suspend (OMSWallet) -> Any?,
+            ): SerializedError {
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(status)
+                        .body(body)
+                        .build(),
+                )
+                val client = createOmsClientWithSession(walletImportTrustedPcr0s = setOf("a".repeat(96)))
+                return publicError { call(client) }
+            }
+
+            fun requestFailure(
+                operation: String,
+                status: Int,
+                retryable: Boolean,
+            ) = error(
+                name = "OMSWalletRequestException",
+                code = "OMS_REQUEST_FAILED",
+                operation = operation,
+                message =
+                    "The request to the wallet service failed (HTTP $status)." +
+                        if (status == 401 || status == 403) " $hint" else "",
+                status = status,
+                retryable = retryable,
+            )
+
+            for ((status, retryable) in listOf(401 to false, 403 to false, 429 to true, 502 to true)) {
+                assertEquals(
+                    requestFailure("wallet.listWallets", status, retryable),
+                    failureOf(status) { it.wallet.listWallets() },
+                )
+            }
+            assertEquals(
+                requestFailure("wallet.startEmailAuth", 502, retryable = true),
+                failureOf(502) { it.wallet.startEmailAuth("user@example.com") },
+            )
+            assertEquals(
+                requestFailure("wallet.createWallet", 401, retryable = false),
+                failureOf(401) { it.wallet.createWallet() },
+            )
+
+            val lostCreate = failureOf(502) { it.wallet.createWallet() }
+            assertEquals("OMS_WALLET_OUTCOME_UNCONFIRMED", lostCreate.code)
+            assertEquals(502, lostCreate.status)
+            assertEquals(false, lostCreate.retryable)
+
+            // An answer that claims success has to prove it is WaaS's.
+            for (call in listOf<suspend (OMSWallet) -> Any?>({ it.wallet.listWallets() }, { it.wallet.createWallet() })) {
+                assertEquals("OMS_ATTESTATION_VERIFICATION_FAILED", failureOf(200, call).code)
+            }
         }
 
     @Test
@@ -148,7 +210,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_AUTH_COMMITMENT_CONSUMED",
                     operation = "wallet.completeEmailAuth",
-                    message = "The authentication commitment has already been used",
+                    message = "The authentication commitment has already been used: commitment was completed at 2026-01-01T00:00:00Z",
                     status = 400,
                     retryable = false,
                     upstreamError =
@@ -185,7 +247,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "wallet.startEmailAuth",
-                    message = "bad response",
+                    message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                     status = 502,
                     retryable = true,
                     upstreamError =
@@ -267,6 +329,82 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun waasErrorMessagesCarryTheReasonAndTheUnauthorizedHint() =
+        runBlocking {
+            val hint =
+                "Check the publishable key in the OMS Dashboard. It must have no allowed origins, because this SDK sends no origin."
+            val cases =
+                listOf(
+                    Triple(
+                        400,
+                        """{"error":"InvalidRequest","code":7200,"msg":"The request was invalid","cause":"invalid to address: 0x12"}""",
+                        "The request was invalid: invalid to address: 0x12",
+                    ),
+                    Triple(401, """{"error":"AccessError","code":7007,"msg":"Access error"}""", "Access error. $hint"),
+                    Triple(401, """{"msg":"InvalidCredentials"}""", "InvalidCredentials. $hint"),
+                    Triple(401, "<html>denied</html>", "bad response. $hint"),
+                    Triple(401, """{"error":"Unauthorized","code":7207,"msg":"Unauthorized"}""", "Unauthorized"),
+                    Triple(
+                        401,
+                        """{"error":"StepUpRequired","code":7209,"msg":"Re-authentication required"}""",
+                        "Re-authentication required",
+                    ),
+                    Triple(
+                        503,
+                        """{"message":"no healthy upstream"}""",
+                        "Unreadable response from the wallet service (HTTP 503). If this repeats, check the publishable key.",
+                    ),
+                )
+
+            cases.forEach { (status, body, message) ->
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(status)
+                        .body(body)
+                        .build(),
+                )
+
+                assertEquals(body, message, publicError { createOmsClient().wallet.startEmailAuth("user@example.com") }.message)
+            }
+        }
+
+    @Test
+    fun emailCodeRefusalsHaveTheirOwnCodes() =
+        runBlocking {
+            val cases =
+                listOf(
+                    Triple(7003, "OMS_CODE_INCORRECT", "The code is incorrect. Check it and try again."),
+                    Triple(7004, "OMS_CODE_EXPIRED", "This code can no longer be used. Call startEmailAuth to send a new one."),
+                    Triple(7005, "OMS_CODE_EXPIRED", "This code can no longer be used. Call startEmailAuth to send a new one."),
+                )
+
+            cases.forEach { (waasCode, code, message) ->
+                server.enqueueJson("""{"verifier":"verifier-1","loginHint":"user@example.com","challenge":"challenge-1"}""")
+                val refusal =
+                    MockResponse
+                        .Builder()
+                        .code(400)
+                        .body("""{"error":"Refused","code":$waasCode,"msg":"refused","status":400}""")
+                        .build()
+                server.enqueue(refusal)
+                server.enqueue(refusal)
+                val client = createOmsClient()
+                client.wallet.startEmailAuth("user@example.com")
+
+                // The pending sign-in stays, so a second code still reaches the service.
+                repeat(2) {
+                    val failure = publicError { client.wallet.completeEmailAuth("123456") }
+
+                    assertEquals(code, failure.code)
+                    assertEquals(message, failure.message)
+                    assertEquals(false, failure.retryable)
+                    assertEquals(waasCode.toString(), failure.upstreamError?.code)
+                }
+            }
+        }
+
+    @Test
     fun snapshotsEmailAuthCompletionLocalStateErrors() =
         runBlocking {
             val client = createOmsClient()
@@ -276,10 +414,21 @@ class PublicErrorContractsTest {
                     name = "OMSWalletSessionException",
                     code = "OMS_SESSION_MISSING",
                     operation = "wallet.completeEmailAuth",
-                    message = "No pending email auth attempt",
+                    message = "No email sign-in in progress. Call startEmailAuth first.",
                 ),
                 publicError {
                     client.wallet.completeEmailAuth("123456")
+                },
+            )
+            assertEquals(
+                error(
+                    name = "OMSWalletSessionException",
+                    code = "OMS_SESSION_MISSING",
+                    operation = "wallet.completeEmailLink",
+                    message = "No email link in progress. Call startEmailLink first.",
+                ),
+                publicError {
+                    client.wallet.completeEmailLink("123456")
                 },
             )
         }
@@ -682,10 +831,11 @@ class PublicErrorContractsTest {
                     labeled(
                         "wallet.handleOidcRedirectCallback.providerError",
                         error(
-                            name = "OMSWalletValidationException",
-                            code = "OMS_VALIDATION_ERROR",
+                            name = "OMSWalletRequestException",
+                            code = "OMS_SIGN_IN_CANCELLED",
                             operation = "wallet.handleOidcRedirectCallback",
-                            message = "User cancelled",
+                            message = "The sign-in was cancelled.",
+                            retryable = false,
                         ),
                     ),
                     labeled(
@@ -945,6 +1095,25 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun addressAlreadyImportedReportsStatus409WhateverStatusWaasAnswersWith() =
+        runBlocking {
+            server.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(400)
+                    .body("""{"error":"AddressAlreadyImported","code":7313,"msg":"Address already imported","status":400}""")
+                    .build(),
+            )
+            val client = createRestoredWalletClient()
+
+            val failure = publicError { client.useWallet("wallet-imported") }
+
+            assertEquals("OMS_WALLET_ADDRESS_ALREADY_IMPORTED", failure.code)
+            assertEquals(409, failure.status)
+            assertEquals(false, failure.retryable)
+        }
+
+    @Test
     fun snapshotsTransactionLocalValidationErrorsWithoutUpstreamDetails() =
         runBlocking {
             server.enqueueJson(prepareTransactionResponse(txnId = "txn-no-fee-options", feeOptions = "[]", sponsored = false))
@@ -962,10 +1131,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -975,13 +1141,16 @@ class PublicErrorContractsTest {
     fun snapshotsTransactionExecuteFailuresAsUnconfirmedWrites() =
         runBlocking {
             server.enqueueJson(prepareTransactionResponse(txnId = "txn-execute", feeOptions = "[]", sponsored = true))
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(502)
-                    .body("<html>Bad Gateway</html>")
-                    .build(),
-            )
+            // The Execute and its three resends with the same txnId.
+            repeat(4) {
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(502)
+                        .body("<html>Bad Gateway</html>")
+                        .build(),
+                )
+            }
 
             val client = createRestoredWalletClient()
 
@@ -1007,10 +1176,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1034,7 +1200,8 @@ class PublicErrorContractsTest {
 
             val client = createRestoredWalletClient()
 
-            // WaaS rejects a stale nonce before running Execute, so a still-rejected Execute was never submitted.
+            // WaaS rejects a stale nonce or a concurrent account change before running Execute, so a
+            // still-rejected Execute was never submitted, and trying again may succeed.
             assertEquals(
                 error(
                     name = "OMSWalletRequestException",
@@ -1042,7 +1209,7 @@ class PublicErrorContractsTest {
                     operation = "wallet.sendTransaction",
                     message = "Precondition failed; try again with a higher nonce value",
                     status = 412,
-                    retryable = false,
+                    retryable = true,
                     upstreamError =
                         upstream(
                             service = "Waas",
@@ -1056,10 +1223,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1069,8 +1233,8 @@ class PublicErrorContractsTest {
     @Test
     fun snapshotsExecuteRefusedBeforeSubmissionAsRequestFailure() =
         runBlocking {
-            // WaaS raises these before Execute submits anything: its credential middleware rejects the
-            // signature (7201) or usage (7205), and 7207 comes only from checks that run before submission.
+            // WaaS raises these before Execute submits anything: it refuses the signature (7201) or the
+            // usage (7205) before running the method, and 7207 comes only from checks before submission.
             for ((status, name, code) in listOf(
                 Triple(400, "InvalidSignature", 7201),
                 Triple(429, "UsageLimitExceeded", 7205),
@@ -1106,7 +1270,7 @@ class PublicErrorContractsTest {
                     publicError {
                         client.sendTransaction(
                             network = Network.POLYGON,
-                            request = SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO),
+                            request = transferRequest,
                         )
                     },
                 )
@@ -1151,10 +1315,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1194,10 +1355,7 @@ class PublicErrorContractsTest {
                         createRestoredWalletClient().sendTransaction(
                             network = Network.POLYGON,
                             request =
-                                SendTransactionRequest(
-                                    to = "0x1111111111111111111111111111111111111111",
-                                    value = BigInteger.ZERO,
-                                ),
+                            transferRequest,
                         )
                     },
                 ),
@@ -1241,10 +1399,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1278,10 +1433,7 @@ class PublicErrorContractsTest {
                     client.sendTransaction(
                         network = Network.POLYGON,
                         request =
-                            SendTransactionRequest(
-                                to = "0x1111111111111111111111111111111111111111",
-                                value = BigInteger.ZERO,
-                            ),
+                        transferRequest,
                     )
                 },
             )
@@ -1345,6 +1497,53 @@ class PublicErrorContractsTest {
         }
 
     @Test
+    fun snapshotsStepUpAndGuardErrorsWithUpstreamDetails() =
+        runBlocking {
+            val cases =
+                listOf(
+                    Triple("StepUpRequired", 7209, 401),
+                    Triple("GuardRejected", 7315, 403),
+                    Triple("GuardUnavailable", 7316, 503),
+                )
+            cases.forEach { (name, code, status) ->
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(status)
+                        .body("""{"error":"$name","code":$code,"msg":"$name","status":$status}""")
+                        .build(),
+                )
+            }
+
+            val client = createRestoredWalletClient()
+            val expected =
+                listOf(
+                    Triple("wallet.unlinkAccount", "OMS_STEP_UP_REQUIRED", false),
+                    Triple("wallet.signMessage", "OMS_GUARD_REJECTED", false),
+                    Triple("wallet.signMessage", "OMS_GUARD_UNAVAILABLE", true),
+                ).zip(cases) { (operation, publicCode, retryable), (name, code, status) ->
+                    error(
+                        name = "OMSWalletRequestException",
+                        code = publicCode,
+                        operation = operation,
+                        message = name,
+                        status = status,
+                        retryable = retryable,
+                        upstreamError = upstream(service = "Waas", name = name, code = code.toString(), message = name, status = status),
+                    )
+                }
+
+            assertEquals(
+                expected,
+                listOf(
+                    publicError { client.unlinkAccount(OMSWalletIdentity(type = "email", subject = "other@example.com")) },
+                    publicError { client.signMessage(network = Network.AMOY, message = "hello") },
+                    publicError { client.signMessage(network = Network.AMOY, message = "hello") },
+                ),
+            )
+        }
+
+    @Test
     fun snapshotsIndexerBackendErrorsWithUpstreamDetails() =
         runBlocking {
             server.enqueue(
@@ -1363,7 +1562,7 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "indexer.getBalances",
-                    message = "Indexer is unavailable",
+                    message = "Indexer is unavailable: upstream node timed out",
                     status = 503,
                     retryable = true,
                     upstreamError =
@@ -1412,13 +1611,13 @@ class PublicErrorContractsTest {
                     name = "OMSWalletRequestException",
                     code = "OMS_HTTP_ERROR",
                     operation = "indexer.getBalances",
-                    message = "indexer.getBalances failed with HTTP 502",
+                    message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                     status = 502,
                     retryable = true,
                     upstreamError =
                         upstream(
                             service = "Indexer",
-                            message = "indexer.getBalances failed with HTTP 502",
+                            message = "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
                             status = 502,
                         ),
                 ),
@@ -1461,13 +1660,7 @@ class PublicErrorContractsTest {
     @Test
     fun snapshotsIndexerMalformedResponseErrorsWithUpstreamDetails() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("not-json")
-                    .build(),
-            )
+            server.enqueueJson("not-json")
 
             val client = createIndexerClient()
 
@@ -1544,14 +1737,17 @@ class PublicErrorContractsTest {
         walletImportTrustedPcr0s: Set<String>? = null,
     ): OMSWallet =
         OMSWallet.createForTesting(
-            publishableKey = "test-publishable-key",
-            projectId = "test-project-id",
-            environment = testEnvironment(),
-            okHttpClient = okHttpClient,
-            sessionStore = InMemorySessionStore(),
-            oidcRedirectAuthStore = oidcRedirectAuthStore,
-            credentialSigner = credentialSigner,
-            walletImportTrustedPcr0s = walletImportTrustedPcr0s,
+            OMSWalletParts(
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                okHttpClient = okHttpClient,
+                sessionStore = InMemorySessionStore(),
+                oidcRedirectAuthStore = oidcRedirectAuthStore,
+                credentialSigner = credentialSigner,
+                // Pinned measurements exercise the real verifier; without them the mock server sends no documents.
+                attestationCheck = walletImportTrustedPcr0s?.let(::EnclaveAttestationCheck) ?: AcceptingAttestationCheck,
+            ),
         )
 
     private fun createOmsClientWithSession(
@@ -1565,9 +1761,10 @@ class PublicErrorContractsTest {
     private fun createRestoredWalletClient(okHttpClient: OkHttpClient = OkHttpClient()): WalletClient {
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = testEnvironment(),
+                environment = server.environment(),
                 transport = OMSWalletHttpClient(okHttpClient),
                 sessionStore =
                     InMemorySessionStore(
@@ -1589,15 +1786,9 @@ class PublicErrorContractsTest {
 
     private fun createIndexerClient(transport: OMSWalletHttpClient = OMSWalletHttpClient()): IndexerClient =
         IndexerClient.create(
-            publishableKey = "test-publishable-key",
-            environment = testEnvironment(),
+            publishableKey = { "test-publishable-key" },
+            environment = server.environment(),
             transport = transport,
-        )
-
-    private fun testEnvironment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
         )
 
     private fun testOidcProvider(): CustomOidcProviderConfig =
@@ -1669,7 +1860,7 @@ class PublicErrorContractsTest {
 
     private fun missingSession(
         operation: String,
-        message: String = "No active wallet session",
+        message: String = "No active wallet session. Sign in first with startEmailAuth or signInAsGuest.",
     ): LabeledError =
         labeled(
             operation,
@@ -1778,6 +1969,8 @@ class PublicErrorContractsTest {
 
         override fun clear() = Unit
     }
+
+    private val transferRequest = SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO)
 
     private data class SerializedError(
         val name: String?,

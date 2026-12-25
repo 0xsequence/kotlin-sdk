@@ -22,7 +22,8 @@ and stale expiry paths are coordinated.
   protected wallet operation checking the session before use. Past the lifetime
   cap, both end it without a request; otherwise both read the expiry from WaaS
   first: an extended expiry keeps the session, and only a session WaaS reports
-  ended (or a WaaS without `GetCredential`) expires.
+  ended expires. A guest session whose credential ended signs in again with the
+  guest key instead (see Guest sessions below).
 - WaaS ends a session about 10 days after its last use, and never after its
   lifetime cap `N`. Every request signed with the session's credential,
   `GetCredential` included, moves the expiry toward 10 days after it, capped at
@@ -49,49 +50,65 @@ and stale expiry paths are coordinated.
 - `signOut()` or a new auth flow clears or replaces stored session metadata,
   which cancels stale expired-session replay.
 
+## Session state
+
+`SessionHolder` (`session/SessionHolder.kt`) is the only writer of a scope's session. The session is one
+`SessionState`: signed out, signing in, choosing a wallet, or active. Each
+sign-in step and wallet switch is a new state object, and one `Login` object
+stands for the sign-in across them, so `===` answers whether an operation still
+belongs to the session: a wallet operation keeps the state it was called in, and
+a guest upgrade keeps the `Login`. `install` is the only way into a state and
+`end` the only way out of a sign-in.
+
+Another client or process can sign in with the same key and stores. A sign-in the
+SDK ends after its key was replaced, or ends as expired, deletes only what still
+names its own key, and an update to a session never recreates a deleted record or
+overwrites another sign-in's.
+
 ## Credential Refresh
 
-`refreshSessionCredential` in `WalletClient` is the only refresh primitive.
-Concurrent callers for the same session share one in-flight request, and a
-result is applied only while the session revision that started it is current
-(expiry updates do not bump the revision, so in-flight operations keep their
-ownership). Outcomes:
+`renew` (`session/Renewal.kt`) is the only refresh primitive. One `GetCredential`
+runs per session state at a time, concurrent callers share it, and its result
+is applied only while that state is current (an expiry update keeps the state,
+so in-flight operations keep their ownership). It runs apart from its callers:
+cancelling one stops only that wait. Outcomes:
 
 | Outcome | Cause | Effect |
 |---|---|---|
-| Refreshed | `GetCredential` succeeded with a parseable `expiresAt` | The expiry replaces the session expiry (later or earlier), is saved to the session store, and reschedules the expiry task; its completion time becomes the last expiry read |
+| Renewed | `GetCredential` succeeded with a parseable `expiresAt` | The expiry replaces the session expiry (later or earlier), is saved to the session store, and reschedules the expiry task; its completion time becomes the last expiry read |
 | Ended | 7202 or 7203 (the transport ends the session), or 7207 (the refresh ends it) | The session ended and listeners were notified |
-| Unsupported | `WebrpcBadRoute` (WaaS without `GetCredential`) | Refreshes are skipped and local expiry stays exact for 15 minutes; then the next trigger probes `GetCredential` again, and an answer clears it while another `WebrpcBadRoute` restarts the 15 minutes |
-| Unavailable | Network or any other error, or an `expiresAt` that does not parse | Session unchanged |
-| Busy | A signed session request was in flight when a background refresh tried to start, or the caller that started the shared refresh was cancelled | Skipped until the next trigger; a caller that needs an answer (a protected operation) starts a new refresh |
+| Unreachable | Network or any other error, or an `expiresAt` that does not parse | Session unchanged |
+| Skipped | A signed session request was in flight when a background refresh tried to start, or the state was left | Skipped until the next trigger; a caller that needs an answer (a protected operation) starts a new refresh |
 
 Triggers:
 
-- Session read (`readSessionExpiryInForeground`), after a restore and from the
+- Session read (`readExpiryInForeground`), after a restore and from the
   expiry task: reads the expiry once the app has a started activity (the
   process lifecycle, `ProcessLifecycleOwner`), because the read extends the
   session: a process started in the background (a push message, a broadcast, a
   scheduled job, or boot) runs it once an activity starts, and skips it if the
   session changed meanwhile or another read succeeded since it was requested.
-  Only one read is pending at a time; the expiry task joins one already waiting.
-  Refreshed keeps the session; Ended expires it; Unsupported makes a locally
-  expired session expire; Unavailable or Busy keep the session and retry the
-  read after 60 seconds, doubling up to 15 minutes, each time once the app is in
-  the foreground. A restore leaves the 6-hour refresh clock unset, and so does a
-  read that is Busy or Unavailable, so until a read reaches WaaS the next
-  successful signed call refreshes.
-- Expiry task at the local expiry `L`: a session past its lifetime cap, a
-  pending manual wallet selection, or a session on a WaaS known to lack
-  `GetCredential` expires without a request; any other session starts the
-  session read.
+  Only one read is pending at a time; the expiry task joins one already waiting,
+  and a wallet switch or sign-out cancels it. Renewed keeps the session; Ended
+  expires it; Unreachable or Skipped keep the session and retry the read after 60
+  seconds, doubling up to 15 minutes, each time once the app is in the
+  foreground. A restore leaves the 6-hour refresh clock unset, and so does a
+  read that is Skipped or Unreachable, so until a read reaches WaaS the next
+  successful signed call refreshes. A renewed expiry that is still past by the
+  device clock (the clock is far ahead) ends an account session; a guest session
+  is kept and read again with the same backoff.
+- Expiry task at the local expiry `L`: a session past its lifetime cap or a
+  pending manual wallet selection expires without a request; any other session
+  starts the session read.
 - Protected operation on a locally expired session: past the lifetime cap,
   throws `OMS_SESSION_EXPIRED` without a request; otherwise awaits the refresh.
-  Refreshed continues the operation; Ended or Unsupported throw
-  `OMS_SESSION_EXPIRED`; Unavailable throws the network error and keeps the
-  session.
+  Renewed continues the operation; Ended throws `OMS_SESSION_EXPIRED` (a guest
+  session waits for its re-auth and continues); Unreachable throws the network error and keeps the
+  session. A guest session goes on after WaaS confirms or renews its credential even
+  when the expiry is still past by the device clock.
 - After a successful signed call (not `GetCredential`): background refresh when
   the last `GetCredential` sent or sign-in was at least 6 hours ago, or no
-  `GetCredential` has reached WaaS since a restore. A refresh skipped as Busy
+  `GetCredential` has reached WaaS since a restore. A refresh skipped as busy
   sends nothing, so it does not restart the 6 hours and the next successful
   signed call tries again.
 - A signed call other than `GetCredential` answered with 7207 `Unauthorized`:
@@ -108,10 +125,26 @@ background refresh starts only when the credential's queue is empty and is
 skipped otherwise; an awaited refresh waits for its turn within its 30-second
 deadline. Requests from another process, device, or SDK version with the same
 credential are not ordered with these, so one can still reach WaaS after a
-request with a later nonce; WaaS then rejects it in its credential middleware,
-before running the method, with 7206 `PreconditionFailed` (HTTP 412), and the
+request with a later nonce; WaaS then rejects it before running the method,
+with 7206 `PreconditionFailed` (HTTP 412), and the
 signed transport signs it again with a fresh nonce and resends it, at most 2
-times.
+times. `CreateWallet`, `ClaimWallet` and `ImportWallet` are not resent: WaaS also
+answers 7206 when it stored the wallet but lost the race granting access to it.
+
+## Guest sessions
+
+A guest session ends on the same triggers, but the SDK does not publish
+`Expired`: it signs in again with the guest key (device `CommitVerifier` and
+`CompleteAuth`), binds the active wallet again with `UseWallet`, and
+publishes `ExpiryUpdated`. A wallet switched to meanwhile is bound and kept. One
+re-auth runs at a time, in the background, and never during a guest link; an
+operation that found the session locally expired waits for it and continues.
+When the re-auth fails, the session expires as any other. A request that WaaS
+rejects with 7202 or 7203 fails as a request error (`OMS_REQUEST_FAILED` with
+the WaaS status) instead of `OMS_SESSION_EXPIRED`: the session is kept, and the
+call can be retried once the re-auth completes. A `GetCredential` that WaaS
+answers with 7207 `Unauthorized` (the credential was revoked) also starts the
+re-auth instead of ending the session.
 
 ## Flow
 
@@ -137,13 +170,13 @@ flowchart TD
   M -- "No" --> N["Ignore stale task"]
   M -- "Yes" --> O{"Session expired now?"}
   O -- "No" --> G
-  O -- "Yes" --> CP{"Past its lifetime cap, pending selection, or no GetCredential?"}
+  O -- "Yes" --> CP{"Past its lifetime cap or pending selection?"}
   CP -- "Yes" --> P
   CP -- "No" --> RF{"Read the expiry once the app is in the foreground"}
-  RF -- "Refreshed" --> G
-  RF -- "Unavailable or Busy" --> RT["Keep session, read again after a backoff"]
+  RF -- "Renewed" --> G
+  RF -- "Unreachable or Skipped" --> RT["Keep session, read again after a backoff"]
   RT --> RF
-  RF -- "Ended or Unsupported" --> P["Clear in-memory session and signer"]
+  RF -- "Ended" --> P["Clear in-memory session and signer"]
   P --> Q["Keep expired metadata in storage"]
   Q --> K
 
@@ -151,9 +184,9 @@ flowchart TD
   S -- "No" --> T["Continue operation"]
   S -- "Yes, past its lifetime cap" --> P
   S -- "Yes" --> RO{"Refresh credential"}
-  RO -- "Refreshed" --> T
-  RO -- "Unavailable" --> X["Throw network error, keep session"]
-  RO -- "Ended or Unsupported" --> P
+  RO -- "Renewed" --> T
+  RO -- "Unreachable" --> X["Throw network error, keep session"]
+  RO -- "Ended" --> P
   T --> W{"WaaS rejects credential (7202/7203)?"}
   W -- "Yes" --> P
 

@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  * Owns the Android Keystore P-256 credential used to authorize wallet requests.
  *
  * The private key is generated inside Android Keystore and is not exported to
- * SDK session storage. This class persists only the per-credential nonce.
+ * SDK session storage. This class persists only the per-credential nonce, and reads the key each
+ * time: another client of the app may replace it under the same alias.
  */
 internal class AndroidKeystoreP256CredentialSigner(
     context: Context,
@@ -33,18 +34,12 @@ internal class AndroidKeystoreP256CredentialSigner(
     private val nonceLock = nonceLockFor(nonceStoreName, alias)
     private val keyStoreLock = keyStoreLockFor(alias)
 
-    @Volatile
-    private var cachedCredentialId: String? = null
-
-    override fun credentialId(): String =
-        cachedCredentialId
-            ?: credentialId(getOrCreateKeyPair().public).also { cachedCredentialId = it }
+    override fun credentialId(): String = credentialId(getOrCreateKeyPair().public)
 
     override fun existingCredentialId(): String? =
-        cachedCredentialId
-            ?: synchronized(keyStoreLock) {
-                keyStore().getCertificate(alias)?.publicKey?.let(::credentialId)
-            }?.also { cachedCredentialId = it }
+        synchronized(keyStoreLock) {
+            keyStore().getCertificate(alias)?.publicKey?.let(::credentialId)
+        }
 
     override fun nextNonce(): String =
         synchronized(nonceLock) {
@@ -74,7 +69,6 @@ internal class AndroidKeystoreP256CredentialSigner(
             if (store.containsAlias(alias)) {
                 store.deleteEntry(alias)
             }
-            cachedCredentialId = null
         }
         synchronized(nonceLock) {
             check(noncePreferences.edit().remove(alias).commit()) {
@@ -83,17 +77,10 @@ internal class AndroidKeystoreP256CredentialSigner(
         }
     }
 
-    /**
-     * Reads the key actually in the Keystore, not the cached ID, under the Keystore lock that also
-     * guards creating it, and deletes it only while it is [credentialId]. The nonce is kept.
-     */
     override fun clearIfCredentialId(credentialId: String) {
         synchronized(keyStoreLock) {
-            val store = keyStore()
-            val stored = store.getCertificate(alias)?.publicKey?.let(::credentialId)
-            cachedCredentialId = null
-            if (stored != null && stored.equals(credentialId, ignoreCase = true)) {
-                store.deleteEntry(alias)
+            if (existingCredentialId().equals(credentialId, ignoreCase = true)) {
+                keyStore().deleteEntry(alias)
             }
         }
     }

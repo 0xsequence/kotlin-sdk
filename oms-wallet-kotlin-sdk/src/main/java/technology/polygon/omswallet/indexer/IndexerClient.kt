@@ -23,11 +23,13 @@ import technology.polygon.omswallet.OMSWalletRequestException
 import technology.polygon.omswallet.OMSWalletResponseException
 import technology.polygon.omswallet.OMSWalletUpstreamError
 import technology.polygon.omswallet.OMSWalletUpstreamService
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.models.BalancesResult
 import technology.polygon.omswallet.models.ContractTokenBalance
 import technology.polygon.omswallet.models.ContractVerificationStatus
+import technology.polygon.omswallet.models.IndexerNetworkError
 import technology.polygon.omswallet.models.IndexerNetworkType
 import technology.polygon.omswallet.models.MetadataOptions
 import technology.polygon.omswallet.models.NativeTokenBalance
@@ -60,6 +62,9 @@ import technology.polygon.omswallet.network.OMSWalletJson
 import technology.polygon.omswallet.network.objectOrNull
 import technology.polygon.omswallet.network.parseJsonObject
 import technology.polygon.omswallet.network.string
+import technology.polygon.omswallet.unreadableResponseMessage
+import technology.polygon.omswallet.wallet.requireEvmWalletAddress
+import technology.polygon.omswallet.withUnauthorizedHint
 
 class IndexerClient private constructor(
     /** The publishable key, read for each request: the session scope's newest key. */
@@ -68,7 +73,11 @@ class IndexerClient private constructor(
     private val transport: OMSWalletHttpClient,
 ) {
     /**
-     * Gets token and native balances for [walletAddress].
+     * Gets token and native balances for the `0x` [walletAddress].
+     *
+     * Networks that fail to answer are listed in the result's `errors`. Main error codes:
+     * [OMSWalletErrorCode.ValidationError], [OMSWalletErrorCode.HttpError],
+     * [OMSWalletErrorCode.RequestFailed].
      */
     suspend fun getBalances(
         walletAddress: String,
@@ -82,40 +91,40 @@ class IndexerClient private constructor(
         page: TokenBalancesPageRequest = TokenBalancesPageRequest(),
     ): BalancesResult {
         val operation = OMSWalletOperation.IndexerGetBalances
+        requireWalletAddress(walletAddress, operation)
         val response =
             postIndexerGatewayJson(
                 operation = operation,
                 path = "/GetTokenBalancesDetails",
                 body =
-                    buildJsonObject {
-                        if (networks.isNotEmpty()) {
-                            putJsonArray("chainIds") {
-                                networks.forEach { network -> add(network.id) }
-                            }
-                        } else {
-                            put("networkType", networkType.wireValue)
-                        }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") {
-                                add(walletAddress)
-                            }
+                    evmRequestBody(
+                        walletAddress = walletAddress,
+                        networks = networks,
+                        networkType = networkType,
+                        page = page,
+                        filter = {
                             putStringArrayIfNotEmpty("contractWhitelist", contractAddresses)
                             contractStatus?.let { put("contractStatus", it.wireValue) }
                             put("omitNativeBalances", false)
                             omitPrices?.let { put("omitPrices", it) }
                             putStringArrayIfNotEmpty("tokenIDs", tokenIds)
-                        }
-                        put("omitMetadata", includeMetadata == false)
-                        putPage(page)
-                    }.toString(),
+                        },
+                        options = { put("omitMetadata", includeMetadata == false) },
+                    ),
             )
 
         return decodeIndexerResponse(response, operation) { root ->
+            val errors = LinkedHashSet<IndexerNetworkError>()
+            val nativeBalances =
+                flattenGatewayResults(root.requiredObjectArray("nativeBalances"), errors, rowsReportErrors = true)
+                    .map { it.toNativeTokenBalance() }
+            val balances = flattenGatewayResults(root.requiredObjectArray("balances"), errors).map { it.toTokenBalance() }
             BalancesResult(
                 status = response.statusCode,
                 page = root.objectOrNull("page")?.toTokenBalancesPage(),
-                balances = flattenGatewayResults(root.requiredObjectArray("balances")).map { it.toTokenBalance() },
-                nativeBalances = flattenGatewayResults(root.requiredObjectArray("nativeBalances")).map { it.toNativeTokenBalance() },
+                balances = balances,
+                nativeBalances = nativeBalances,
+                errors = errors.toList(),
             )
         }
     }
@@ -139,23 +148,18 @@ class IndexerClient private constructor(
         page: TokenBalancesPageRequest = TokenBalancesPageRequest(),
     ): TransactionHistoryResult {
         val operation = OMSWalletOperation.IndexerGetTransactionHistory
+        requireWalletAddress(walletAddress, operation)
         val response =
             postIndexerGatewayJson(
                 operation = operation,
                 path = "/GetTransactionHistory",
                 body =
-                    buildJsonObject {
-                        if (networks.isNotEmpty()) {
-                            putJsonArray("chainIds") {
-                                networks.forEach { network -> add(network.id) }
-                            }
-                        } else {
-                            put("networkType", networkType.wireValue)
-                        }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") {
-                                add(walletAddress)
-                            }
+                    evmRequestBody(
+                        walletAddress = walletAddress,
+                        networks = networks,
+                        networkType = networkType,
+                        page = page,
+                        filter = {
                             putStringArrayIfNotEmpty("contractAddresses", contractAddresses)
                             putStringArrayIfNotEmpty("transactionHashes", transactionHashes)
                             putStringArrayIfNotEmpty("metaTransactionIDs", metaTransactionIds)
@@ -163,29 +167,37 @@ class IndexerClient private constructor(
                             toBlock?.let { put("toBlock", it) }
                             tokenId?.let { put("tokenID", it) }
                             omitPrices?.let { put("omitPrices", it) }
-                        }
-                        put("includeMetadata", includeMetadata)
-                        metadataOptions?.let { options ->
-                            putJsonObject("metadataOptions") {
-                                options.verifiedOnly?.let { put("verifiedOnly", it) }
-                                options.unverifiedOnly?.let { put("unverifiedOnly", it) }
-                                putStringArrayIfNotEmpty("includeContracts", options.includeContracts)
+                        },
+                        options = {
+                            put("includeMetadata", includeMetadata)
+                            metadataOptions?.let { options ->
+                                putJsonObject("metadataOptions") {
+                                    options.verifiedOnly?.let { put("verifiedOnly", it) }
+                                    options.unverifiedOnly?.let { put("unverifiedOnly", it) }
+                                    putStringArrayIfNotEmpty("includeContracts", options.includeContracts)
+                                }
                             }
-                        }
-                        putPage(page)
-                    }.toString(),
+                        },
+                    ),
             )
 
         return decodeIndexerResponse(response, operation) { root ->
+            val errors = LinkedHashSet<IndexerNetworkError>()
+            val transactions = flattenGatewayResults(root.requiredObjectArray("transactions"), errors).map { it.toTransaction() }
             TransactionHistoryResult(
                 status = response.statusCode,
                 page = root.objectOrNull("page")?.toTokenBalancesPage(),
-                transactions = flattenGatewayResults(root.requiredObjectArray("transactions")).map { it.toTransaction() },
+                transactions = transactions,
+                errors = errors.toList(),
             )
         }
     }
 
-    /** Gets native SOL and fungible-token balances for [walletAddress]. */
+    /**
+     * Gets native SOL and fungible-token balances for [walletAddress].
+     *
+     * Main error codes: [OMSWalletErrorCode.HttpError], [OMSWalletErrorCode.RequestFailed].
+     */
     suspend fun getSolanaBalances(
         walletAddress: String,
         networks: List<SolanaNetwork> = listOf(SolanaNetwork.Mainnet, SolanaNetwork.Devnet),
@@ -196,22 +208,16 @@ class IndexerClient private constructor(
     ): SolanaBalancesResult {
         val operation = OMSWalletOperation.IndexerGetSolanaBalances
         val response =
-            postIndexerGatewayJson(
+            postNonEvmBalances(
                 operation = operation,
                 baseUrl = environment.solanaIndexerGatewayUrl,
                 webRpcHeaderValue = solanaIndexerGatewayWebrpcHeaderValue,
-                path = "/GetTokenBalancesDetails",
-                body =
-                    buildJsonObject {
-                        putJsonArray("networks") { networks.forEach { add(it.wireValue) } }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") { add(walletAddress) }
-                            omitNativeBalances?.let { put("omitNativeBalances", it) }
-                            putStringArrayIfNotEmpty("contractWhitelist", mintAddresses)
-                            putStringArrayIfNotEmpty("contractBlacklist", excludedMintAddresses)
-                        }
-                        put("omitMetadata", includeMetadata == false)
-                    }.toString(),
+                networks = networks.map { it.wireValue },
+                walletAddress = walletAddress,
+                includeMetadata = includeMetadata,
+                omitNativeBalances = omitNativeBalances,
+                contractWhitelist = mintAddresses,
+                contractBlacklist = excludedMintAddresses,
             )
         return decodeIndexerResponse(response, operation) { root ->
             SolanaBalancesResult(
@@ -227,6 +233,8 @@ class IndexerClient private constructor(
      *
      * [contractAddresses] limits fungible results to those TRC-20 contracts, and
      * [excludedContractAddresses] removes them. TRC-10 tokens are not supported.
+     *
+     * Main error codes: [OMSWalletErrorCode.HttpError], [OMSWalletErrorCode.RequestFailed].
      */
     suspend fun getTronBalances(
         walletAddress: String,
@@ -238,22 +246,16 @@ class IndexerClient private constructor(
     ): TronBalancesResult {
         val operation = OMSWalletOperation.IndexerGetTronBalances
         val response =
-            postIndexerGatewayJson(
+            postNonEvmBalances(
                 operation = operation,
                 baseUrl = environment.tronIndexerGatewayUrl,
                 webRpcHeaderValue = tronIndexerGatewayWebrpcHeaderValue,
-                path = "/GetTokenBalancesDetails",
-                body =
-                    buildJsonObject {
-                        putJsonArray("networks") { networks.forEach { add(it.wireValue) } }
-                        putJsonObject("filter") {
-                            putJsonArray("accountAddresses") { add(walletAddress) }
-                            omitNativeBalances?.let { put("omitNativeBalances", it) }
-                            putStringArrayIfNotEmpty("contractWhitelist", contractAddresses)
-                            putStringArrayIfNotEmpty("contractBlacklist", excludedContractAddresses)
-                        }
-                        put("omitMetadata", includeMetadata == false)
-                    }.toString(),
+                networks = networks.map { it.wireValue },
+                walletAddress = walletAddress,
+                includeMetadata = includeMetadata,
+                omitNativeBalances = omitNativeBalances,
+                contractWhitelist = contractAddresses,
+                contractBlacklist = excludedContractAddresses,
             )
         return decodeIndexerResponse(response, operation) { root ->
             TronBalancesResult(
@@ -261,6 +263,74 @@ class IndexerClient private constructor(
                 balances = root.requiredObjectArray("balances").map { it.toTronBalance() },
                 errors = root.requiredObjectArray("errors").map { it.toTronNetworkError() },
             )
+        }
+    }
+
+    /** An EVM gateway request: its networks, the account's [filter], the request [options] and the page. */
+    private fun evmRequestBody(
+        walletAddress: String,
+        networks: List<Network>,
+        networkType: IndexerNetworkType,
+        page: TokenBalancesPageRequest,
+        filter: JsonObjectBuilder.() -> Unit,
+        options: JsonObjectBuilder.() -> Unit,
+    ): String =
+        buildJsonObject {
+            if (networks.isNotEmpty()) {
+                putJsonArray("chainIds") {
+                    networks.forEach { network -> add(network.id) }
+                }
+            } else {
+                put("networkType", networkType.wireValue)
+            }
+            putJsonObject("filter") {
+                putJsonArray("accountAddresses") {
+                    add(walletAddress)
+                }
+                filter()
+            }
+            options()
+            putPage(page)
+        }.toString()
+
+    /** The request the Solana and Tron gateways share. */
+    private suspend fun postNonEvmBalances(
+        operation: OMSWalletOperation,
+        baseUrl: String,
+        webRpcHeaderValue: String,
+        networks: List<String>,
+        walletAddress: String,
+        includeMetadata: Boolean,
+        omitNativeBalances: Boolean?,
+        contractWhitelist: List<String>,
+        contractBlacklist: List<String>,
+    ): OMSWalletHttpResponse =
+        postIndexerGatewayJson(
+            operation = operation,
+            baseUrl = baseUrl,
+            webRpcHeaderValue = webRpcHeaderValue,
+            path = "/GetTokenBalancesDetails",
+            body =
+                buildJsonObject {
+                    putJsonArray("networks") { networks.forEach { add(it) } }
+                    putJsonObject("filter") {
+                        putJsonArray("accountAddresses") { add(walletAddress) }
+                        omitNativeBalances?.let { put("omitNativeBalances", it) }
+                        putStringArrayIfNotEmpty("contractWhitelist", contractWhitelist)
+                        putStringArrayIfNotEmpty("contractBlacklist", contractBlacklist)
+                    }
+                    put("omitMetadata", !includeMetadata)
+                }.toString(),
+        )
+
+    private fun requireWalletAddress(
+        walletAddress: String,
+        operation: OMSWalletOperation,
+    ) {
+        try {
+            requireEvmWalletAddress(walletAddress)
+        } catch (exception: IllegalArgumentException) {
+            throw OMSWalletValidationException(operation = operation, message = exception.message.orEmpty(), cause = exception)
         }
     }
 
@@ -278,6 +348,7 @@ class IndexerClient private constructor(
                     path = path,
                     body = body,
                     headers = defaultGatewayHeaders(webRpcHeaderValue),
+                    timeoutMillis = INDEXER_REQUEST_TIMEOUT_MILLIS,
                 )
             } catch (throwable: CancellationException) {
                 throw throwable
@@ -310,54 +381,42 @@ class IndexerClient private constructor(
         return response
     }
 
-    private fun parseIndexerJsonObject(
+    private fun invalidResponse(
         response: OMSWalletHttpResponse,
         operation: OMSWalletOperation,
-    ): JsonObject =
-        try {
-            parseJsonObject(response.body)
-        } catch (throwable: Throwable) {
-            val message = "Invalid JSON response from ${operation.id}"
-            throw OMSWalletResponseException(
-                operation = operation,
-                status = response.statusCode,
-                upstreamError =
-                    OMSWalletUpstreamError(
-                        service = OMSWalletUpstreamService.Indexer,
-                        message = message,
-                        status = response.statusCode,
-                    ),
-                message = message,
-                cause = throwable,
-            )
-        }
+        message: String,
+        cause: Throwable,
+    ): OMSWalletResponseException =
+        OMSWalletResponseException(
+            operation = operation,
+            status = response.statusCode,
+            upstreamError =
+                OMSWalletUpstreamError(
+                    service = OMSWalletUpstreamService.Indexer,
+                    message = message,
+                    status = response.statusCode,
+                ),
+            message = message,
+            cause = cause,
+        )
 
     private fun <T> decodeIndexerResponse(
         response: OMSWalletHttpResponse,
         operation: OMSWalletOperation,
         decode: (JsonObject) -> T,
-    ): T =
-        try {
-            decode(parseIndexerJsonObject(response, operation))
-        } catch (throwable: CancellationException) {
-            throw throwable
-        } catch (throwable: OMSWalletResponseException) {
-            throw throwable
+    ): T {
+        val root =
+            try {
+                parseJsonObject(response.body)
+            } catch (throwable: Throwable) {
+                throw invalidResponse(response, operation, "Invalid JSON response from ${operation.id}", throwable)
+            }
+        return try {
+            decode(root)
         } catch (throwable: Throwable) {
-            val message = "Invalid response from ${operation.id}"
-            throw OMSWalletResponseException(
-                operation = operation,
-                status = response.statusCode,
-                upstreamError =
-                    OMSWalletUpstreamError(
-                        service = OMSWalletUpstreamService.Indexer,
-                        message = message,
-                        status = response.statusCode,
-                    ),
-                message = message,
-                cause = throwable,
-            )
+            throw invalidResponse(response, operation, "Invalid response from ${operation.id}", throwable)
         }
+    }
 
     private fun defaultGatewayHeaders(webRpcHeaderValue: String): Map<String, String> =
         mapOf(
@@ -431,34 +490,30 @@ class IndexerClient private constructor(
         SolanaNetworkError(requiredSolanaNetwork("network"), requiredString("reason"))
 
     private fun JsonObject.requiredSolanaNetwork(name: String): SolanaNetwork =
-        when (requiredString(name)) {
-            SolanaNetwork.Mainnet.wireValue -> SolanaNetwork.Mainnet
-            SolanaNetwork.Devnet.wireValue -> SolanaNetwork.Devnet
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(name, SolanaNetwork.entries.associateBy { it.wireValue })
 
     private fun JsonObject.requiredTokenProgram(name: String): SolanaTokenProgram =
-        when (requiredString(name)) {
-            "spl-token" -> SolanaTokenProgram.SplToken
-            "token-2022" -> SolanaTokenProgram.Token2022
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(name, mapOf("spl-token" to SolanaTokenProgram.SplToken, "token-2022" to SolanaTokenProgram.Token2022))
 
     private fun JsonObject.requiredVerificationStatus(name: String): SolanaVerificationStatus =
-        when (requiredString(name)) {
-            "verified" -> SolanaVerificationStatus.Verified
-            "unverified" -> SolanaVerificationStatus.Unverified
-            "unknown" -> SolanaVerificationStatus.Unknown
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(
+            name,
+            mapOf(
+                "verified" to SolanaVerificationStatus.Verified,
+                "unverified" to SolanaVerificationStatus.Unverified,
+                "unknown" to SolanaVerificationStatus.Unknown,
+            ),
+        )
 
     private fun JsonObject.requiredVerificationSource(name: String): SolanaVerificationSource =
-        when (requiredString(name)) {
-            "jupiter" -> SolanaVerificationSource.Jupiter
-            "solflare-utl" -> SolanaVerificationSource.SolflareUtl
-            "none" -> SolanaVerificationSource.None
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(
+            name,
+            mapOf(
+                "jupiter" to SolanaVerificationSource.Jupiter,
+                "solflare-utl" to SolanaVerificationSource.SolflareUtl,
+                "none" to SolanaVerificationSource.None,
+            ),
+        )
 
     private fun JsonObject.toTronBalance(): TronBalance {
         val network = requiredTronNetwork("network")
@@ -524,24 +579,20 @@ class IndexerClient private constructor(
     private fun JsonObject.toTronNetworkError(): TronNetworkError =
         TronNetworkError(requiredTronNetwork("network"), requiredString("reason"))
 
-    private fun JsonObject.requiredTronNetwork(name: String): TronNetwork {
-        val value = requiredString(name)
-        return TronNetwork.entries.firstOrNull { it.wireValue == value } ?: throw IllegalArgumentException("Invalid $name")
-    }
+    private fun JsonObject.requiredTronNetwork(name: String): TronNetwork = wire(name, TronNetwork.entries.associateBy { it.wireValue })
 
     private fun JsonObject.requiredTronTokenStandard(name: String): TronTokenStandard =
-        when (requiredString(name)) {
-            "trc20" -> TronTokenStandard.Trc20
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(name, mapOf("trc20" to TronTokenStandard.Trc20))
 
     private fun JsonObject.requiredTronVerificationStatus(name: String): TronVerificationStatus =
-        when (requiredString(name)) {
-            "verified" -> TronVerificationStatus.Verified
-            "unverified" -> TronVerificationStatus.Unverified
-            "unknown" -> TronVerificationStatus.Unknown
-            else -> throw IllegalArgumentException("Invalid $name")
-        }
+        wire(
+            name,
+            mapOf(
+                "verified" to TronVerificationStatus.Verified,
+                "unverified" to TronVerificationStatus.Unverified,
+                "unknown" to TronVerificationStatus.Unknown,
+            ),
+        )
 
     private fun JsonObject.optionalNonEmptyString(name: String): String? = optionalString(name)?.takeIf(String::isNotEmpty)
 
@@ -559,11 +610,7 @@ class IndexerClient private constructor(
     private fun JsonObject.toSortBy(): SortBy =
         SortBy(
             column = requiredString("column"),
-            order =
-                requiredString("order").let { order ->
-                    SortOrder.entries.firstOrNull { it.wireValue == order }
-                        ?: throw IllegalArgumentException("Invalid sort order")
-                },
+            order = wire("order", SortOrder.entries.associateBy { it.wireValue }),
         )
 
     private fun JsonObject.toNativeTokenBalance(): NativeTokenBalance =
@@ -654,13 +701,7 @@ class IndexerClient private constructor(
             video = optionalString("video"),
             audio = optionalString("audio"),
             properties = objectOrNull("properties")?.toMap(),
-            attributes =
-                (this["attributes"] as? JsonArray)
-                    ?.map { attribute ->
-                        (attribute as? JsonObject)?.toMap()
-                            ?: throw IllegalArgumentException("Invalid token metadata attribute")
-                    }
-                    ?: throw IllegalArgumentException("Missing or invalid attributes"),
+            attributes = requiredObjectArray("attributes").map { it.toMap() },
             imageData = optionalString("image_data"),
             externalUrl = optionalString("external_url"),
             backgroundColor = optionalString("background_color"),
@@ -697,93 +738,85 @@ class IndexerClient private constructor(
                 tokenId to metadataObject.toTokenMetadata()
             }.toMap()
 
-    private fun JsonObject.stringArrayOrNull(name: String): List<String>? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val values = value as? JsonArray ?: throw IllegalArgumentException("Invalid $name")
-        return values.map { item ->
-            (item as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-                ?: throw IllegalArgumentException("Invalid $name entry")
-        }
+    /**
+     * The field as [read] returns it, or null when it is absent or JSON null. A value [read] cannot take
+     * is refused.
+     */
+    private fun <T : Any> JsonObject.optional(
+        name: String,
+        read: (JsonElement) -> T?,
+    ): T? {
+        val value = this[name]?.takeUnless { it === JsonNull } ?: return null
+        return read(value) ?: throw IllegalArgumentException("Invalid $name")
     }
 
-    private fun JsonObject.requiredString(name: String): String =
-        optionalString(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private fun <T : Any> T?.required(name: String): T = this ?: throw IllegalArgumentException("Missing or invalid $name")
 
-    private fun JsonObject.optionalString(name: String): String? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val primitive = value as? JsonPrimitive ?: throw IllegalArgumentException("Invalid $name")
-        if (!primitive.isString) {
-            throw IllegalArgumentException("Invalid $name")
-        }
-        return primitive.contentOrNull
-    }
+    private fun <T> JsonObject.wire(
+        name: String,
+        values: Map<String, T>,
+    ): T = values[requiredString(name)] ?: throw IllegalArgumentException("Invalid $name")
 
-    private fun JsonObject.requiredLong(name: String): Long =
-        optionalLong(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private val JsonElement.quoted: String?
+        get() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-    private fun JsonObject.optionalLong(name: String): Long? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val primitive = value as? JsonPrimitive ?: throw IllegalArgumentException("Invalid $name")
-        if (primitive.isString) {
-            throw IllegalArgumentException("Invalid $name")
-        }
-        return primitive.longOrNull ?: throw IllegalArgumentException("Invalid $name")
-    }
+    private val JsonElement.unquoted: JsonPrimitive?
+        get() = (this as? JsonPrimitive)?.takeUnless { it.isString }
 
-    private fun JsonObject.requiredInt(name: String): Int = optionalInt(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private fun JsonObject.optionalString(name: String): String? = optional(name) { it.quoted }
 
-    private fun JsonObject.optionalInt(name: String): Int? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val primitive = value as? JsonPrimitive ?: throw IllegalArgumentException("Invalid $name")
-        if (primitive.isString) {
-            throw IllegalArgumentException("Invalid $name")
-        }
-        return primitive.intOrNull ?: throw IllegalArgumentException("Invalid $name")
-    }
+    private fun JsonObject.requiredString(name: String): String = optionalString(name).required(name)
 
-    private fun JsonObject.requiredBoolean(name: String): Boolean =
-        optionalBoolean(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private fun JsonObject.optionalLong(name: String): Long? = optional(name) { it.unquoted?.longOrNull }
 
-    private fun JsonObject.optionalBoolean(name: String): Boolean? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val primitive = value as? JsonPrimitive ?: throw IllegalArgumentException("Invalid $name")
-        if (primitive.isString) {
-            throw IllegalArgumentException("Invalid $name")
-        }
-        return primitive.booleanOrNull ?: throw IllegalArgumentException("Invalid $name")
-    }
+    private fun JsonObject.requiredLong(name: String): Long = optionalLong(name).required(name)
 
-    private fun JsonObject.requiredObject(name: String): JsonObject =
-        objectOrNull(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private fun JsonObject.optionalInt(name: String): Int? = optional(name) { it.unquoted?.intOrNull }
 
-    private fun JsonObject.requiredObjectArray(name: String): List<JsonObject> {
-        val values = this[name] as? JsonArray ?: throw IllegalArgumentException("Missing or invalid $name")
-        return values.map { value ->
-            value as? JsonObject ?: throw IllegalArgumentException("Invalid $name entry")
-        }
-    }
+    private fun JsonObject.requiredInt(name: String): Int = optionalInt(name).required(name)
 
-    private fun JsonObject.optionalObjectArray(name: String): List<JsonObject>? {
-        val value = this[name] ?: return null
-        if (value === JsonNull) return null
-        val values = value as? JsonArray ?: throw IllegalArgumentException("Invalid $name")
-        return values.map { item ->
-            item as? JsonObject ?: throw IllegalArgumentException("Invalid $name entry")
-        }
-    }
+    private fun JsonObject.optionalBoolean(name: String): Boolean? = optional(name) { it.unquoted?.booleanOrNull }
 
-    private fun JsonObject.requiredStringArray(name: String): List<String> =
-        stringArrayOrNull(name) ?: throw IllegalArgumentException("Missing or invalid $name")
+    private fun JsonObject.requiredBoolean(name: String): Boolean = optionalBoolean(name).required(name)
 
-    private fun flattenGatewayResults(groups: List<JsonObject>): List<JsonObject> =
+    private fun JsonObject.requiredObject(name: String): JsonObject = objectOrNull(name).required(name)
+
+    private fun JsonObject.optionalObjectArray(name: String): List<JsonObject>? =
+        optional(name) { it as? JsonArray }?.map { it as? JsonObject ?: throw IllegalArgumentException("Invalid $name entry") }
+
+    private fun JsonObject.requiredObjectArray(name: String): List<JsonObject> = optionalObjectArray(name).required(name)
+
+    private fun JsonObject.stringArrayOrNull(name: String): List<String>? =
+        optional(name) { it as? JsonArray }?.map { it.quoted ?: throw IllegalArgumentException("Invalid $name entry") }
+
+    private fun JsonObject.requiredStringArray(name: String): List<String> = stringArrayOrNull(name).required(name)
+
+    /**
+     * The results of every group, with each reported error added to [errors] in response order. A group
+     * with an error may omit its results. With [rowsReportErrors], a row with an error is left out.
+     */
+    private fun flattenGatewayResults(
+        groups: List<JsonObject>,
+        errors: MutableSet<IndexerNetworkError>,
+        rowsReportErrors: Boolean = false,
+    ): List<JsonObject> =
         groups.flatMap { group ->
-            group.requiredObjectArray("results")
+            val groupError = group.toIndexerNetworkError()?.also(errors::add)
+            val results =
+                if (groupError == null) {
+                    group.requiredObjectArray("results")
+                } else {
+                    group.optionalObjectArray("results").orEmpty()
+                }
+            if (!rowsReportErrors) {
+                results
+            } else {
+                results.filter { row -> row.toIndexerNetworkError()?.also(errors::add) == null }
+            }
         }
+
+    private fun JsonObject.toIndexerNetworkError(): IndexerNetworkError? =
+        optionalNonEmptyString("errorReason")?.let { IndexerNetworkError(requiredLong("chainId"), it) }
 
     private fun JsonObjectBuilder.putPage(page: TokenBalancesPageRequest) {
         putJsonObject("page") {
@@ -825,11 +858,14 @@ class IndexerClient private constructor(
         payload: Any,
         operation: OMSWalletOperation,
         status: Int,
-    ): String =
-        when (payload) {
-            is JsonObject -> payload.string("message") ?: payload.string("msg")
-            else -> null
-        } ?: "${operation.id} failed with HTTP $status"
+    ): String {
+        if (payload !is JsonObject && status >= 500) return unreadableResponseMessage(status)
+        val error = payload as? JsonObject
+        val generic = error?.string("message") ?: error?.string("msg") ?: "${operation.id} failed with HTTP $status"
+        // Only a structured service error (one with a code) carries the service's own reason.
+        val reason = error?.takeIf { it.stringOrNumber("code") != null }?.string("cause")?.takeIf { it.isNotEmpty() && it != generic }
+        return withUnauthorizedHint(if (reason == null) generic else "$generic: $reason", status)
+    }
 
     private fun Any.toIndexerUpstreamError(
         status: Int,
@@ -867,13 +903,6 @@ class IndexerClient private constructor(
     private fun JsonObject.stringOrNumber(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
     companion object {
-        @JvmSynthetic
-        internal fun create(
-            publishableKey: String,
-            environment: OMSWalletEnvironment,
-            transport: OMSWalletHttpClient = OMSWalletHttpClient(),
-        ): IndexerClient = IndexerClient({ publishableKey }, environment, transport)
-
         /** An indexer client whose requests carry the key [publishableKey] returns at the time. */
         @JvmSynthetic
         internal fun create(
@@ -882,6 +911,7 @@ class IndexerClient private constructor(
             transport: OMSWalletHttpClient,
         ): IndexerClient = IndexerClient(publishableKey, environment, transport)
 
+        private const val INDEXER_REQUEST_TIMEOUT_MILLIS: Long = 30_000L
         private const val indexerGatewayWebrpcHeaderValue: String =
             "webrpc@v0.31.2;gen-typescript@v0.23.1;sequence-indexer@v0.4.0"
         private const val solanaIndexerGatewayWebrpcHeaderValue: String =

@@ -24,8 +24,6 @@ import technology.polygon.omswallet.internal.generated.waas.Page
 import technology.polygon.omswallet.internal.generated.waas.UseWalletRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.WalletType
-import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 
 class WalletOidcIdTokenAuthTest {
     private lateinit var server: MockWebServer
@@ -41,59 +39,44 @@ class WalletOidcIdTokenAuthTest {
         server.close()
     }
 
+    private fun enqueueIdTokenAuthStart() {
+        server.enqueueJson("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
+    }
+
     @Test
     fun signInWithOidcIdTokenCommitsCompletesAndResolvesWallet() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://accounts.google.com",
-                                    sub = "google-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueIdTokenAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://accounts.google.com",
+                            sub = "google-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000112"),
                 )
@@ -165,54 +148,35 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenStoresCustomProviderMetadata() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://issuer.example",
-                                    sub = "custom-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-custom-oidc", "0xc0de000000000000000000000000000000000000", "picked")),
+            enqueueIdTokenAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://issuer.example",
+                            sub = "custom-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-custom-oidc", "0xc0de000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-custom-oidc",
-                            address = "0xc0de000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-custom-oidc",
+                    address = "0xc0de000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -238,52 +202,33 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenUsesRequestedSessionLifetime() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://accounts.google.com",
-                                    sub = "google-sub-123",
-                                ),
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            server.enqueueJson("""{"verifier":"oidc-verifier-123","challenge":""}""")
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://accounts.google.com",
+                            sub = "google-sub-123",
                         ),
-                    ).build(),
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -316,14 +261,11 @@ class WalletOidcIdTokenAuthTest {
         runBlocking {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                 )
@@ -350,43 +292,29 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenCanReturnWalletSelectionWithoutSelectingWallet() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://accounts.google.com",
-                                    sub = "google-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueIdTokenAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://accounts.google.com",
+                            sub = "google-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000112"),
                 )
@@ -418,54 +346,35 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenClearsPendingOidcRedirectAuth() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://accounts.google.com",
-                                    sub = "google-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueIdTokenAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://accounts.google.com",
+                            sub = "google-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val redirectStore = InMemoryOidcRedirectAuthStore(pendingOidcRedirectAuthFixture())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = InMemorySessionStore(),
                     oidcRedirectAuthStore = redirectStore,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000112"),
@@ -488,41 +397,25 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenReplacesActiveWalletSession() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        completeAuthResponseBody(
-                            identity =
-                                identityFixture(
-                                    type = IdentityType.OIDC,
-                                    iss = "https://accounts.google.com",
-                                    sub = "google-sub-123",
-                                ),
-                            email = "user@example.com",
-                            wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+            enqueueIdTokenAuthStart()
+            server.enqueueJson(
+                completeAuthResponseBody(
+                    identity =
+                        identityFixture(
+                            type = IdentityType.OIDC,
+                            iss = "https://accounts.google.com",
+                            sub = "google-sub-123",
                         ),
-                    ).build(),
+                    email = "user@example.com",
+                    wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000", "picked")),
+                ),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        walletResponseBody(
-                            walletId = "wallet-def",
-                            address = "0xdef0000000000000000000000000000000000000",
-                            reference = "picked",
-                        ),
-                    ).build(),
+            server.enqueueJson(
+                walletResponseBody(
+                    walletId = "wallet-def",
+                    address = "0xdef0000000000000000000000000000000000000",
+                    reference = "picked",
+                ),
             )
 
             val activeSession = activeSessionSnapshot()
@@ -546,14 +439,11 @@ class WalletOidcIdTokenAuthTest {
                 }
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                 )
@@ -592,13 +482,7 @@ class WalletOidcIdTokenAuthTest {
     fun signInWithOidcIdTokenClearsPersistedSessionWhenCompleteAuthFails() =
         runBlocking {
             val idToken = fakeJwt(exp = 1910000100L)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"verifier":"oidc-verifier-123","loginHint":"user@example.com","challenge":""}""")
-                    .build(),
-            )
+            enqueueIdTokenAuthStart()
             server.enqueue(
                 MockResponse
                     .Builder()
@@ -608,17 +492,14 @@ class WalletOidcIdTokenAuthTest {
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
+                server.environment()
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment = environment,
-                    transport = OMSWalletHttpClient(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(nonceValue = "1710000112"),
                 )
@@ -662,14 +543,11 @@ class WalletOidcIdTokenAuthTest {
             val store = InMemorySessionStore()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                 )

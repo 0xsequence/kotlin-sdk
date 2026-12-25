@@ -14,10 +14,13 @@ import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWallet
+import technology.polygon.omswallet.OMSWalletParts
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
+import technology.polygon.omswallet.parsePublishableKey
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.storage.StorageNames
 import java.math.BigInteger
 import java.util.Collections
 import java.util.UUID
@@ -61,13 +64,13 @@ class SharedScopeTest {
 
     @Test
     fun sessionScopeIsTheWalletApiOriginAndProjectNotTheKey() {
-        val scope = OMSWallet.scopedSessionSuffix("pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g")
+        val scope = StorageNames(parsePublishableKey("pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g")).scope
 
         // A rotated key for the same project keeps the session.
-        assertEquals(scope, OMSWallet.scopedSessionSuffix("pk_sdbx_01m2mwxcn8p59_01m3rotatedkey0000000000000"))
+        assertEquals(scope, StorageNames(parsePublishableKey("pk_sdbx_01m2mwxcn8p59_01m3rotatedkey0000000000000")).scope)
         // Another project, or another environment, is another session.
-        assertNotEquals(scope, OMSWallet.scopedSessionSuffix("pk_sdbx_01m9otherproject_01m2n33tshe52vt5jyjyt0kc6g"))
-        assertNotEquals(scope, OMSWallet.scopedSessionSuffix("pk_live_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g"))
+        assertNotEquals(scope, StorageNames(parsePublishableKey("pk_sdbx_01m9otherproject_01m2n33tshe52vt5jyjyt0kc6g")).scope)
+        assertNotEquals(scope, StorageNames(parsePublishableKey("pk_live_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g")).scope)
     }
 
     @Test
@@ -78,9 +81,10 @@ class SharedScopeTest {
             val first =
                 WalletClient
                     .create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "pk_old",
                         projectId = "test-project-id",
-                        environment = environment(),
+                        environment = server.environment(),
                         sessionStore = InMemorySessionStore(restoredSnapshot()),
                         credentialSigner = TrackingCredentialSigner(),
                         sessionChangeDispatcher = dispatcher,
@@ -90,16 +94,18 @@ class SharedScopeTest {
             // The same project with a rotated key, created later in the process.
             val second =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_new",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                 )
             val otherScope =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "pk_old",
                     projectId = "other-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = "shared-scope-test-${UUID.randomUUID()}",
                 )
 
@@ -148,18 +154,24 @@ class SharedScopeTest {
             val scopeKey = "shared-scope-test-${UUID.randomUUID()}"
             val first =
                 OMSWallet.createForTesting(
-                    publishableKey = "pk_old",
-                    projectId = "test-project-id",
-                    environment = environment(),
-                    sessionStore = InMemorySessionStore(restoredSnapshot()),
-                    credentialSigner = TrackingCredentialSigner(),
-                    projectScopeKey = scopeKey,
+                    OMSWalletParts(
+                        attestationCheck = AcceptingAttestationCheck,
+                        publishableKey = "pk_old",
+                        projectId = "test-project-id",
+                        environment = server.environment(),
+                        sessionStore = InMemorySessionStore(restoredSnapshot()),
+                        credentialSigner = TrackingCredentialSigner(),
+                        projectScopeKey = scopeKey,
+                    ),
                 )
             OMSWallet.createForTesting(
-                publishableKey = "pk_new",
-                projectId = "test-project-id",
-                environment = environment(),
-                projectScopeKey = scopeKey,
+                OMSWalletParts(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "pk_new",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    projectScopeKey = scopeKey,
+                ),
             )
 
             // Through the first instance: its indexer, and the wallet's fee balance lookup.
@@ -173,12 +185,6 @@ class SharedScopeTest {
 
             assertEquals(listOf("indexer:pk_new", "indexer:pk_new"), apiKeys)
         }
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
 
     private fun restoredSnapshot(): OMSWalletSessionSnapshot =
         OMSWalletSessionSnapshot(

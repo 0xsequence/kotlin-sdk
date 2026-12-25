@@ -20,7 +20,6 @@ import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.models.Wallet
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 
 class WalletSignatureVerificationTest {
     private lateinit var server: MockWebServer
@@ -145,6 +144,10 @@ class WalletSignatureVerificationTest {
                         assertEquals("walletAddress must not be empty", failure.message)
                         assertNull(failure.upstreamError)
                     }
+                    if (method.walletType == WalletType.Ethereum) {
+                        val failure = runCatching { method.verify(client, "0x12") }.exceptionOrNull() as OMSWalletValidationException
+                        assertEquals("walletAddress is not a valid EVM address: 0x12", failure.message)
+                    }
                 }
             }
             assertEquals(0, server.requestCount)
@@ -192,7 +195,7 @@ class WalletSignatureVerificationTest {
                     put("network", "80002")
                     put("networkFamily", "evm")
                     put("walletAddress", walletAddress)
-                    put("typedData", TYPED_DATA)
+                    put("typedData", TYPED_DATA.toString())
                     put("signature", "0xsig")
                 }
         },
@@ -249,7 +252,7 @@ class WalletSignatureVerificationTest {
                 buildJsonObject {
                     put("networkFamily", "tron")
                     put("walletAddress", walletAddress)
-                    put("typedData", TYPED_DATA)
+                    put("typedData", TYPED_DATA.toString())
                     put("signature", "0xsig")
                 }
         },
@@ -265,19 +268,13 @@ class WalletSignatureVerificationTest {
 
     private fun signedOutWalletClient(): WalletClient =
         WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
-            environment = environment(),
-            transport = OMSWalletHttpClient(),
+            environment = server.environment(),
         )
 
-    private fun activeWalletClient(wallet: Wallet): WalletClient = restoredTestWalletClient(environment(), wallet, "1710000400")
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
+    private fun activeWalletClient(wallet: Wallet): WalletClient = restoredTestWalletClient(server.environment(), wallet, "1710000400")
 
     private companion object {
         const val ETHEREUM_ADDRESS: String = "0x9999999999999999999999999999999999999999"

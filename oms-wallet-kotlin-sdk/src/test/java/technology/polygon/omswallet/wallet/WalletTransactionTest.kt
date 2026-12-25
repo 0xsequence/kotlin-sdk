@@ -1,7 +1,12 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -9,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -16,7 +22,9 @@ import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.SolanaNetwork
+import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.internal.generated.waas.ExecuteRequest
 import technology.polygon.omswallet.internal.generated.waas.PrepareEthereumContractCallRequest
 import technology.polygon.omswallet.internal.generated.waas.TransactionStatusRequest
@@ -24,14 +32,16 @@ import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.models.AbiArg
 import technology.polygon.omswallet.models.FeeOptionSelector
 import technology.polygon.omswallet.models.SendTransactionRequest
+import technology.polygon.omswallet.models.SendTransactionResponse
 import technology.polygon.omswallet.models.TransactionMode
 import technology.polygon.omswallet.models.TransactionStatus
 import technology.polygon.omswallet.models.TransactionStatusPollingOptions
 import technology.polygon.omswallet.models.TransactionStatusResolution
+import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
-import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import java.math.BigInteger
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import technology.polygon.omswallet.internal.generated.waas.AbiArg as WaasAbiArg
 import technology.polygon.omswallet.internal.generated.waas.FeeOptionSelection as WaasFeeOptionSelection
 import technology.polygon.omswallet.internal.generated.waas.TransactionMode as WaasTransactionMode
@@ -51,114 +61,217 @@ class WalletTransactionTest {
     }
 
     @Test
+    fun sendAndContractCallRefuseAWrongAddressChecksumBeforeAnyRequest() =
+        runBlocking {
+            val client =
+                restoredTestWalletClient(
+                    environment =
+                        OMSWalletEnvironment(
+                            walletApiUrl = server.url("/v1/Waas/").toString(),
+                            indexerGatewayUrl = server.url("/indexer-gateway/").toString(),
+                        ),
+                    wallet = testWallet("wallet-main", "0x1111111111111111111111111111111111111111"),
+                    nonceValue = "1710000130",
+                )
+            val valid = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+            val invalid = "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+
+            fun address(value: String) = AbiArg(type = "address", value = JsonPrimitive(value))
+
+            fun tuple(value: String) = JsonArray(listOf(abiObject("address", JsonPrimitive(value))))
+
+            suspend fun call(
+                args: List<AbiArg>,
+                contractAddress: String = valid,
+            ) {
+                client.callContract(Network.AMOY, contractAddress, "transfer", args)
+            }
+            val refusals: List<Pair<String, suspend () -> Unit>> =
+                listOf(
+                    "to" to { client.sendTransaction(Network.AMOY, invalid, BigInteger.ONE) },
+                    "to" to { client.sendTransaction(Network.AMOY, SendTransactionRequest(invalid, BigInteger.ONE)) },
+                    "contractAddress" to { call(emptyList(), contractAddress = invalid) },
+                    "args[1]" to { call(listOf(address(valid), address(invalid))) },
+                    "args[0]" to {
+                        val nested = JsonArray(listOf(JsonArray(listOf(JsonPrimitive(valid), JsonPrimitive(invalid)))))
+                        call(listOf(AbiArg("address[2][]", nested)))
+                    },
+                    "args[0]" to { call(listOf(AbiArg("address[]", JsonPrimitive("""["$invalid"]""")))) },
+                    "args[0]" to { call(listOf(AbiArg("tuple", tuple(invalid)))) },
+                    "args[0]" to { call(listOf(AbiArg("tuple[]", JsonArray(listOf(tuple(valid), tuple(invalid)))))) },
+                )
+
+            refusals.forEach { (field, refusal) ->
+                val error = runCatching { refusal() }.exceptionOrNull() as OMSWalletException
+                assertEquals(OMSWalletErrorCode.ValidationError, error.code)
+                assertEquals(
+                    "$field is not a valid address: the checksum of $invalid does not match. " +
+                        "Copy the address again from its source.",
+                    error.message,
+                )
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun aCallByTheWalletToItselfIsRefusedBeforeAnyRequest() =
+        runBlocking {
+            val own = "0x52908400098527886E0F7030069857D2E4169EE7"
+            val calls =
+                listOf<Triple<String, WalletType, suspend WalletClient.() -> Unit>>(
+                    Triple("sendTransaction", WalletType.Ethereum) {
+                        sendTransaction(Network.AMOY, SendTransactionRequest(own.lowercase(), BigInteger.ZERO, data = "0x12345678"))
+                    },
+                    Triple("callContract", WalletType.Ethereum) { callContract(Network.AMOY, own, "poke") },
+                    Triple("sendTransaction without 0x", WalletType.Ethereum) {
+                        sendTransaction(Network.AMOY, SendTransactionRequest(own.drop(2), BigInteger.ZERO, data = "0x12345678"))
+                    },
+                    Triple("callContract without 0x", WalletType.Ethereum) { callContract(Network.AMOY, own.drop(2), "poke") },
+                    Triple("sendSolanaTransfer", WalletType.Solana) {
+                        sendSolanaTransfer(SolanaNetwork.Devnet, own.lowercase(), "recipient", BigInteger.ONE)
+                    },
+                    Triple("sendTronTransaction", WalletType.Tron) {
+                        sendTronTransaction(TronNetwork.Nile, own, data = "0x")
+                    },
+                    Triple("callTronContract", WalletType.Tron) { callTronContract(TronNetwork.Nile, own.lowercase(), "poke") },
+                )
+
+            calls.forEach { (name, walletType, call) ->
+                val client = restoredWalletClient(nonceValue = "1710000170", walletAddress = own, walletType = walletType)
+                val error = runCatching { call(client) }.exceptionOrNull()
+                assertTrue("$name: $error", error is OMSWalletValidationException)
+            }
+            assertEquals(0, server.requestCount)
+
+            // A plain transfer to the wallet itself is prepared and executed.
+            val client = restoredWalletClient(nonceValue = "1710000171", walletAddress = own)
+            // An empty string is no data: allowed, and left out of the request.
+            listOf(null, "0x", "").forEach { data ->
+                server.enqueueJson(prepareResponse(txnId = "txn-self", feeOptions = "[]", sponsored = true))
+                server.enqueueJson("""{"status":"executed"}""")
+                client.sendTransaction(Network.AMOY, SendTransactionRequest(own, BigInteger.ONE, data = data), false)
+                val prepare =
+                    server
+                        .takeRequest()
+                        .body
+                        ?.utf8()
+                        .orEmpty()
+                server.takeRequest()
+                assertEquals(prepare, data == "0x", "\"data\"" in prepare)
+            }
+            val tron = restoredWalletClient(nonceValue = "1710000172", walletAddress = own, walletType = WalletType.Tron)
+            server.enqueueJson(prepareResponse(txnId = "txn-self-tron", feeOptions = "[]", sponsored = true))
+            server.enqueueJson("""{"status":"executed"}""")
+            tron.sendTronTransaction(TronNetwork.Nile, own, BigInteger.ONE, data = "", waitForStatus = false)
+            val prepare =
+                server
+                    .takeRequest()
+                    .body
+                    ?.utf8()
+                    .orEmpty()
+            assertTrue(prepare, "\"data\"" !in prepare)
+            assertEquals(8, server.requestCount)
+        }
+
+    private fun abiObject(
+        type: String,
+        value: JsonElement,
+    ) = JsonObject(mapOf("type" to JsonPrimitive(type), "value" to value))
+
+    @Test
     fun sendTransactionMatchesWaasRequestShape() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
+            server.enqueueJson(
+                """
+                {
+                  "txnId": "txn-1",
+                  "status": "quoted",
+                  "feeOptions": [
+                    {
+                      "token": {
+                        "network": "amoy",
+                        "name": "Polygon",
+                        "symbol": "POL",
+                        "type": "0",
+                        "logoURL": "https://example.com/pol.png"
+                      },
+                      "value": "10",
+                      "displayValue": "0.00000000000000001"
+                    },
+                    {
+                      "token": {
+                        "network": "amoy",
+                        "name": "USD Coin",
+                        "symbol": "USDC",
+                        "type": "erc20",
+                        "decimals": 6,
+                        "logoURL": "https://example.com/usdc.png",
+                        "contractAddress": "0xusdc",
+                        "tokenID": "usdc"
+                      },
+                      "value": "1000",
+                      "displayValue": "0.001"
+                    },
+                    {
+                      "token": {
+                        "network": "80002",
+                        "name": "No decimals",
+                        "symbol": "NODEC",
+                        "type": "ERC20",
+                        "logoURL": "https://example.com/nodec.png",
+                        "contractAddress": "0xusdc",
+                        "tokenID": "nodec"
+                      },
+                      "value": "1",
+                      "displayValue": "1"
+                    }
+                  ],
+                  "sponsored": false,
+                  "expiresAt": "2026-04-27T00:00:00Z"
+                }
+                """.trimIndent(),
+            )
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 40, "more": false},
+                  "nativeBalances": [
+                    {
+                      "chainId": 80002,
+                      "results": [
                         {
-                          "txnId": "txn-1",
-                          "status": "quoted",
-                          "feeOptions": [
-                            {
-                              "token": {
-                                "network": "amoy",
-                                "name": "Polygon",
-                                "symbol": "POL",
-                                "type": "0",
-                                "logoURL": "https://example.com/pol.png"
-                              },
-                              "value": "10",
-                              "displayValue": "0.00000000000000001"
-                            },
-                            {
-                              "token": {
-                                "network": "amoy",
-                                "name": "USD Coin",
-                                "symbol": "USDC",
-                                "type": "erc20",
-                                "decimals": 6,
-                                "logoURL": "https://example.com/usdc.png",
-                                "contractAddress": "0xusdc",
-                                "tokenID": "usdc"
-                              },
-                              "value": "1000",
-                              "displayValue": "0.001"
-                            }
-                          ],
-                          "sponsored": false,
-                          "expiresAt": "2026-04-27T00:00:00Z"
+                          "accountAddress": "0x5555555555555555555555555555555555555555",
+                          "chainId": 80002,
+                          "name": "Polygon",
+                          "symbol": "POL",
+                          "balance": "100"
                         }
-                        """.trimIndent(),
-                    ).build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
+                      ]
+                    }
+                  ],
+                  "balances": [
+                    {
+                      "chainId": 80002,
+                      "results": [
                         {
-                          "page": {"page": 0, "pageSize": 40, "more": false},
-                          "nativeBalances": [
-                            {
-                              "chainId": 80002,
-                              "results": [
-                                {
-                                  "accountAddress": "0xwallet",
-                                  "chainId": 80002,
-                                  "name": "Polygon",
-                                  "symbol": "POL",
-                                  "balance": "100"
-                                }
-                              ]
-                            }
-                          ],
-                          "balances": [
-                            {
-                              "chainId": 80002,
-                              "results": [
-                                {
-                                  "contractType": "ERC20",
-                                  "contractAddress": "0xUSDC",
-                                  "accountAddress": "0xwallet",
-                                  "tokenID": "0",
-                                  "balance": "2000",
-                                  "blockHash": "0xblock",
-                                  "blockNumber": 1,
-                                  "chainId": 80002
-                                }
-                              ]
-                            }
-                          ]
+                          "contractType": "ERC20",
+                          "contractAddress": "0xUSDC",
+                          "accountAddress": "0x5555555555555555555555555555555555555555",
+                          "tokenID": "0",
+                          "balance": "2000",
+                          "blockHash": "0xblock",
+                          "blockNumber": 1,
+                          "chainId": 80002
                         }
-                        """.trimIndent(),
-                    ).build(),
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"executed","txnHash":"0xdeadbeef"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"executed","txnHash":"0xdeadbeef"}""")
 
             val environment =
                 OMSWalletEnvironment(
@@ -166,27 +279,12 @@ class WalletTransactionTest {
                     indexerGatewayUrl = server.url("/indexer-gateway/").toString(),
                 )
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment = environment,
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000107"),
+                restoredTestWalletClient(
+                    environment,
+                    testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
+                    "1710000107",
                     defaultStatusPolling = TransactionStatusPollingOptions(fastIntervalMs = 1L, intervalMs = 1L, timeoutMs = 1_000L),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result =
                 client.sendTransaction(
@@ -199,7 +297,7 @@ class WalletTransactionTest {
                             mode = TransactionMode.Native,
                         ),
                 ) { feeOptions ->
-                    assertEquals(2, feeOptions.size)
+                    assertEquals(3, feeOptions.size)
                     assertEquals("POL", feeOptions[0].feeOption.token.symbol)
                     assertEquals("100", feeOptions[0].balance?.balance)
                     assertEquals("0.0000000000000001", feeOptions[0].available)
@@ -210,6 +308,10 @@ class WalletTransactionTest {
                     assertEquals("0.002", feeOptions[1].available)
                     assertEquals("2000", feeOptions[1].availableRaw)
                     assertEquals(6, feeOptions[1].decimals)
+                    // Without decimals there is nothing to format, so only the raw balance is given.
+                    assertNull(feeOptions[2].available)
+                    assertEquals("2000", feeOptions[2].availableRaw)
+                    assertNull(feeOptions[2].decimals)
                     feeOptions[1].selection
                 }
             val prepareRequest = requireNotNull(server.takeRequest())
@@ -239,7 +341,7 @@ class WalletTransactionTest {
             assertEquals("/indexer-gateway/GetTokenBalancesDetails", balanceRequest.target)
             assertEquals("test-publishable-key", balanceRequest.headers["Api-Key"])
             assertEquals(
-                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"contractWhitelist\":[\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
+                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"contractWhitelist\":[\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
                 requireNotNull(balanceRequest.body).utf8(),
             )
             assertEquals("/v1/Waas/Execute", executeRequest.target)
@@ -376,6 +478,148 @@ class WalletTransactionTest {
             assertEquals(listOf(emptyList<technology.polygon.omswallet.models.FeeOptionWithBalance>()), selectorInputs)
         }
 
+    private class Send(
+        val name: String,
+        val walletType: WalletType,
+        val send: suspend WalletClient.((suspend (String) -> Unit)?, FeeOptionSelector?) -> SendTransactionResponse,
+    )
+
+    /** Every send and contract call, with the app's callbacks. */
+    private val everySend: List<Send>
+        get() {
+            val contract = "0x" + "1".repeat(40)
+            val request = SendTransactionRequest(to = contract, value = BigInteger.ONE)
+            return listOf(
+                Send("sendTransaction value", WalletType.Ethereum) { prepared, selector ->
+                    sendTransaction(
+                        Network.AMOY,
+                        contract,
+                        BigInteger.ONE,
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendTransaction request", WalletType.Ethereum) { prepared, selector ->
+                    sendTransaction(Network.AMOY, request, false, selectFeeOption = selector, onPrepared = prepared)
+                },
+                Send("callContract", WalletType.Ethereum) { prepared, selector ->
+                    callContract(
+                        Network.AMOY,
+                        contract,
+                        "poke",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendSolanaTransfer", WalletType.Solana) { prepared, selector ->
+                    sendSolanaTransfer(
+                        SolanaNetwork.Devnet,
+                        "SOL",
+                        "recipient",
+                        BigInteger.ONE,
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("sendTronTransaction", WalletType.Tron) { prepared, selector ->
+                    sendTronTransaction(
+                        TronNetwork.Nile,
+                        "recipient",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+                Send("callTronContract", WalletType.Tron) { prepared, selector ->
+                    callTronContract(
+                        TronNetwork.Nile,
+                        "recipient",
+                        "poke",
+                        waitForStatus = false,
+                        selectFeeOption = selector,
+                        onPrepared = prepared,
+                    )
+                },
+            )
+        }
+
+    @Test
+    fun everySendHandsOverTheTransactionIdBeforeSubmittingIt() =
+        runBlocking {
+            everySend.forEach { case ->
+                server.enqueueJson(prepareResponse(txnId = "txn-prepared", feeOptions = "[]", sponsored = true))
+                server.enqueueJson("""{"status":"executed"}""")
+                val client = restoredWalletClient(nonceValue = "1710000140", walletType = case.walletType)
+                val before = server.requestCount
+                val seen = mutableListOf<Pair<String, Int>>()
+                val caller = Thread.currentThread()
+                val callbackThreads = mutableListOf<Thread>()
+
+                val sent =
+                    case.send(
+                        client,
+                        {
+                            seen += it to server.requestCount - before
+                            callbackThreads += Thread.currentThread()
+                        },
+                        FeeOptionSelector {
+                            callbackThreads += Thread.currentThread()
+                            null
+                        },
+                    )
+
+                assertEquals(case.name, listOf(caller, caller), callbackThreads)
+
+                // Told once, when only the prepare had been sent.
+                assertEquals(case.name, listOf("txn-prepared" to 1), seen)
+                assertEquals(case.name, "txn-prepared", sent.txnId)
+                assertEquals(case.name, 2, server.requestCount - before)
+            }
+        }
+
+    @Test
+    fun aFailingAppCallbackStopsEverySendAsAValidationError() =
+        runBlocking {
+            val failure = IllegalStateException("not stored")
+            val refusingId: suspend (String) -> Unit = { throw failure }
+            val callbacks =
+                mapOf<String, Pair<(suspend (String) -> Unit)?, FeeOptionSelector?>>(
+                    "onPrepared" to (refusingId to null),
+                    "selectFeeOption" to (null to FeeOptionSelector { throw failure }),
+                )
+            everySend.forEach { case ->
+                callbacks.forEach { (callback, arguments) ->
+                    server.enqueueJson(prepareResponse(txnId = "txn-refused", feeOptions = "[]", sponsored = true))
+                    val client = restoredWalletClient(nonceValue = "1710000150", walletType = case.walletType)
+                    val before = server.requestCount
+
+                    val error = runCatching { case.send(client, arguments.first, arguments.second) }.exceptionOrNull()
+
+                    assertTrue("${case.name} $callback: $error", error is OMSWalletValidationException)
+                    assertSame("${case.name} $callback", failure, error?.cause)
+                    assertEquals("${case.name} $callback", 1, server.requestCount - before)
+                }
+            }
+        }
+
+    @Test
+    fun cancellationFromOnPreparedPassesThroughAndSendsNothing() =
+        runBlocking {
+            server.enqueueJson(prepareResponse(txnId = "txn-cancelled", feeOptions = "[]", sponsored = true))
+            val client = restoredWalletClient(nonceValue = "1710000160")
+
+            val error =
+                runCatching {
+                    everySend.first().send(client, { throw CancellationException("stop") }, null)
+                }.exceptionOrNull()
+
+            assertTrue("got $error", error is CancellationException)
+            assertEquals(1, server.requestCount)
+        }
+
     @Test
     fun sendTransactionSponsoredDoesNotExecuteWhenAcknowledgementThrows() =
         runBlocking {
@@ -486,7 +730,10 @@ class WalletTransactionTest {
 
             assertTrue(selectorCalled)
             assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.ValidationError, (error as OMSWalletException).code)
+            assertEquals(OMSWalletErrorCode.FeeOptionNotSelected, (error as OMSWalletException).code)
+            assertEquals("No fee option was selected. Nothing was sent.", error.message)
+            assertEquals(false, error.retryable)
+            assertNull(error.txnId)
             assertEquals(2, server.requestCount)
         }
 
@@ -544,7 +791,7 @@ class WalletTransactionTest {
             assertEquals(TransactionStatus.Executed, result.status)
             assertEquals("/indexer-gateway/GetTokenBalancesDetails", balanceRequest.target)
             assertEquals(
-                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"contractWhitelist\":[\"0xdai\",\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
+                "{\"chainIds\":[80002],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"contractWhitelist\":[\"0xdai\",\"0xusdc\"],\"omitNativeBalances\":false},\"omitMetadata\":true,\"page\":{\"page\":0,\"pageSize\":40}}",
                 requireNotNull(balanceRequest.body).utf8(),
             )
             assertEquals(
@@ -603,80 +850,50 @@ class WalletTransactionTest {
                 }.exceptionOrNull()
 
             assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.ValidationError, (error as OMSWalletException).code)
+            assertEquals(OMSWalletErrorCode.FeeOptionNotSelected, (error as OMSWalletException).code)
+            assertEquals(
+                "No offered fee option is covered by the balance found for this wallet. Nothing was sent. If the wallet has funds, try again.",
+                error.message,
+            )
+            assertEquals(false, error.retryable)
+            assertNull(error.txnId)
             assertEquals(2, server.requestCount)
         }
 
     @Test
     fun sendTransactionUsesFastStatusPollsBeforeDefaultInterval() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "txnId": "txn-1",
-                          "status": "quoted",
-                          "feeOptions": [],
-                          "sponsored": true,
-                          "expiresAt": "2026-04-27T00:00:00Z"
-                        }
-                        """.trimIndent(),
-                    ).build(),
+            server.enqueueJson(
+                """
+                {
+                  "txnId": "txn-1",
+                  "status": "quoted",
+                  "feeOptions": [],
+                  "sponsored": true,
+                  "expiresAt": "2026-04-27T00:00:00Z"
+                }
+                """.trimIndent(),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"pending"}""")
             repeat(6) {
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body("""{"status":"pending"}""")
-                        .build(),
-                )
+                server.enqueueJson("""{"status":"pending"}""")
             }
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"executed","txnHash":"0xdeadbeef"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"executed","txnHash":"0xdeadbeef"}""")
 
             val delays = mutableListOf<Long>()
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000108"),
-                    transactionStatusDelay = { delayMillis -> delays += delayMillis },
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet(
+                        "wallet-main",
+                        "0x5555555555555555555555555555555555555555",
+                    ),
+                    "1710000108",
+                    transactionStatusDelay = { delayMillis ->
+                        delays +=
+                            delayMillis
+                    },
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result =
                 client.sendTransaction(
@@ -712,31 +929,18 @@ class WalletTransactionTest {
 
             val delays = mutableListOf<Long>()
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000121"),
-                    transactionStatusDelay = { delayMillis -> delays += delayMillis },
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet(
+                        "wallet-main",
+                        "0x5555555555555555555555555555555555555555",
+                    ),
+                    "1710000121",
+                    transactionStatusDelay = { delayMillis ->
+                        delays +=
+                            delayMillis
+                    },
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result =
                 client.sendTransaction(
@@ -770,31 +974,16 @@ class WalletTransactionTest {
             server.enqueueJson("""{"status":"pending"}""")
             server.enqueueJson("""{"status":"executed","txnHash":"0xresent"}""")
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000122"),
-                    transactionStatusDelay = { },
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet(
+                        "wallet-main",
+                        "0x5555555555555555555555555555555555555555",
+                    ),
+                    "1710000122",
+                    transactionStatusDelay = {
+                    },
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result =
                 client.sendTransaction(
@@ -817,75 +1006,87 @@ class WalletTransactionTest {
         }
 
     @Test
+    fun sendTransactionResendsTheSameExecuteAfterABroadcastFailure() =
+        runBlocking {
+            // 7311 leaves the outcome open: the same txnId is resent, so WaaS runs it at most once.
+            server.enqueueJson(prepareResponse(txnId = "txn-resent", feeOptions = "[]", sponsored = true))
+            server.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(502)
+                    .body("""{"error":"TransactionBroadcastFailed","code":7311,"msg":"broadcast failed","status":502}""")
+                    .build(),
+            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"executed","txnHash":"0xresent"}""")
+            val client =
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet(
+                        "wallet-main",
+                        "0x5555555555555555555555555555555555555555",
+                    ),
+                    "1710000123",
+                    transactionStatusDelay = {
+                    },
+                )
+
+            val result =
+                client.sendTransaction(
+                    network = Network.AMOY,
+                    request =
+                        SendTransactionRequest(
+                            to = "0xabc0000000000000000000000000000000000000",
+                            value = BigInteger.ZERO,
+                        ),
+                )
+
+            assertEquals("txn-resent", result.txnId)
+            assertEquals(TransactionStatus.Executed, result.status)
+            assertEquals("0xresent", result.txnHash)
+            val sent = List(server.requestCount) { requireNotNull(server.takeRequest()) }
+            assertEquals(sent[1].body?.utf8(), sent[2].body?.utf8())
+            val targets = sent.map { it.target }
+            assertEquals(
+                listOf(WaasApi.Execute.urlPath, WaasApi.Execute.urlPath, WaasApi.TransactionStatusMethod.urlPath),
+                targets.drop(1),
+            )
+        }
+
+    @Test
     fun sendTransactionSwitchesFromFastToSlowIntervalAfterFastPollCount() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "txnId": "txn-1",
-                          "status": "quoted",
-                          "feeOptions": [],
-                          "sponsored": true,
-                          "expiresAt": "2026-04-27T00:00:00Z"
-                        }
-                        """.trimIndent(),
-                    ).build(),
+            server.enqueueJson(
+                """
+                {
+                  "txnId": "txn-1",
+                  "status": "quoted",
+                  "feeOptions": [],
+                  "sponsored": true,
+                  "expiresAt": "2026-04-27T00:00:00Z"
+                }
+                """.trimIndent(),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"pending"}""")
             repeat(4) {
-                server.enqueue(
-                    MockResponse
-                        .Builder()
-                        .code(200)
-                        .body("""{"status":"pending"}""")
-                        .build(),
-                )
+                server.enqueueJson("""{"status":"pending"}""")
             }
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"executed","txnHash":"0xdeadbeef"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"executed","txnHash":"0xdeadbeef"}""")
 
             val delays = mutableListOf<Long>()
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000114"),
-                    transactionStatusDelay = { delayMillis -> delays += delayMillis },
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet(
+                        "wallet-main",
+                        "0x5555555555555555555555555555555555555555",
+                    ),
+                    "1710000114",
+                    transactionStatusDelay = { delayMillis ->
+                        delays +=
+                            delayMillis
+                    },
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result =
                 client.sendTransaction(
@@ -941,6 +1142,36 @@ class WalletTransactionTest {
             assertNull(result.txnHash)
             assertEquals(TransactionStatusResolution.TimedOut, result.statusResolution)
             assertEquals(3, server.requestCount)
+        }
+
+    @Test
+    fun transactionStatusPollingTimeoutFollowsTheMonotonicClock() =
+        runBlocking {
+            server.enqueueJson(prepareResponse(txnId = "txn-clock", feeOptions = "[]", sponsored = true))
+            repeat(4) { server.enqueueJson("""{"status":"pending"}""") }
+            var elapsedNanos = 0L
+            val delays = mutableListOf<Long>()
+            val client =
+                restoredTestWalletClient(
+                    environment = testEnvironment(walletApiUrl = server.url("/v1/Waas/").toString()),
+                    wallet = testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
+                    nonceValue = "1710000123",
+                    transactionStatusDelay = {
+                        delays += it
+                        elapsedNanos += it * 1_000_000
+                    },
+                    monotonicNanos = { elapsedNanos },
+                )
+
+            val result =
+                client.sendTransaction(
+                    network = Network.AMOY,
+                    request = SendTransactionRequest(to = "0xabc0000000000000000000000000000000000000", value = BigInteger.ZERO),
+                    statusPolling = TransactionStatusPollingOptions(fastPollCount = 0, intervalMs = 40_000L, timeoutMs = 60_000L),
+                )
+
+            assertEquals(TransactionStatusResolution.TimedOut, result.statusResolution)
+            assertEquals(listOf(40_000L, 20_000L), delays)
         }
 
     @Test
@@ -1057,62 +1288,26 @@ class WalletTransactionTest {
     @Test
     fun callContractMatchesWaasRequestShape() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "txnId": "contract-txn",
-                          "status": "quoted",
-                          "feeOptions": [],
-                          "sponsored": true,
-                          "expiresAt": "2026-04-27T00:00:00Z"
-                        }
-                        """.trimIndent(),
-                    ).build(),
+            server.enqueueJson(
+                """
+                {
+                  "txnId": "contract-txn",
+                  "status": "quoted",
+                  "feeOptions": [],
+                  "sponsored": true,
+                  "expiresAt": "2026-04-27T00:00:00Z"
+                }
+                """.trimIndent(),
             )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"executed","txnHash":"0xcontract"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"executed","txnHash":"0xcontract"}""")
 
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000109"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
+                    "1710000109",
                 )
-            assertTrue(client.restorePersistedSession())
 
             val args =
                 listOf(
@@ -1159,39 +1354,14 @@ class WalletTransactionTest {
     @Test
     fun getTransactionStatusUsesSignedWaasRequest() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"executed","txnHash":"0xstatus"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"executed","txnHash":"0xstatus"}""")
 
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000110"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
+                    "1710000110",
                 )
-            assertTrue(client.restorePersistedSession())
 
             val result = client.getTransactionStatus(txnId = "txn-1")
             val request = requireNotNull(server.takeRequest())
@@ -1210,46 +1380,15 @@ class WalletTransactionTest {
     @Test
     fun getTransactionStatusReturnsPendingAndUnknownStatuses() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .build(),
-            )
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"unexpected"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"unexpected"}""")
 
             val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000113"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                restoredTestWalletClient(
+                    server.environment(),
+                    testWallet("wallet-main", "0x5555555555555555555555555555555555555555"),
+                    "1710000113",
                 )
-            assertTrue(client.restorePersistedSession())
 
             val pending = client.getTransactionStatus(txnId = "txn-pending")
             val unknown = client.getTransactionStatus(txnId = "txn-unknown")
@@ -1423,15 +1562,70 @@ class WalletTransactionTest {
             )
         }
 
+    @Test
+    fun cancellingASendDuringTheFeeBalanceLookupStopsItBeforeAFeeIsSelected() =
+        runBlocking {
+            val sends =
+                listOf<Pair<WalletType, suspend WalletClient.(FeeOptionSelector) -> Unit>>(
+                    WalletType.Ethereum to { select ->
+                        sendTransaction(
+                            Network.AMOY,
+                            SendTransactionRequest("0x${"1".repeat(40)}", BigInteger.ONE),
+                            selectFeeOption = select,
+                        )
+                    },
+                    WalletType.Solana to { select ->
+                        sendSolanaTransfer(SolanaNetwork.Devnet, "SOL", "recipient", BigInteger.ONE, selectFeeOption = select)
+                    },
+                    WalletType.Tron to { select ->
+                        sendTronTransaction(TronNetwork.Nile, "recipient", BigInteger.ONE, selectFeeOption = select)
+                    },
+                )
+            for ((walletType, send) in sends) {
+                server.enqueueJson(
+                    prepareResponse(
+                        txnId = "txn-cancelled",
+                        feeOptions = "[${feeOptionJson("USDC", "10", "0xusdc", "0")}]",
+                        sponsored = false,
+                    ),
+                )
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(200)
+                        .body("{}")
+                        .headersDelay(2, TimeUnit.SECONDS)
+                        .build(),
+                )
+                val selections = AtomicInteger()
+                val client = restoredWalletClient(nonceValue = "1710000130", walletType = walletType)
+                val sending =
+                    async(Dispatchers.IO) {
+                        client.send(
+                            FeeOptionSelector {
+                                selections.incrementAndGet()
+                                null
+                            },
+                        )
+                    }
+                // Prepare, then the balance lookup.
+                repeat(2) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+
+                sending.cancel()
+                val error = runCatching { sending.await() }.exceptionOrNull()
+
+                assertTrue("$walletType: got $error", error is CancellationException)
+                sending.join()
+                assertEquals("$walletType", 0, selections.get())
+            }
+        }
+
     private fun restoredWalletClient(
         nonceValue: String,
-        walletAddress: String = "0xwallet",
-        walletType: technology.polygon.omswallet.models.WalletType = technology.polygon.omswallet.models.WalletType.Ethereum,
+        walletAddress: String = "0x5555555555555555555555555555555555555555",
+        walletType: WalletType = WalletType.Ethereum,
         environment: OMSWalletEnvironment =
-            OMSWalletEnvironment(
-                walletApiUrl = server.url("/v1/Waas/").toString(),
-                indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-            ),
+            server.environment(),
     ): WalletClient = restoredTestWalletClient(environment, testWallet("wallet-main", walletAddress, walletType), nonceValue)
 
     private fun prepareResponse(
@@ -1479,7 +1673,7 @@ class WalletTransactionTest {
                 {
                   "contractType": "ERC20",
                   "contractAddress": "$contractAddress",
-                  "accountAddress": "0xwallet",
+                  "accountAddress": "0x5555555555555555555555555555555555555555",
                   "tokenID": "0",
                   "balance": "$balance",
                   "blockHash": "0xblock",

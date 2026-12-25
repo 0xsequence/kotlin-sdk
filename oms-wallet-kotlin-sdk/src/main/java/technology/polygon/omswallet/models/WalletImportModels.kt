@@ -8,6 +8,12 @@ enum class WalletImportCipherSuite(
     X25519Sha256ChaCha20Poly1305("x25519-sha256-chacha20poly1305"),
     P256Sha256Aes256Gcm("p256-sha256-aes256gcm"),
     P256Sha256ChaCha20Poly1305("p256-sha256-chacha20poly1305"),
+
+    /** HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: the suite `importWallet` seals with. */
+    MlKem768X25519Sha256Aes256Gcm("mlkem768-x25519-sha256-aes256gcm"),
+
+    /** HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. */
+    MlKem768X25519Sha256ChaCha20Poly1305("mlkem768-x25519-sha256-chacha20poly1305"),
 }
 
 /** Plaintext private-key input for high-level wallet import. */

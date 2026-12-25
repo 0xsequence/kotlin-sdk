@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -18,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -26,8 +26,10 @@ import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletSession
 import technology.polygon.omswallet.OMSWalletSessionChangeEvent
+import technology.polygon.omswallet.OMSWalletStorageException
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.internal.generated.waas.WebRpcJson
+import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionExpiryBounds
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -35,6 +37,11 @@ import technology.polygon.omswallet.storage.OMSWalletSessionMetadataStore
 import technology.polygon.omswallet.storage.PersistedSessionRecord
 import technology.polygon.omswallet.utils.OMSWalletIsoTimestamps
 import java.io.IOException
+import java.math.BigInteger
+import java.security.GeneralSecurityException
+import java.security.KeyStoreException
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -70,6 +77,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -117,6 +125,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -143,6 +152,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -171,6 +181,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -202,6 +213,7 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -242,6 +254,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -263,8 +276,8 @@ class WalletSessionTest {
     @Test
     fun expiredActiveSessionThrowsSessionExpiredAndKeepsStoredMetadata() =
         runBlocking {
-            // A WaaS server without GetCredential keeps local expiry authoritative.
-            server.enqueue(badRouteResponse())
+            // WaaS confirms the credential expired.
+            server.enqueue(errorResponse(400, "KeyExpired", 7203))
             val snapshot =
                 OMSWalletSessionSnapshot(
                     wallet = testWallet("wallet-abc", "0xabc0000000000000000000000000000000000000"),
@@ -277,9 +290,10 @@ class WalletSessionTest {
             val signer = TrackingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -307,13 +321,6 @@ class WalletSessionTest {
             assertFalse(signer.hasCredential())
             assertEquals("0xabc0000000000000000000000000000000000000", requireNotNull(changes.lastExpired).wallet?.address)
             assertEquals(WaasApi.GetCredential.urlPath, requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)).target)
-
-            // The unsupported server is remembered: the next expired session is not rechecked.
-            signer.credentialId()
-            client.restoreSession(snapshot)
-            val secondError = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
-            assertEquals(OMSWalletErrorCode.SessionExpired, (secondError as OMSWalletException).code)
-            assertEquals(1, server.requestCount)
         }
 
     @Test
@@ -326,9 +333,10 @@ class WalletSessionTest {
             val scheduler = RecordingSessionExpiryScheduler()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = scheduler,
@@ -357,9 +365,10 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -381,13 +390,14 @@ class WalletSessionTest {
 
     @Test
     fun expiryTimerKeepsSessionAndRetriesWhenWaasIsUnreachable() {
-        val environment = serverEnvironment()
+        val environment = server.environment()
         server.close()
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = environment,
@@ -429,9 +439,10 @@ class WalletSessionTest {
                 val store = InMemorySessionStore(snapshot)
                 val client =
                     WalletClient.create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
-                        environment = serverEnvironment(),
+                        environment = server.environment(),
                         sessionStore = store,
                         credentialSigner = TrackingCredentialSigner(),
                         sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -465,9 +476,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -486,10 +498,12 @@ class WalletSessionTest {
     fun expiredSessionKeepsAKeyANewerSignInStoredWhileItsReadWasInFlight() {
         // Another sign-in replaces the shared key while this session's expiry read is at WaaS.
         val signer = ReplaceableCredentialSigner()
+        val redirects = InMemoryOidcRedirectAuthStore()
         server.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    signer.replaceKey("0x04" + "22".repeat(64))
+                    signer.replaceKey(NEWER_KEY)
+                    redirects.pending = newerRedirect()
                     return errorResponse(400, "KeyExpired", 7203)
                 }
             }
@@ -498,10 +512,12 @@ class WalletSessionTest {
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = InMemorySessionStore(snapshot),
+                oidcRedirectAuthStore = redirects,
                 credentialSigner = signer,
                 sessionExpiryScheduler = scheduler,
                 credentialRefreshLauncher = ImmediateCredentialRefreshLauncher,
@@ -515,8 +531,201 @@ class WalletSessionTest {
 
         assertNull(client.snapshotSession())
         assertEquals(listOf("Expired"), changes.kinds)
-        assertEquals("0x04" + "22".repeat(64), signer.existingCredentialId())
+        assertEquals(NEWER_KEY, signer.existingCredentialId())
         assertEquals(0, signer.clearCalls)
+        assertEquals(newerRedirect(), redirects.pending)
+    }
+
+    @Test
+    fun aSessionWhoseKeyAnotherSignInReplacedKeepsWhatThatSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            val client = shared.client()
+            client.restoreSession(activeSessionSnapshot())
+            val changes = client.recordSessionChanges()
+            shared.signInElsewhere()
+
+            val error = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.SessionMissing, (error as OMSWalletException).code)
+            assertEquals(listOf("SignedOut"), changes.kinds)
+            assertNull(client.snapshotSession())
+            shared.assertNewerSignInIsUntouched()
+        }
+
+    @Test
+    fun aRenewalNeitherOverwritesAnotherSignInsRecordNorRecreatesADeletedOne() {
+        for (deleted in listOf(false, true)) {
+            val shared = SharedSignInState(expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z"))
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        shared.signInElsewhere()
+                        if (deleted) shared.store.clear()
+                        return MockResponse.Builder().body(getCredentialResponseBody("2026-01-11T00:02:00Z")).build()
+                    }
+                }
+            val scheduler = RecordingSessionExpiryScheduler()
+            var currentTime = epochMillis("2026-01-01T00:00:00Z")
+            val client = shared.client(scheduler) { currentTime }
+            client.restoreSession(expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z"))
+
+            currentTime = epochMillis("2026-01-01T00:02:00Z")
+            scheduler.scheduledTasks.single().action()
+
+            assertEquals("2026-01-11T00:02:00Z", client.session?.expiresAt)
+            assertEquals(if (deleted) null else newerRecord(), shared.store.snapshot)
+        }
+    }
+
+    @Test
+    fun aWalletSwitchLeavesARecordAnotherSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        shared.signInElsewhere()
+                        return MockResponse
+                            .Builder()
+                            .body(
+                                walletResponseBody("wallet-def", "0xdef0000000000000000000000000000000000000"),
+                            ).build()
+                    }
+                }
+            val client = shared.client()
+            client.restoreSession(activeSessionSnapshot())
+
+            client.useWallet("wallet-def")
+
+            assertEquals("wallet-def", client.activeWallet?.id)
+            assertEquals(newerRecord(), shared.store.snapshot)
+        }
+
+    @Test
+    fun aFailedSignInKeepsWhatANewerSignInStored() =
+        runBlocking {
+            val shared = SharedSignInState(snapshot = null)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.target) {
+                            WaasApi.CommitVerifier.urlPath -> {
+                                MockResponse.Builder().body("""{"verifier":"v","loginHint":"","challenge":""}""").build()
+                            }
+
+                            WaasApi.CompleteAuth.urlPath -> {
+                                val body =
+                                    completeAuthResponseBody(
+                                        wallets = listOf(walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")),
+                                    )
+                                MockResponse.Builder().body(body).build()
+                            }
+
+                            else -> {
+                                shared.signInElsewhere()
+                                errorResponse(500, "Internal", 7500)
+                            }
+                        }
+                }
+            val client = shared.client()
+
+            val error =
+                runCatching {
+                    client.signInWithOidcIdToken(
+                        idToken = fakeJwt(exp = 1910000100L),
+                        issuer = "https://accounts.google.com",
+                        audience = "demo-web-client-id",
+                    )
+                }.exceptionOrNull()
+
+            assertTrue(error is OMSWalletException)
+            shared.assertNewerSignInIsUntouched()
+        }
+
+    @Test
+    fun signingInWithAnUnreadableIdTokenKeepsTheCurrentSession() =
+        runBlocking {
+            val shared = SharedSignInState(activeSessionSnapshot())
+            val client = shared.client()
+            assertTrue(client.restorePersistedSession())
+
+            val error =
+                runCatching {
+                    client.signInWithOidcIdToken(idToken = "not-a-token", issuer = "https://accounts.google.com", audience = "aud")
+                }.exceptionOrNull()
+
+            assertTrue(error is OMSWalletException)
+            assertNotNull(client.session)
+        }
+
+    @Test
+    fun aRestoreThatDiscardsARecordKeepsTheKeyAnotherSignInStored() {
+        // A failed cleanup is retried by the next restore, which still has to know whose key to delete.
+        for (clearFailures in listOf(0, 1)) {
+            val shared = SharedSignInState(activeSessionSnapshot(), clearFailures)
+            shared.signer.replaceKey(NEWER_KEY)
+            shared.redirects.pending = newerRedirect()
+
+            if (clearFailures > 0) {
+                assertThrows(OMSWalletStorageException::class.java) { shared.client().restorePersistedSession() }
+            }
+            assertEquals(false, shared.client().restorePersistedSession())
+
+            assertNull(shared.store.load())
+            assertEquals(NEWER_KEY, shared.signer.existingCredentialId())
+            assertEquals(0, shared.signer.clearCalls)
+            assertEquals(newerRedirect(), shared.redirects.pending)
+        }
+    }
+
+    /** The key and stores one app shares, which another of its clients or processes can sign in over. */
+    private inner class SharedSignInState(
+        snapshot: OMSWalletSessionSnapshot?,
+        private var clearFailures: Int = 0,
+    ) {
+        val signer = ReplaceableCredentialSigner()
+        val redirects = InMemoryOidcRedirectAuthStore()
+        val store = InMemorySessionStore(snapshot)
+        private val sessionStore =
+            object : OMSWalletSessionMetadataStore by store {
+                override fun clear() {
+                    check(clearFailures-- <= 0) { "clear failed" }
+                    store.clear()
+                }
+            }
+        private val scope = "shared-sign-in-" + System.identityHashCode(this)
+
+        fun client(
+            scheduler: RecordingSessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            now: () -> Long = System::currentTimeMillis,
+        ): WalletClient =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                sessionStore = sessionStore,
+                oidcRedirectAuthStore = redirects,
+                credentialSigner = signer,
+                sessionExpiryScheduler = scheduler,
+                credentialRefreshLauncher = ImmediateCredentialRefreshLauncher,
+                now = now,
+                projectScopeKey = scope,
+            )
+
+        fun signInElsewhere() {
+            signer.replaceKey(NEWER_KEY)
+            store.snapshot = newerRecord()
+            redirects.pending = newerRedirect()
+        }
+
+        fun assertNewerSignInIsUntouched() {
+            assertEquals(NEWER_KEY, signer.existingCredentialId())
+            assertEquals(0, signer.clearsAfterReplacement)
+            assertEquals(newerRecord(), store.snapshot)
+            assertEquals(newerRedirect(), redirects.pending)
+        }
     }
 
     @Test
@@ -528,9 +737,10 @@ class WalletSessionTest {
         val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:02:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = InMemorySessionStore(snapshot),
                 credentialSigner = signer,
                 sessionExpiryScheduler = scheduler,
@@ -559,9 +769,10 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = signer,
                 sessionExpiryScheduler = scheduler,
@@ -595,9 +806,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -623,9 +835,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -650,9 +863,10 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -702,9 +916,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -722,6 +937,8 @@ class WalletSessionTest {
 
             assertEquals("0xsigned", waiter.await())
             assertTrue(owner.isCancelled)
+            // The read the cancelled operation started is the one the other got its answer from.
+            assertEquals(1, refreshes.get())
             assertEquals("2026-01-11T00:00:00Z", client.session?.expiresAt)
         }
 
@@ -733,9 +950,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = IncreasingNonceCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -761,9 +979,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = IncreasingNonceCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -777,6 +996,30 @@ class WalletSessionTest {
             assertEquals("7206", error.upstreamError?.code)
             assertEquals(3, server.requestCount)
             assertEquals(snapshot, client.snapshotSession())
+        }
+
+    @Test
+    fun createWalletIsNotResentWhenWaasRejectsItsNonce() =
+        runBlocking {
+            // A resent CreateWallet could make a second wallet, so the outcome is reported as unconfirmed.
+            server.enqueue(errorResponse(412, "PreconditionFailed", 7206))
+            val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = IncreasingNonceCredentialSigner(),
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(snapshot)
+
+            val error = runCatching { client.createWallet() }.exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.WalletOutcomeUnconfirmed, (error as OMSWalletException).code)
+            assertEquals(1, server.requestCount)
         }
 
     @Test
@@ -807,9 +1050,10 @@ class WalletSessionTest {
             val signer = TrackingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)),
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -869,9 +1113,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-05T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -885,9 +1130,8 @@ class WalletSessionTest {
             assertTrue(heldArrived.await(5, TimeUnit.SECONDS))
             // This call waits for the held request's turn; when the held one completes and makes a
             // refresh due, the waiting call holds the turn, so the refresh is skipped.
-            val quick = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "quick") }
-            // Wait until the quick call queues behind the held one (the held one plus the quick one).
-            withTimeout(5_000) { while (client.signedRequestTurnUsers() < 2) delay(5) }
+            // Undispatched, the call runs until it waits for the held request's turn.
+            val quick = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.signMessage(network = Network.AMOY, message = "quick") }
             val requestsWhileHeld = server.requestCount
             assertEquals(snapshot, client.snapshotSession())
             releaseHeld.countDown()
@@ -930,9 +1174,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = "2026-01-05T00:00:00Z")
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -973,7 +1218,7 @@ class WalletSessionTest {
                     .body("""{"error":"KeyNotFound","code":7202,"msg":"credential not found","status":404}""")
                     .build(),
             )
-            server.enqueueJson("""{"verifier":"verifier-123","loginHint":"user@example.com","challenge":"challenge"}""")
+            server.enqueueEmailAuthStart()
             server.enqueue(
                 MockResponse
                     .Builder()
@@ -984,9 +1229,10 @@ class WalletSessionTest {
             val snapshot = expiringSnapshot(expiresAt = TEST_SESSION_EXPIRES_AT)
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -1032,9 +1278,10 @@ class WalletSessionTest {
             }
         client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -1054,7 +1301,7 @@ class WalletSessionTest {
 
     @Test
     fun sessionExpiryTaskClearsActiveSessionAndNotifiesListeners() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val snapshot =
@@ -1069,9 +1316,10 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -1095,14 +1343,16 @@ class WalletSessionTest {
 
     @Test
     fun pendingWalletSelectionExpiryReportsSessionWithoutWallet() {
-        server.enqueue(badRouteResponse())
+        server.enqueueEmailAuthStart()
+        server.enqueueJson(completeAuthResponseBody(wallets = emptyList(), credentialExpiresAt = "2026-01-01T00:02:00Z"))
         val scheduler = RecordingSessionExpiryScheduler()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = InMemorySessionStore(),
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -1110,14 +1360,10 @@ class WalletSessionTest {
                 now = { currentTime },
             )
         // Authenticated, but the app has not completed manual wallet selection yet.
-        client.restoreSession(
-            OMSWalletSessionSnapshot(
-                signerAddress = TEST_CREDENTIAL_ID,
-                signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                expiresAt = "2026-01-01T00:02:00Z",
-                auth = emailSessionAuth(),
-            ),
-        )
+        runBlocking {
+            client.startEmailAuth("user@example.com")
+            client.completeEmailAuth("123456", walletSelection = WalletSelectionBehavior.Manual)
+        }
         assertNull(client.activeWallet)
         assertNull(client.session)
 
@@ -1134,7 +1380,7 @@ class WalletSessionTest {
 
     @Test
     fun sessionExpiryTaskDispatchesStateChangeAndListenerNotification() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         val dispatcher = RecordingSessionChangeDispatcher()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
@@ -1149,9 +1395,10 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = InMemorySessionStore(snapshot),
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -1170,7 +1417,7 @@ class WalletSessionTest {
         assertEquals(listOf<String>(), changes.kinds)
         assertEquals(1, dispatcher.actions.size)
 
-        // The timer reads first; the unsupported server leaves the local expiry final.
+        // The timer reads first; WaaS confirms the credential expired.
         dispatcher.runNext()
         assertNull(client.snapshotSession())
         assertEquals(listOf<String>(), changes.kinds)
@@ -1182,7 +1429,7 @@ class WalletSessionTest {
 
     @Test
     fun unsubscribedSessionExpiredListenerDoesNotReceivePendingDispatch() {
-        server.enqueue(badRouteResponse())
+        server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val scheduler = RecordingSessionExpiryScheduler()
         val dispatcher = RecordingSessionChangeDispatcher()
         var currentTime = epochMillis("2026-01-01T00:00:00Z")
@@ -1197,9 +1444,10 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = InMemorySessionStore(snapshot),
                 credentialSigner = TrackingCredentialSigner(),
                 sessionExpiryScheduler = scheduler,
@@ -1235,6 +1483,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1264,6 +1513,7 @@ class WalletSessionTest {
         val scheduler = RecordingSessionExpiryScheduler()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1293,6 +1543,7 @@ class WalletSessionTest {
         val store = InMemorySessionStore(snapshot)
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1321,6 +1572,7 @@ class WalletSessionTest {
             )
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -1335,37 +1587,6 @@ class WalletSessionTest {
         assertNull(client.activeWallet)
         assertNull(client.snapshotSession())
         assertNull(store.snapshot)
-    }
-
-    @Test
-    fun hasPendingSignInIsTrueForInMemoryPendingAuth() {
-        val client =
-            WalletClient.create(
-                publishableKey = "test-publishable-key",
-                projectId = "test-project-id",
-                environment = testEnvironment(),
-                sessionStore = InMemorySessionStore(),
-                credentialSigner = TrackingCredentialSigner(),
-            )
-        client.restoreSession(
-            // Pending auth exposes no wallet or public session even when expiry and auth are present.
-            OMSWalletSessionSnapshot(
-                challenge = "challenge",
-                verifier = "verifier-123",
-                signerAddress = TEST_CREDENTIAL_ID,
-                signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                expiresAt = "2099-01-01T00:00:00Z",
-                auth = emailSessionAuth(),
-            ),
-        )
-
-        assertTrue(client.hasPendingSignIn)
-        assertEquals(
-            TEST_CREDENTIAL_ID,
-            client.signerAddress,
-        )
-        assertNull(client.activeWallet)
-        assertNull(client.session)
     }
 
     @Test
@@ -1615,7 +1836,7 @@ class WalletSessionTest {
             assertTrue(client.restorePersistedSession())
             assertTrue(scheduler.scheduledTasks.any { it.delayMillis == MINUTE_MILLIS })
 
-            // The user switches wallets before the restore read's retry runs, which starts a new revision.
+            // The user switches wallets before the restore read's retry runs, which starts a new session state.
             val other = walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")
             waas.activatedWallet = other
             client.useWallet(other.id)
@@ -1730,34 +1951,6 @@ class WalletSessionTest {
         }
 
     @Test
-    fun routingErrorSkipsExpiryReadsForFifteenMinutesThenProbesAgain() =
-        runBlocking {
-            var now = T0
-            val waas = ExpiryTimerWaas(clock = { now }, credentialExpiresAt = "2026-01-11T00:00:00Z")
-            server.dispatcher = waas
-            val store = RecordBackedSessionStore(null)
-            expiryTimerClient(store, RecordingSessionExpiryScheduler()) { now }.signInWithEmail()
-            // A misrouted answer to the restore read looks like a WaaS without GetCredential.
-            now = T0 + HOUR_MILLIS
-            waas.credentialAnswers += errorResponse(404, "WebrpcBadRoute", -2)
-            val client = expiryTimerClient(store, RecordingSessionExpiryScheduler()) { now }
-            assertTrue(client.restorePersistedSession())
-            waas.signMessageResponse = errorResponse(401, "Unauthorized", 7207)
-
-            // Within the cooldown, a 7207 answer does not read the credential.
-            now = T0 + HOUR_MILLIS + 10 * MINUTE_MILLIS
-            runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
-            assertEquals(listOf(T0 + HOUR_MILLIS), waas.credentialReadTimes)
-
-            // After it, the next read probes again, and its answer clears the latch.
-            now = T0 + HOUR_MILLIS + 16 * MINUTE_MILLIS
-            waas.credentialAnswers += okJson(getCredentialResponseBody("2026-01-11T01:16:00Z"))
-            runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
-            assertEquals(listOf(T0 + HOUR_MILLIS, now), waas.credentialReadTimes)
-            assertEquals("2026-01-11T01:16:00Z", client.session?.expiresAt)
-        }
-
-    @Test
     fun restoreReadNotRunYetLeavesTheNextSuccessfulSignedRequestToReadTheExpiry() =
         runBlocking {
             var now = T0
@@ -1782,9 +1975,10 @@ class WalletSessionTest {
             val signer = NonceFailingCredentialSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -1796,11 +1990,93 @@ class WalletSessionTest {
 
             val error = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
 
-            assertTrue((error as OMSWalletException).code != OMSWalletErrorCode.SessionExpired)
+            assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
             assertEquals(snapshot, client.snapshotSession())
             assertTrue(signer.hasCredential())
             assertEquals(listOf<String>(), changes.kinds)
             assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun aKeyThatCannotBeCreatedReadOrUsedIsAStorageError() =
+        runBlocking {
+            val snapshot = expiringSnapshot(expiresAt = "2099-01-01T00:00:00Z")
+
+            fun client(
+                store: InMemorySessionStore,
+                signer: FailingKeySigner,
+            ) = WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = server.environment(),
+                sessionStore = store,
+                credentialSigner = signer,
+                credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            )
+
+            fun assertStorageError(result: Result<*>) {
+                val error = result.exceptionOrNull()
+                assertTrue("got $error", error is OMSWalletStorageException)
+                assertTrue("got $error", generateSequence(error) { it.cause }.any { it is GeneralSecurityException })
+                assertEquals(0, server.requestCount)
+            }
+
+            val creating = FailingKeySigner().apply { failing = "create" }
+            val signedOut = client(InMemorySessionStore(), creating)
+            assertStorageError(runCatching { signedOut.startEmailAuth("user@example.com") })
+
+            val signer = FailingKeySigner()
+            val signedIn = client(InMemorySessionStore(snapshot), signer)
+            signedIn.restoreSession(snapshot)
+            for (step in listOf("read", "sign")) {
+                signer.failing = step
+                assertStorageError(runCatching { signedIn.signMessage(network = Network.AMOY, message = "hello") })
+                assertEquals(snapshot, signedIn.snapshotSession())
+            }
+        }
+
+    @Test
+    fun aNonceThatCannotBeStoredIsAStorageErrorForEveryCall() =
+        runBlocking {
+            val snapshot = expiringSnapshot(expiresAt = "2099-01-01T00:00:00Z")
+            val signer = NonceFailingCredentialSigner()
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = signer,
+                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(snapshot)
+            server.enqueueJson(
+                """{"txnId":"txn-nonce","status":"quoted","feeOptions":[],"sponsored":true,"expiresAt":"2099-01-01T00:00:00Z"}""",
+            )
+            val prepared =
+                runCatching {
+                    client.sendTransaction(
+                        Network.POLYGON,
+                        SendTransactionRequest(to = "0x1111111111111111111111111111111111111111", value = BigInteger.ZERO),
+                        // The nonce store fails between Prepare and Execute.
+                        selectFeeOption = {
+                            signer.failNonce = true
+                            null
+                        },
+                    )
+                }.exceptionOrNull()
+            val signed = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }.exceptionOrNull()
+
+            listOf(prepared, signed).forEach { error ->
+                assertTrue("got $error", error is OMSWalletStorageException)
+                assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+            }
+            assertEquals(1, server.requestCount)
+            assertEquals(snapshot, client.snapshotSession())
         }
 
     @Test
@@ -1881,7 +2157,7 @@ class WalletSessionTest {
         }
 
     /**
-     * Starts signMessage, selects the same wallet again (a new session revision with the same
+     * Starts signMessage, selects the same wallet again (a new session state with the same
      * credential) while WaaS holds the request, then runs [beforeAnswer] and lets WaaS answer.
      */
     private suspend fun WalletClient.signMessageAcrossWalletSwitch(
@@ -1941,9 +2217,10 @@ class WalletSessionTest {
             val redirectStore = InMemorySessionStore()
             val redirectClient =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = redirectStore,
                     oidcRedirectAuthStore = InMemoryOidcRedirectAuthStore(),
                     oidcNonceGenerator = { "nonce-123" },
@@ -1981,9 +2258,10 @@ class WalletSessionTest {
             val signer = RotatingKeySigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2048,9 +2326,10 @@ class WalletSessionTest {
             val signer = RefreshPausingSigner()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(snapshot),
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2066,8 +2345,7 @@ class WalletSessionTest {
             // A holds the turn and B waits for it.
             val a = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "a") }
             assertTrue(arrivedA.await(5, TimeUnit.SECONDS))
-            val b = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "b") }
-            withTimeout(5_000) { while (client.signedRequestTurnUsers() < 2) delay(5) }
+            val b = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { client.signMessage(network = Network.AMOY, message = "b") }
             // A's completion starts a background refresh, held before it tries for a turn; B holds the turn.
             signer.pauseNextRefresh = true
             releaseA.countDown()
@@ -2125,9 +2403,10 @@ class WalletSessionTest {
         val signer = TrackingCredentialSigner()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = serverEnvironment(),
+                environment = server.environment(),
                 sessionStore = store,
                 credentialSigner = signer,
                 sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2165,31 +2444,6 @@ class WalletSessionTest {
     }
 
     @Test
-    fun restoredSessionPastSavedExpiryEndsWhenTheServerHasNoGetCredential() {
-        server.enqueue(badRouteResponse())
-        val foreground = ManualForegroundRunner()
-        val scheduler = RecordingSessionExpiryScheduler()
-        val client =
-            expiryTimerClient(
-                InMemorySessionStore(expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")),
-                scheduler,
-                foreground,
-                clock = { epochMillis("2026-01-01T04:00:00Z") },
-            )
-        val changes = client.recordSessionChanges()
-        assertTrue(client.restorePersistedSession())
-        // The expiry timer runs before the read, which waits for the foreground.
-        scheduler.fire()
-        assertTrue(client.snapshotSession() != null)
-
-        // The read finds no GetCredential, so the local expiry is final.
-        foreground.enterForeground()
-
-        assertNull(client.snapshotSession())
-        assertEquals(listOf("Expired"), changes.kinds)
-    }
-
-    @Test
     fun restoredSessionPastSavedExpiryReplaysOnTheNextLaunchAfterTheServerEndedIt() {
         server.enqueue(errorResponse(400, "KeyExpired", 7203))
         val store = InMemorySessionStore(expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z"))
@@ -2198,9 +2452,10 @@ class WalletSessionTest {
         fun launch(at: String): Pair<WalletClient, () -> List<String>> {
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2259,9 +2514,10 @@ class WalletSessionTest {
             val dispatcher = RecordingSessionChangeDispatcher()
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = InMemorySessionStore(),
                     credentialSigner = TrackingCredentialSigner(),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2285,6 +2541,7 @@ class WalletSessionTest {
         val dispatcher = RecordingSessionChangeDispatcher()
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -2309,6 +2566,7 @@ class WalletSessionTest {
     fun aListenerAddedInsideAnotherReceivesAnExpiryOnceThroughReplay() {
         val client =
             WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
                 environment = testEnvironment(),
@@ -2339,9 +2597,10 @@ class WalletSessionTest {
             val store = InMemorySessionStore(activeSessionSnapshot())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(credentialIdValue = "0xnewer-credential"),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2363,9 +2622,10 @@ class WalletSessionTest {
             val store = InMemorySessionStore(activeSessionSnapshot())
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = serverEnvironment(),
+                    environment = server.environment(),
                     sessionStore = store,
                     credentialSigner = TrackingCredentialSigner(available = false),
                     sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
@@ -2381,6 +2641,241 @@ class WalletSessionTest {
             assertEquals(0, server.requestCount)
         }
 
+    @Test
+    fun aRequestQueuedBeforeAWalletSwitchIsNotSent() =
+        runBlocking {
+            val waas = ExpiryTimerWaas(clock = { T0 }, credentialExpiresAt = "2026-01-11T00:00:00Z")
+            server.dispatcher = waas
+            val client = expiryTimerClient(InMemorySessionStore(), RecordingSessionExpiryScheduler()) { T0 }
+            client.signInWithEmail()
+            val switchArrived = CountDownLatch(1)
+            val releaseSwitch = CountDownLatch(1)
+            waas.activatedWallet = walletFixture("wallet-def", "0xdef0000000000000000000000000000000000000")
+            waas.onUseWallet = {
+                switchArrived.countDown()
+                releaseSwitch.await(5, TimeUnit.SECONDS)
+            }
+            val before = server.requestCount
+
+            val switch = async(Dispatchers.IO) { client.useWallet("wallet-def") }
+            assertTrue(switchArrived.await(5, TimeUnit.SECONDS))
+            // Undispatched, the call runs until it waits for the switch's turn.
+            val queued =
+                async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+                    runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
+                }
+            releaseSwitch.countDown()
+            switch.await()
+
+            val error = queued.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(before + 1, server.requestCount)
+            assertEquals("wallet-def", client.activeWallet?.id)
+        }
+
+    @Test
+    fun signOutReportsAStorageFailureAndStillSignsOut() {
+        val signer = TrackingCredentialSigner()
+        val store =
+            object : OMSWalletSessionMetadataStore by InMemorySessionStore(activeSessionSnapshot()) {
+                override fun clear() = throw IOException("clear failed")
+            }
+        val client =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = store,
+                credentialSigner = signer,
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+            )
+        client.restoreSession(activeSessionSnapshot())
+        val changes = client.recordSessionChanges()
+
+        val error = runCatching { client.signOut() }.exceptionOrNull()
+
+        assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+        assertNull(client.session)
+        assertNull(client.activeWallet)
+        assertFalse(signer.hasCredential())
+        assertEquals(listOf("SignedOut"), changes.kinds)
+    }
+
+    @Test
+    fun aFailedCleanupOfAnInvalidRecordIsRetriedByTheNextClient() {
+        val records = InMemorySessionStore(activeSessionSnapshot().copy(signerAddress = "0xother-credential"))
+        var failures = 1
+        val store =
+            object : OMSWalletSessionMetadataStore by records {
+                override fun clear() {
+                    if (failures-- > 0) throw IOException("clear failed")
+                    records.clear()
+                }
+            }
+        val scope = "invalid-record-${UUID.randomUUID()}"
+
+        fun launch(): WalletClient =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = store,
+                credentialSigner = TrackingCredentialSigner(),
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                projectScopeKey = scope,
+            )
+        val first = launch()
+
+        val error = runCatching { first.restorePersistedSession() }.exceptionOrNull()
+
+        assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
+        assertNotNull(records.snapshot)
+        assertFalse(launch().restorePersistedSession())
+        assertNull(records.snapshot)
+    }
+
+    @Test
+    fun operationsWaitingOnOneFailedExpiryReadShareIt() =
+        runBlocking {
+            val readArrived = CountDownLatch(1)
+            val releaseRead = CountDownLatch(1)
+            val reads = AtomicInteger()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        reads.incrementAndGet()
+                        readArrived.countDown()
+                        releaseRead.await(5, TimeUnit.SECONDS)
+                        return errorResponse(500, "InternalError", 5000)
+                    }
+                }
+            val snapshot = expiringSnapshot(expiresAt = "2026-01-01T00:00:00Z")
+            val client =
+                expiryTimerClient(InMemorySessionStore(snapshot), RecordingSessionExpiryScheduler()) { T0 + MINUTE_MILLIS }
+            client.restoreSession(snapshot)
+
+            suspend fun sign() = runCatching { client.signMessage(network = Network.AMOY, message = "hello") }
+            val first = async(Dispatchers.IO) { sign() }
+            assertTrue(readArrived.await(5, TimeUnit.SECONDS))
+            // Undispatched, the call runs until it waits for the read in flight.
+            val second = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { sign() }
+            releaseRead.countDown()
+
+            val codes = listOf(first, second).map { (it.await().exceptionOrNull() as OMSWalletException).code }
+            assertEquals(listOf(OMSWalletErrorCode.RequestFailed, OMSWalletErrorCode.RequestFailed), codes)
+            assertEquals(1, reads.get())
+            assertEquals(snapshot, client.snapshotSession())
+        }
+
+    @Test
+    fun aSignatureInProgressBlocksNeitherReadersNorSignOut() =
+        runBlocking {
+            val signing = CountDownLatch(1)
+            val finishSigning = CountDownLatch(1)
+            val signer =
+                object : TrackingCredentialSigner() {
+                    override fun sign(preimage: String): String {
+                        signing.countDown()
+                        finishSigning.await(5, TimeUnit.SECONDS)
+                        return TEST_SIGNATURE
+                    }
+                }
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(activeSessionSnapshot()),
+                    credentialSigner = signer,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                )
+            client.restoreSession(activeSessionSnapshot())
+
+            val request = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "hello") } }
+            assertTrue(signing.await(5, TimeUnit.SECONDS))
+            CompletableFuture
+                .runAsync {
+                    client.session
+                    client.signOut()
+                }.get(2, TimeUnit.SECONDS)
+            finishSigning.countDown()
+
+            val error = request.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun anOperationWaitingOnAnExpiryReadDoesNotMoveToANewerSession() =
+        runBlocking {
+            val readArrived = CountDownLatch(1)
+            val releaseRead = CountDownLatch(1)
+            val waas = ExpiryTimerWaas(clock = { T0 }, credentialExpiresAt = "2026-01-11T00:00:00Z")
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        if (request.target != WaasApi.GetCredential.urlPath) return waas.dispatch(request)
+                        readArrived.countDown()
+                        releaseRead.await(5, TimeUnit.SECONDS)
+                        return okJson(getCredentialResponseBody("2026-01-11T00:00:00Z"))
+                    }
+                }
+            val signer = RotatingKeySigner()
+            val snapshot = expiringSnapshot(expiresAt = "2025-12-31T00:00:00Z").copy(signerAddress = signer.credentialId())
+            val client =
+                WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
+                    publishableKey = "test-publishable-key",
+                    projectId = "test-project-id",
+                    environment = server.environment(),
+                    sessionStore = InMemorySessionStore(snapshot),
+                    credentialSigner = signer,
+                    sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                    now = { T0 },
+                )
+            client.restoreSession(snapshot)
+
+            val waiting = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "hello") } }
+            assertTrue(readArrived.await(5, TimeUnit.SECONDS))
+            client.signOut()
+            client.signInWithEmail()
+            val before = server.requestCount
+            releaseRead.countDown()
+
+            val error = waiting.await().exceptionOrNull() as OMSWalletException
+            assertEquals(OMSWalletErrorCode.SessionMissing, error.code)
+            assertEquals(before, server.requestCount)
+        }
+
+    @Test
+    fun listenersRunWithoutTheSessionLockWhenChangesAreDeliveredInline() {
+        val client =
+            WalletClient.create(
+                attestationCheck = AcceptingAttestationCheck,
+                publishableKey = "test-publishable-key",
+                projectId = "test-project-id",
+                environment = testEnvironment(),
+                sessionStore = InMemorySessionStore(activeSessionSnapshot()),
+                credentialSigner = TrackingCredentialSigner(),
+                sessionExpiryScheduler = RecordingSessionExpiryScheduler(),
+                // As on a JVM without a main looper.
+                sessionChangeDispatcher = { it() },
+            )
+        client.restoreSession(activeSessionSnapshot())
+        var readByAnotherThread = false
+        client.onSessionChange {
+            CompletableFuture.runAsync { client.session }.get(2, TimeUnit.SECONDS)
+            readByAnotherThread = true
+        }
+
+        client.signOut()
+
+        assertTrue(readByAnotherThread)
+    }
+
     private fun expiryTimerClient(
         store: OMSWalletSessionMetadataStore,
         scheduler: RecordingSessionExpiryScheduler,
@@ -2389,21 +2884,16 @@ class WalletSessionTest {
         clock: () -> Long,
     ): WalletClient =
         WalletClient.create(
+            attestationCheck = AcceptingAttestationCheck,
             publishableKey = "test-publishable-key",
             projectId = "test-project-id",
-            environment = serverEnvironment(),
+            environment = server.environment(),
             sessionStore = store,
             credentialSigner = TrackingCredentialSigner(),
             sessionExpiryScheduler = scheduler,
             credentialRefreshLauncher = credentialRefreshLauncher,
             now = clock,
             foregroundRunner = foregroundRunner,
-        )
-
-    private fun serverEnvironment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
         )
 }
 
@@ -2446,6 +2936,14 @@ private fun expiringSnapshot(
         expiryBounds = expiryBounds,
     )
 
+private val NEWER_KEY = "0x04" + "22".repeat(64)
+
+/** What a newer sign-in of the same app stored. */
+private fun newerRecord(): OMSWalletSessionSnapshot =
+    activeSessionSnapshot().copy(signerAddress = NEWER_KEY, wallet = testWallet("wallet-newer", "0xnewer"))
+
+private fun newerRedirect(): PendingOidcRedirectAuth = pendingOidcRedirectAuthFixture().copy(signerAddress = NEWER_KEY)
+
 private fun getCredentialResponseBody(expiresAt: String): String =
     WebRpcJson.encodeToString(WaasApi.GetCredential.Response(credentialFixture().copy(expiresAt = expiresAt)))
 
@@ -2473,14 +2971,6 @@ private fun RecordedRequest.signatureNonce(): Long =
     requireNotNull(Regex("nonce=(\\d+)").find(requireNotNull(headers[OMSWalletEnvironment.walletSignatureHeaderName])))
         .groupValues[1]
         .toLong()
-
-/** What WaaS servers released before GetCredential return for an unknown method. */
-private fun badRouteResponse(): MockResponse =
-    MockResponse
-        .Builder()
-        .code(404)
-        .body("""{"error":"WebrpcBadRoute","code":-2,"msg":"bad route","status":404}""")
-        .build()
 
 private fun RecordingSessionExpiryScheduler.fire() {
     scheduledTasks.single().action()
@@ -2514,6 +3004,10 @@ private class ExpiryTimerWaas(
     val credentialAnswers = ConcurrentLinkedQueue<MockResponse>()
     val credentialReadTimes = CopyOnWriteArrayList<Long>()
 
+    /** Runs while WaaS handles UseWallet, before it answers. */
+    @Volatile
+    var onUseWallet: () -> Unit = {}
+
     /** Runs while WaaS handles SignMessage, before it answers. */
     @Volatile
     var onSignMessage: () -> Unit = {}
@@ -2533,6 +3027,7 @@ private class ExpiryTimerWaas(
             }
 
             WaasApi.UseWallet.urlPath -> {
+                onUseWallet()
                 okJson(walletResponseBody(walletId = activatedWallet.id, address = activatedWallet.address))
             }
 
@@ -2579,6 +3074,31 @@ private class NonceFailingCredentialSigner : TrackingCredentialSigner() {
     override fun nextNonce(): String {
         check(!failNonce) { "Unable to persist OMS Wallet credential nonce" }
         return super.nextNonce()
+    }
+}
+
+/** Fails to create, read or use its key, as [failing] names, the way Android Keystore does. */
+private class FailingKeySigner : TrackingCredentialSigner() {
+    @Volatile
+    var failing: String? = null
+
+    private fun failAt(step: String) {
+        if (failing == step) throw KeyStoreException("keystore unavailable")
+    }
+
+    override fun credentialId(): String {
+        failAt("create")
+        return super.credentialId()
+    }
+
+    override fun existingCredentialId(): String? {
+        failAt("read")
+        return super.existingCredentialId()
+    }
+
+    override fun sign(preimage: String): String {
+        failAt("sign")
+        return super.sign(preimage)
     }
 }
 
@@ -2633,8 +3153,13 @@ private class ReplaceableCredentialSigner : CredentialSigner {
     var clearCalls: Int = 0
         private set
 
+    @Volatile
+    var clearsAfterReplacement: Int = 0
+        private set
+
     fun replaceKey(credentialId: String) {
         key = credentialId
+        clearsAfterReplacement = 0
     }
 
     override fun credentialId(): String = key ?: TEST_CREDENTIAL_ID.also { key = it }
@@ -2649,6 +3174,7 @@ private class ReplaceableCredentialSigner : CredentialSigner {
 
     override fun clear() {
         clearCalls += 1
+        clearsAfterReplacement += 1
         key = null
     }
 }

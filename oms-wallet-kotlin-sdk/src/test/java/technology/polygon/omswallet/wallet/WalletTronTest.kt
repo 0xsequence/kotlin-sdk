@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -81,6 +82,48 @@ class WalletTronTest {
             assertEquals(TransactionStatus.Executed, result.status)
             assertEquals("tron-txid", result.txnHash)
             assertEquals(TransactionStatusResolution.Resolved, result.statusResolution)
+        }
+
+    @Test
+    fun maxBurnIsSentAndAQuoteAboveItIsNotExecuted() =
+        runBlocking {
+            server.enqueueJson(
+                """{"txnId":"txn-cap","status":"quoted","feeOptions":[],"sponsored":true,"maxBurn":"2000000","expiresAt":"2099-01-01T00:00:00Z"}""",
+            )
+            server.enqueueJson("""{"status":"pending"}""")
+            server.enqueueJson("""{"status":"executed","txnHash":"tron-txid"}""")
+            server.enqueueJson(
+                """{"txnId":"txn-over","status":"quoted","feeOptions":[],"sponsored":true,"maxBurn":"3000001","expiresAt":"2099-01-01T00:00:00Z"}""",
+            )
+            val client = tronWalletClient()
+
+            val under =
+                runCatching {
+                    client.sendTronTransaction(
+                        TronNetwork.Nile,
+                        TRON_RECIPIENT,
+                        BigInteger.ONE,
+                        maxBurn = BigInteger("3000000"),
+                    )
+                }
+            val over =
+                runCatching {
+                    client.sendTronTransaction(
+                        TronNetwork.Nile,
+                        TRON_RECIPIENT,
+                        BigInteger.ONE,
+                        maxBurn = BigInteger("3000000"),
+                    )
+                }
+
+            assertEquals("txn-cap", under.getOrThrow().txnId)
+            assertTrue(over.exceptionOrNull() is OMSWalletResponseException)
+            val targets = List(server.requestCount) { requireNotNull(server.takeRequest()) }
+            assertEquals("3000000", targets[0].jsonBody()["maxBurn"]?.jsonPrimitive?.content)
+            assertEquals(
+                listOf("PrepareTronTransaction", "Execute", "TransactionStatus", "PrepareTronTransaction"),
+                targets.map { it.target.substringAfterLast('/') },
+            )
         }
 
     @Test
@@ -296,7 +339,7 @@ class WalletTronTest {
                 buildJsonObject {
                     put("walletId", "wallet-tron")
                     put("network", "")
-                    put("typedData", typedData)
+                    put("typedData", typedData.toString())
                 },
                 signTypedData.jsonBody(),
             )
@@ -331,7 +374,7 @@ class WalletTronTest {
             assertEquals("/v1/WaasPublic/IsValidTypedDataSignature", typedDataRequest.target)
             assertEquals(
                 parseJson(
-                    """{"networkFamily":"tron","walletAddress":"$TRON_WALLET","typedData":{"primaryType":"Mail"},"signature":"0xsig"}""",
+                    """{"networkFamily":"tron","walletAddress":"$TRON_WALLET","typedData":"{\"primaryType\":\"Mail\"}","signature":"0xsig"}""",
                 ),
                 typedDataRequest.jsonBody(),
             )
@@ -482,7 +525,7 @@ class WalletTronTest {
     @Test
     fun tronExecuteRefusedWhileRepricingIsRequestFailureWithoutTxnId() =
         runBlocking {
-            // WaaS v1.2.0 raises 7200 and 7310 for Tron only while re-pricing, before anything is broadcast.
+            // WaaS raises 7200 and 7310 for Tron only while re-pricing, before anything is broadcast.
             for ((name, code) in listOf("InvalidRequest" to 7200, "InvalidFeeOption" to 7310)) {
                 server.enqueueJson(sponsoredPrepareResponse("txn-refused-$code"))
                 server.enqueue(executeErrorResponse(400, name, code))
@@ -498,10 +541,10 @@ class WalletTronTest {
         }
 
     @Test
-    fun executeStaysUnconfirmedForTronExpiryAndForInvalidRequestOnOtherChains() =
+    fun executeStaysUnconfirmedForTransactionExpiredAndRefusesInvalidRequestOnEveryChain() =
         runBlocking {
             // TransactionExpired can mean an earlier Execute already claimed and broadcast the
-            // transaction, and 7200 on other chains is not known to precede submission.
+            // transaction; WaaS answers InvalidRequest only before it claims one, on every chain.
             server.enqueueJson(sponsoredPrepareResponse("txn-expired"))
             server.enqueue(executeErrorResponse(400, "TransactionExpired", 7309))
             val tronError =
@@ -516,12 +559,12 @@ class WalletTronTest {
                     )
                 }.exceptionOrNull()
 
-            for ((error, txnId) in listOf(tronError to "txn-expired", evmError to "txn-evm")) {
-                assertTrue("got $error", error is OMSWalletTransactionException)
-                error as OMSWalletTransactionException
-                assertEquals(OMSWalletErrorCode.TransactionExecutionUnconfirmed, error.code)
-                assertEquals(txnId, error.txnId)
-            }
+            assertTrue("got $tronError", tronError is OMSWalletTransactionException)
+            tronError as OMSWalletTransactionException
+            assertEquals(OMSWalletErrorCode.TransactionExecutionUnconfirmed, tronError.code)
+            assertEquals("txn-expired", tronError.txnId)
+            assertTrue("got $evmError", evmError is OMSWalletRequestException)
+            assertEquals("7200", (evmError as OMSWalletRequestException).upstreamError?.code)
         }
 
     private fun executeErrorResponse(

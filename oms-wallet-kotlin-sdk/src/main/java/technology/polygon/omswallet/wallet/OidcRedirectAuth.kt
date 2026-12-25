@@ -24,14 +24,56 @@ data class CustomOidcProviderConfig(
     val scopes: List<String> = emptyList(),
     val authorizeParams: Map<String, String> = emptyMap(),
     val authMode: OidcAuthMode = OidcAuthMode.AuthCodePKCE,
-)
+    /**
+     * [OAuthIdentityType.OAuth2] for a provider that issues no ID token, such as X: the wallet service reads the
+     * identity from the provider's user endpoint. Defaults to [OAuthIdentityType.Oidc].
+     */
+    val identityType: OAuthIdentityType = OAuthIdentityType.Oidc,
+) {
+    companion object {
+        /** Issuer of the [xOAuth] provider. */
+        const val X_ISSUER: String = "https://x.com"
+
+        /**
+         * Sign in with X through your own X app. Register [providerRedirectUri] as the app's callback
+         * URL, and configure the app's client ID and secret for the project. X expires the
+         * authorization code 30 seconds after the redirect, so complete the sign-in as soon as the
+         * callback arrives. X reports an email only for accounts with a confirmed one.
+         */
+        fun xOAuth(
+            clientId: String,
+            providerRedirectUri: String,
+        ): CustomOidcProviderConfig =
+            CustomOidcProviderConfig(
+                issuer = X_ISSUER,
+                clientId = clientId,
+                authorizationUrl = "https://x.com/i/oauth2/authorize",
+                providerRedirectUri = providerRedirectUri,
+                provider = "x",
+                providerLabel = "X",
+                scopes = listOf("users.read", "tweet.read", "users.email"),
+                authMode = OidcAuthMode.AuthCodePKCE,
+                identityType = OAuthIdentityType.OAuth2,
+            )
+    }
+}
+
+/** How the wallet service verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint. */
+@Serializable
+enum class OAuthIdentityType {
+    @SerialName("oidc")
+    Oidc,
+
+    @SerialName("oauth2")
+    OAuth2,
+}
 
 /** Opaque OIDC provider value whose OAuth callback is owned by the OMS relay. */
 sealed interface OmsRelayOidcProvider
 
-private data object GoogleOmsRelayOidcProvider : OmsRelayOidcProvider
+internal data object GoogleOmsRelayOidcProvider : OmsRelayOidcProvider
 
-private data object AppleOmsRelayOidcProvider : OmsRelayOidcProvider
+internal data object AppleOmsRelayOidcProvider : OmsRelayOidcProvider
 
 /** SDK-owned OMS relay provider values. */
 object OmsRelayOidcProviders {
@@ -40,7 +82,7 @@ object OmsRelayOidcProviders {
 }
 
 /**
- * WaaS redirect auth-code mode supported by OIDC redirect providers.
+ * Wallet service redirect auth-code mode supported by OIDC redirect providers.
  */
 @Serializable
 enum class OidcAuthMode {
@@ -83,6 +125,7 @@ internal data class PendingOidcRedirectAuth(
     val challenge: String,
     val nonce: String,
     val authMode: OidcAuthMode,
+    val identityType: OAuthIdentityType = OAuthIdentityType.Oidc,
     val redirectUri: String,
     val issuer: String,
     val provider: String? = null,
@@ -94,6 +137,8 @@ internal data class PendingOidcRedirectAuth(
     val signerAddress: String,
     val signerKeyType: WalletSigningAlgorithm,
     val consumed: Boolean = false,
+    /** Set for a link redirect: the wallets the account is linked to. */
+    val linkWalletIds: List<String>? = null,
 ) {
     val flowIdentifier: String
         get() = "$nonce:$verifier"

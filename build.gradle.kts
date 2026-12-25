@@ -209,15 +209,3 @@ tasks.register("verify") {
         checkReleasePublicationGraph,
     )
 }
-
-tasks.register("generateApiDocs") {
-    group = "documentation"
-    description = "Generates docs/api.md from Kotlin PSI and presentation config."
-    dependsOn(":api-docs-generator:generateApiDocs")
-}
-
-tasks.register("checkApiDocs") {
-    group = "verification"
-    description = "Checks Kotlin API docs drift and complete public-symbol grouping."
-    dependsOn(":api-docs-generator:checkApiDocs")
-}

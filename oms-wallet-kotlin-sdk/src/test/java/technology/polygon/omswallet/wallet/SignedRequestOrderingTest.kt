@@ -1,24 +1,28 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletRequestException
+import technology.polygon.omswallet.OMSWalletSessionException
 import technology.polygon.omswallet.models.WalletType
 import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
@@ -46,7 +50,7 @@ class SignedRequestOrderingTest {
     @Test
     fun concurrentSignedCallsGoOutOneAtATimeAndNoneIsRejectedForItsNonce() =
         runBlocking {
-            val waas = ConditionalWriteWaas()
+            val waas = NonceCheckingWaas()
             server.dispatcher = waas
             val client = walletClient(IncreasingNonceSigner())
 
@@ -69,7 +73,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -79,9 +83,10 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey)
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -109,7 +114,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -119,9 +124,10 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey, now = { clock.get() })
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -151,7 +157,7 @@ class SignedRequestOrderingTest {
             val arrived = CountDownLatch(1)
             val release = CountDownLatch(1)
             val waas =
-                ConditionalWriteWaas(onRequest = {
+                NonceCheckingWaas(onRequest = {
                     arrived.countDown()
                     release.await(5, TimeUnit.SECONDS)
                 })
@@ -161,9 +167,10 @@ class SignedRequestOrderingTest {
             val holding = walletClient(IncreasingNonceSigner(), projectScopeKey = scopeKey, now = { clock.get() })
             val waiting =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
-                    environment = environment(),
+                    environment = server.environment(),
                     projectScopeKey = scopeKey,
                     signedRequestTimeoutMillis = 300,
                 )
@@ -172,8 +179,10 @@ class SignedRequestOrderingTest {
             waas.onRequest = {}
             clock.set(T0 + SESSION_MILLIS + 1)
             // A call with the default deadline starts the expiry read and waits for the held request's turn.
-            val patient = async(Dispatchers.IO) { runCatching { holding.signMessage(network = Network.AMOY, message = "patient") } }
-            withTimeout(5_000) { while (holding.signedRequestTurnUsers() < 2) delay(5) }
+            val patient =
+                async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+                    runCatching { holding.signMessage(network = Network.AMOY, message = "patient") }
+                }
 
             val startedAt = System.nanoTime()
             val error = runCatching { waiting.signMessage(network = Network.AMOY, message = "waiting") }.exceptionOrNull()
@@ -188,11 +197,105 @@ class SignedRequestOrderingTest {
             assertNotNull(patient.await())
         }
 
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-        )
+    @Test
+    fun aRequestStillWaitingWhenItsSessionIsSignedOutIsNeverSignedOrSent() =
+        runBlocking {
+            val arrived = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                NonceCheckingWaas(onRequest = {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                })
+            val signer = IncreasingNonceSigner()
+            val client = walletClient(signer)
+            val held = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "held") } }
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+            // Undispatched, the call runs until it waits for the held request's turn.
+            val waiting =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { client.signMessage(network = Network.AMOY, message = "waiting") }
+                }
+
+            client.signOut()
+            release.countDown()
+            val error = waiting.await().exceptionOrNull()
+            held.await()
+
+            assertTrue("got $error", error is OMSWalletSessionException)
+            assertEquals(OMSWalletErrorCode.SessionMissing, (error as OMSWalletSessionException).code)
+            assertEquals(1, server.requestCount)
+            assertEquals(1, signer.signatures.get())
+            // No key was created for the request that was still waiting.
+            assertFalse(signer.hasCredential())
+        }
+
+    @Test
+    fun aRequestWaitingBehindTheOneThatEndedItsSessionReportsASessionError() =
+        runBlocking {
+            val arrived = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        arrived.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                        return MockResponse
+                            .Builder()
+                            .code(404)
+                            .body("""{"error":"KeyNotFound","code":7202,"msg":"unknown key","status":404}""")
+                            .build()
+                    }
+                }
+            val client = walletClient(IncreasingNonceSigner())
+            val rejected = async(Dispatchers.IO) { runCatching { client.signMessage(network = Network.AMOY, message = "rejected") } }
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+            val waiting =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { client.signMessage(network = Network.AMOY, message = "waiting") }
+                }
+
+            release.countDown()
+            val first = rejected.await().exceptionOrNull()
+            val second = waiting.await().exceptionOrNull()
+
+            assertEquals(OMSWalletErrorCode.SessionExpired, (first as OMSWalletSessionException).code)
+            assertTrue("got $second", second is OMSWalletSessionException)
+            assertEquals(OMSWalletErrorCode.SessionMissing, (second as OMSWalletSessionException).code)
+            assertEquals(1, server.requestCount)
+        }
+
+    @Test
+    fun anAppTimeoutThatExpiresWhileACallWaitsForItsTurnStaysACancellation() =
+        runBlocking {
+            val arrived = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server.dispatcher =
+                NonceCheckingWaas(onRequest = {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                })
+            val client = walletClient(IncreasingNonceSigner())
+            val held = async(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "held") }
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+
+            var thrown: Throwable? = null
+            val returned =
+                withTimeoutOrNull(200) {
+                    try {
+                        client.signMessage(network = Network.AMOY, message = "waiting")
+                    } catch (throwable: Throwable) {
+                        thrown = throwable
+                        throw throwable
+                    }
+                }
+            release.countDown()
+
+            assertTrue("got $thrown", thrown is CancellationException)
+            assertNull(returned)
+            assertEquals("0xsigned", held.await())
+            assertEquals(1, server.requestCount)
+        }
 
     private fun walletClient(
         signer: CredentialSigner,
@@ -201,9 +304,10 @@ class SignedRequestOrderingTest {
     ): WalletClient =
         WalletClient
             .create(
+                attestationCheck = AcceptingAttestationCheck,
                 publishableKey = "test-publishable-key",
                 projectId = "test-project-id",
-                environment = environment(),
+                environment = server.environment(),
                 sessionStore =
                     InMemorySessionStore(
                         OMSWalletSessionSnapshot(
@@ -222,11 +326,10 @@ class SignedRequestOrderingTest {
             ).also { assertTrue(it.restorePersistedSession()) }
 
     /**
-     * Answers SignMessage like WaaS's credential middleware: a nonce not above the last accepted one
-     * is rejected with 7206 (the conditional write `:nonce > LastNonce`). Each request takes a moment,
-     * so overlapping requests show up in [maxInFlight].
+     * Answers SignMessage like WaaS: a nonce not above the last accepted one is rejected with 7206.
+     * Each request takes a moment, so overlapping requests show up in [maxInFlight].
      */
-    private class ConditionalWriteWaas(
+    private class NonceCheckingWaas(
         @Volatile var onRequest: () -> Unit = {},
     ) : Dispatcher() {
         private val inFlight = AtomicInteger()
@@ -272,10 +375,11 @@ class SignedRequestOrderingTest {
     /** Draws nonces from one increasing source, like the Android Keystore nonce store. */
     private class IncreasingNonceSigner : TrackingCredentialSigner() {
         private val nonce = AtomicLong(1_000)
+        val signatures = AtomicInteger()
 
         override fun nextNonce(): String = nonce.incrementAndGet().toString()
 
-        override fun sign(preimage: String): String = TEST_SIGNATURE
+        override fun sign(preimage: String): String = TEST_SIGNATURE.also { signatures.incrementAndGet() }
     }
 
     private companion object {

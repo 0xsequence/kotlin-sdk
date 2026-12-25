@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,11 +19,13 @@ import technology.polygon.omswallet.OMSWalletEmailSessionAuth
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletException
 import technology.polygon.omswallet.OMSWalletOperation
+import technology.polygon.omswallet.OMSWalletParts
 import technology.polygon.omswallet.OMSWalletUpstreamService
 import technology.polygon.omswallet.SolanaNetwork
 import technology.polygon.omswallet.TronNetwork
 import technology.polygon.omswallet.indexer.IndexerClient
 import technology.polygon.omswallet.models.BalancesResult
+import technology.polygon.omswallet.models.IndexerNetworkError
 import technology.polygon.omswallet.models.SolanaBalance
 import technology.polygon.omswallet.models.SolanaNetworkError
 import technology.polygon.omswallet.models.SolanaTokenProgram
@@ -32,12 +35,18 @@ import technology.polygon.omswallet.models.SortBy
 import technology.polygon.omswallet.models.SortOrder
 import technology.polygon.omswallet.models.TokenBalancesPage
 import technology.polygon.omswallet.models.TokenBalancesPageRequest
+import technology.polygon.omswallet.models.Transaction
 import technology.polygon.omswallet.models.TronBalance
 import technology.polygon.omswallet.models.TronTokenStandard
 import technology.polygon.omswallet.models.TronVerificationStatus
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
+import technology.polygon.omswallet.wallet.AcceptingAttestationCheck
 import technology.polygon.omswallet.wallet.TEST_SESSION_EXPIRES_AT
+import technology.polygon.omswallet.wallet.enqueueJson
+import technology.polygon.omswallet.wallet.environment
+import technology.polygon.omswallet.wallet.testEnvironment
 import technology.polygon.omswallet.wallet.testWallet
+import java.util.concurrent.TimeUnit
 
 class ServiceClientsTest {
     private lateinit var server: MockWebServer
@@ -54,82 +63,94 @@ class ServiceClientsTest {
     }
 
     @Test
+    fun indexerRequestsBoundTheWholeCall() =
+        runBlocking {
+            server.enqueue(MockResponse.Builder().code(500).build())
+            var callTimeoutNanos = -1L
+            val okHttpClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        callTimeoutNanos = chain.call().timeout().timeoutNanos()
+                        chain.proceed(chain.request())
+                    }.build()
+            val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient(okHttpClient))
+
+            runCatching { client.getTronBalances(walletAddress = "TWallet", networks = listOf(TronNetwork.Nile)) }
+
+            assertEquals(TimeUnit.SECONDS.toNanos(30), callTimeoutNanos)
+        }
+
+    @Test
     fun getBalancesRequestsIndexerGatewayAndFlattensGroupedResults() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 1, "pageSize": 25, "more": false},
+                  "nativeBalances": [
+                    {
+                      "chainId": 137,
+                      "results": [
                         {
-                          "page": {"page": 1, "pageSize": 25, "more": false},
-                          "nativeBalances": [
-                            {
-                              "chainId": 137,
-                              "results": [
-                                {
-                                  "accountAddress": "0xwallet",
-                                  "chainId": 137,
-                                  "name": "Polygon",
-                                  "symbol": "POL",
-                                  "balance": "1000000000000000000",
-                                  "balanceUSD": "0.20",
-                                  "priceUSD": "0.20"
-                                }
-                              ]
-                            }
-                          ],
-                          "balances": [
-                            {
-                              "chainId": 137,
-                              "results": [
-                                {
-                                  "contractType": "ERC20",
-                                  "contractAddress": "0xcontract",
-                                  "accountAddress": "0xwallet",
-                                  "tokenID": "0",
-                                  "balance": "141799",
-                                  "balanceUSD": "0.141799",
-                                  "priceUSD": "1",
-                                  "blockHash": "0xblock",
-                                  "blockNumber": 123,
-                                  "chainId": 137,
-                                  "contractInfo": {
-                                    "chainId": 137,
-                                    "address": "0xcontract",
-                                    "source": "metadata",
-                                    "name": "USDC",
-                                    "type": "ERC20",
-                                    "symbol": "USDC",
-                                    "decimals": 6,
-                                    "deployed": true,
-                                    "bytecodeHash": "0xbytecode",
-                                    "extensions": {},
-                                    "updatedAt": "2026-01-01T00:00:00Z",
-                                    "status": "available"
-                                  }
-                                }
-                              ]
-                            }
-                          ]
+                          "accountAddress": "0x5555555555555555555555555555555555555555",
+                          "chainId": 137,
+                          "name": "Polygon",
+                          "symbol": "POL",
+                          "balance": "1000000000000000000",
+                          "balanceUSD": "0.20",
+                          "priceUSD": "0.20"
                         }
-                        """.trimIndent(),
-                    ).build(),
+                      ]
+                    }
+                  ],
+                  "balances": [
+                    {
+                      "chainId": 137,
+                      "results": [
+                        {
+                          "contractType": "ERC20",
+                          "contractAddress": "0xcontract",
+                          "accountAddress": "0x5555555555555555555555555555555555555555",
+                          "tokenID": "0",
+                          "balance": "141799",
+                          "balanceUSD": "0.141799",
+                          "priceUSD": "1",
+                          "blockHash": "0xblock",
+                          "blockNumber": 123,
+                          "chainId": 137,
+                          "contractInfo": {
+                            "chainId": 137,
+                            "address": "0xcontract",
+                            "source": "metadata",
+                            "name": "USDC",
+                            "type": "ERC20",
+                            "symbol": "USDC",
+                            "decimals": 6,
+                            "deployed": true,
+                            "bytecodeHash": "0xbytecode",
+                            "extensions": {},
+                            "updatedAt": "2026-01-01T00:00:00Z",
+                            "status": "available"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+                server.environment()
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getBalances(
                     networks = listOf(Network.POLYGON),
                     contractAddresses = listOf("0xcontract"),
-                    walletAddress = "0xwallet",
+                    walletAddress = "0x5555555555555555555555555555555555555555",
                     includeMetadata = true,
                     page = TokenBalancesPageRequest(page = 1, pageSize = 25),
                 )
@@ -145,7 +166,7 @@ class ServiceClientsTest {
             )
             assertEquals(null, request.headers["X-Access-Key"])
             assertEquals(
-                "{\"chainIds\":[137],\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"contractWhitelist\":[\"0xcontract\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":1,\"pageSize\":25}}",
+                "{\"chainIds\":[137],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"contractWhitelist\":[\"0xcontract\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":1,\"pageSize\":25}}",
                 requireNotNull(request.body).utf8(),
             )
             assertEquals(1, response.page?.page)
@@ -169,13 +190,8 @@ class ServiceClientsTest {
     @Test
     fun getSolanaBalancesUsesSolanaGatewayAndDecodesAssets() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"balances":[{"network":"solana:mainnet","accountAddress":"solana-wallet","assetType":"native","name":"Solana","symbol":"SOL","decimals":9,"balance":"1","formattedBalance":"0.000000001","verificationStatus":"unknown","verificationSource":"none"},{"network":"solana:mainnet","accountAddress":"solana-wallet","assetType":"fungible-token","tokenProgram":"spl-token","mintAddress":"usdc-mint","name":"USD Coin","symbol":"USDC","decimals":6,"balance":"10","formattedBalance":"0.00001","verificationStatus":"verified","verificationSource":"jupiter"}],"errors":[{"network":"solana:devnet","reason":"RPC unavailable"}]}""",
-                    ).build(),
+            server.enqueueJson(
+                """{"balances":[{"network":"solana:mainnet","accountAddress":"solana-wallet","assetType":"native","name":"Solana","symbol":"SOL","decimals":9,"balance":"1","formattedBalance":"0.000000001","verificationStatus":"unknown","verificationSource":"none"},{"network":"solana:mainnet","accountAddress":"solana-wallet","assetType":"fungible-token","tokenProgram":"spl-token","mintAddress":"usdc-mint","name":"USD Coin","symbol":"USDC","decimals":6,"balance":"10","formattedBalance":"0.00001","verificationStatus":"verified","verificationSource":"jupiter"}],"errors":[{"network":"solana:devnet","reason":"RPC unavailable"}]}""",
             )
             val environment =
                 OMSWalletEnvironment(
@@ -183,7 +199,7 @@ class ServiceClientsTest {
                     indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
                     solanaIndexerGatewayUrl = server.url("/v1/SolanaIndexerGateway/").toString(),
                 )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val result =
                 client.getSolanaBalances(
@@ -252,25 +268,20 @@ class ServiceClientsTest {
     fun getTronBalancesUsesTronGatewayAndDecodesAssets() =
         runBlocking {
             // Mirrors the live dev gateway response, including the extra coverage fields.
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
-                        {
-                          "balances": [
-                            {"network":"tron:nile","accountAddress":"$TRON_WALLET","assetType":"fungible-token","contractAddress":"$TRON_NILE_USDT","tokenStandard":"trc20","name":"Tether USD","symbol":"USDT","decimals":6,"balance":"999000000","formattedBalance":"999","imageUrl":null,"metadataUri":"","verificationStatus":"unknown","verificationSource":"none","priceUSD":null,"balanceUSD":null},
-                            {"network":"tron:nile","accountAddress":"$TRON_WALLET","assetType":"native","contractAddress":null,"tokenStandard":null,"name":"Tron","symbol":"TRX","decimals":6,"balance":"983121000","formattedBalance":"983.121","imageUrl":"https://example.com/trx.png","verificationStatus":"verified","verificationSource":"tronscan","priceUSD":"0.25","balanceUSD":"245.78"}
-                          ],
-                          "errors": [{"network":"tron:mainnet","reason":"gateway unavailable"}],
-                          "coverage": {"network":"tron:nile","tokenSymbols":["USDT"],"nativeIncluded":true},
-                          "coverages": [{"network":"tron:nile","tokenSymbols":["USDT"],"nativeIncluded":true}]
-                        }
-                        """.trimIndent(),
-                    ).build(),
+            server.enqueueJson(
+                """
+                {
+                  "balances": [
+                    {"network":"tron:nile","accountAddress":"$TRON_WALLET","assetType":"fungible-token","contractAddress":"$TRON_NILE_USDT","tokenStandard":"trc20","name":"Tether USD","symbol":"USDT","decimals":6,"balance":"999000000","formattedBalance":"999","imageUrl":null,"metadataUri":"","verificationStatus":"unknown","verificationSource":"none","priceUSD":null,"balanceUSD":null},
+                    {"network":"tron:nile","accountAddress":"$TRON_WALLET","assetType":"native","contractAddress":null,"tokenStandard":null,"name":"Tron","symbol":"TRX","decimals":6,"balance":"983121000","formattedBalance":"983.121","imageUrl":"https://example.com/trx.png","verificationStatus":"verified","verificationSource":"tronscan","priceUSD":"0.25","balanceUSD":"245.78"}
+                  ],
+                  "errors": [{"network":"tron:mainnet","reason":"gateway unavailable"}],
+                  "coverage": {"network":"tron:nile","tokenSymbols":["USDT"],"nativeIncluded":true},
+                  "coverages": [{"network":"tron:nile","tokenSymbols":["USDT"],"nativeIncluded":true}]
+                }
+                """.trimIndent(),
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val result =
                 client.getTronBalances(
@@ -338,14 +349,8 @@ class ServiceClientsTest {
     @Test
     fun getTronBalancesDefaultsToMainnetAndNile() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"balances":[],"errors":[]}""")
-                    .build(),
-            )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            server.enqueueJson("""{"balances":[],"errors":[]}""")
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val result = client.getTronBalances(walletAddress = TRON_WALLET)
             val request = requireNotNull(server.takeRequest())
@@ -362,15 +367,10 @@ class ServiceClientsTest {
     @Test
     fun getTronBalancesRejectsUnsupportedNetworks() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"balances":[{"network":"tron:shasta","accountAddress":"$TRON_WALLET","assetType":"native","name":"Tron","symbol":"TRX","decimals":6,"balance":"1","formattedBalance":"0.000001","verificationStatus":"unknown","verificationSource":"none"}],"errors":[]}""",
-                    ).build(),
+            server.enqueueJson(
+                """{"balances":[{"network":"tron:shasta","accountAddress":"$TRON_WALLET","assetType":"native","name":"Tron","symbol":"TRX","decimals":6,"balance":"1","formattedBalance":"0.000001","verificationStatus":"unknown","verificationSource":"none"}],"errors":[]}""",
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val error = runCatching { client.getTronBalances(walletAddress = TRON_WALLET) }.exceptionOrNull()
 
@@ -390,7 +390,7 @@ class ServiceClientsTest {
                     .body("""{"error":"Unavailable","code":1000,"msg":"tron gateway down"}""")
                     .build(),
             )
-            val client = IndexerClient.create("test-publishable-key", tronEnvironment(), OMSWalletHttpClient())
+            val client = IndexerClient.create({ "test-publishable-key" }, tronEnvironment(), OMSWalletHttpClient())
 
             val error = runCatching { client.getTronBalances(walletAddress = TRON_WALLET) }.exceptionOrNull()
 
@@ -413,31 +413,96 @@ class ServiceClientsTest {
         )
 
     @Test
+    fun balancesAndHistoryRejectAMalformedEvmAddressBeforeAnyRequest() =
+        runBlocking {
+            val environment =
+                server.environment()
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
+
+            listOf("", "0x12", "vitalik.eth", "0X" + "1".repeat(40), " 0x" + "1".repeat(40)).forEach { address ->
+                listOf<suspend () -> Any>(
+                    { client.getBalances(walletAddress = address) },
+                    { client.getTransactionHistory(walletAddress = address) },
+                ).forEach { read ->
+                    val failure = runCatching { read() }.exceptionOrNull() as OMSWalletException
+
+                    assertEquals(OMSWalletErrorCode.ValidationError, failure.code)
+                    assertEquals("walletAddress is not a valid EVM address: $address", failure.message)
+                }
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun balancesAndHistoryReportNetworksThatFailedToAnswer() =
+        runBlocking {
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 40, "more": false},
+                  "nativeBalances": [
+                    {"chainId": 137, "results": [
+                      {"accountAddress": "0x5555555555555555555555555555555555555555", "chainId": 137, "name": "Polygon", "symbol": "POL", "balance": "5"},
+                      {"chainId": 137, "errorReason": "native unavailable"}
+                    ]},
+                    {"chainId": 8453, "errorReason": "network unavailable", "results": null}
+                  ],
+                  "balances": [
+                    {"chainId": 8453, "errorReason": "network unavailable"},
+                    {"chainId": 42161, "errorReason": "partial", "results": [
+                      {"contractType": "ERC20", "contractAddress": "0xtoken", "accountAddress": "0x5555555555555555555555555555555555555555",
+                       "tokenID": "0", "balance": "7", "blockHash": "0xblock", "blockNumber": 1, "chainId": 42161}
+                    ]},
+                    {"chainId": 10, "errorReason": "", "results": []}
+                  ]
+                }
+                """.trimIndent(),
+            )
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 40, "more": false},
+                  "transactions": [{"chainId": 8453, "errorReason": "network unavailable", "results": []}]
+                }
+                """.trimIndent(),
+            )
+            val environment = testEnvironment(indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString())
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
+
+            val balances = client.getBalances(walletAddress = "0x5555555555555555555555555555555555555555")
+            val history = client.getTransactionHistory(walletAddress = "0x5555555555555555555555555555555555555555")
+
+            assertEquals(listOf("5"), balances.nativeBalances.map { it.balance })
+            assertEquals(listOf("7"), balances.balances.map { it.balance })
+            assertEquals(
+                listOf(
+                    IndexerNetworkError(137, "native unavailable"),
+                    IndexerNetworkError(8453, "network unavailable"),
+                    IndexerNetworkError(42161, "partial"),
+                ),
+                balances.errors,
+            )
+            assertEquals(emptyList<Transaction>(), history.transactions)
+            assertEquals(listOf(IndexerNetworkError(8453, "network unavailable")), history.errors)
+        }
+
+    @Test
     fun getBalancesDefaultsToMainnetsWhenNetworksAreOmitted() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[]}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[]}""")
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+                server.environment()
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getBalances(
-                    walletAddress = "0xwallet",
+                    walletAddress = "0x5555555555555555555555555555555555555555",
                 )
             val request = requireNotNull(server.takeRequest())
 
             assertEquals(
-                "{\"networkType\":\"MAINNETS\",\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":0,\"pageSize\":40}}",
+                "{\"networkType\":\"MAINNETS\",\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":0,\"pageSize\":40}}",
                 requireNotNull(request.body).utf8(),
             )
             assertTrue(response.nativeBalances.isEmpty())
@@ -447,24 +512,16 @@ class ServiceClientsTest {
     @Test
     fun getBalancesSendsCursorPagingAndDecodesReturnedCursor() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"page":{"page":0,"column":"balance","before":null,"after":{"id":42},"sort":[{"column":"balance","order":"DESC"}],"pageSize":10,"more":true},"nativeBalances":[],"balances":[]}""",
-                    ).build(),
+            server.enqueueJson(
+                """{"page":{"page":0,"column":"balance","before":null,"after":{"id":42},"sort":[{"column":"balance","order":"DESC"}],"pageSize":10,"more":true},"nativeBalances":[],"balances":[]}""",
             )
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+                server.environment()
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response: BalancesResult =
                 client.getBalances(
-                    walletAddress = "0xwallet",
+                    walletAddress = "0x5555555555555555555555555555555555555555",
                     page =
                         TokenBalancesPageRequest(
                             pageSize = 10,
@@ -476,7 +533,7 @@ class ServiceClientsTest {
             val request = requireNotNull(server.takeRequest())
 
             assertEquals(
-                "{\"networkType\":\"MAINNETS\",\"filter\":{\"accountAddresses\":[\"0xwallet\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":0,\"pageSize\":10,\"column\":\"balance\",\"after\":\"cursor-1\",\"sort\":[{\"column\":\"balance\",\"order\":\"DESC\"}]}}",
+                "{\"networkType\":\"MAINNETS\",\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"],\"omitNativeBalances\":false},\"omitMetadata\":false,\"page\":{\"page\":0,\"pageSize\":10,\"column\":\"balance\",\"after\":\"cursor-1\",\"sort\":[{\"column\":\"balance\",\"order\":\"DESC\"}]}}",
                 requireNotNull(request.body).utf8(),
             )
             assertEquals(
@@ -495,224 +552,141 @@ class ServiceClientsTest {
 
     @Test
     fun getBalancesRejectsUnknownSortOrder() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"page":{"page":0,"sort":[{"column":"balance","order":"SIDEWAYS"}],"pageSize":10,"more":false},"nativeBalances":[],"balances":[]}""",
-                    ).build(),
-            )
-            val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
-
-            val error = runCatching { client.getBalances(walletAddress = "0xwallet") }.exceptionOrNull() as? OMSWalletException
-
-            requireNotNull(error)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, error.code)
-            assertEquals(OMSWalletOperation.IndexerGetBalances, error.operation)
-        }
+        assertRejectsBalances(
+            """{"page":{"page":0,"sort":[{"column":"balance","order":"SIDEWAYS"}],"pageSize":10,"more":false},"nativeBalances":[],"balances":[]}""",
+        )
 
     @Test
     fun getBalancesRejectsMissingRequiredContractBalanceFields() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0xwallet","tokenID":"0","balance":"1","blockNumber":1,"chainId":137}]}]}""",
-                    ).build(),
-            )
-            val client =
-                IndexerClient.create(
-                    "test-publishable-key",
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                    OMSWalletHttpClient(),
-                )
-
-            val error =
-                runCatching { client.getBalances(walletAddress = "0xwallet") }
-                    .exceptionOrNull()
-
-            assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
-            assertEquals(OMSWalletOperation.IndexerGetBalances, error.operation)
-        }
+        assertRejectsBalances(
+            """{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0x5555555555555555555555555555555555555555","tokenID":"0","balance":"1","blockNumber":1,"chainId":137}]}]}""",
+        )
 
     @Test
     fun getBalancesRejectsWrongJsonTypeForRequiredString() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":123,"tokenID":"0","balance":"1","blockHash":"0xblock","blockNumber":1,"chainId":137}]}]}""",
-                    ).build(),
-            )
-            val client =
-                IndexerClient.create(
-                    "test-publishable-key",
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                    OMSWalletHttpClient(),
-                )
+        assertRejectsBalances(
+            """{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":123,"tokenID":"0","balance":"1","blockHash":"0xblock","blockNumber":1,"chainId":137}]}]}""",
+        )
 
-            val error = runCatching { client.getBalances(walletAddress = "0xwallet") }.exceptionOrNull()
+    @Test
+    fun getBalancesRejectsAQuotedNumber() =
+        assertRejectsBalances(
+            """{"page":{"page":"0","pageSize":40,"more":false},"nativeBalances":[],"balances":[]}""",
+        )
 
-            assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
-            assertEquals(OMSWalletOperation.IndexerGetBalances, error.operation)
+    @Test
+    fun getBalancesRejectsAQuotedBoolean() =
+        assertRejectsBalances(
+            """{"page":{"page":0,"pageSize":40,"more":"false"},"nativeBalances":[],"balances":[]}""",
+        )
+
+    @Test
+    fun getSolanaBalancesRejectsAnUnknownEnumValue() =
+        assertRejectsPayload(
+            """{"balances":[{"network":"solana:devnet","accountAddress":"owner","assetType":"native","name":"Solana","symbol":"SOL","decimals":9,"balance":"1","formattedBalance":"0.000000001","verificationStatus":"trusted","verificationSource":"none"}],"errors":[]}""",
+            OMSWalletOperation.IndexerGetSolanaBalances,
+        ) {
+            getSolanaBalances(walletAddress = "owner")
+        }
+
+    @Test
+    fun getTronBalancesRejectsAnUnknownEnumValue() =
+        assertRejectsPayload(
+            """{"balances":[{"network":"tron:nile","accountAddress":"owner","assetType":"fungible-token","contractAddress":"token","tokenStandard":"trc10","name":"Token","symbol":"TKN","decimals":6,"balance":"1","formattedBalance":"0.000001","verificationStatus":"unknown","verificationSource":"none"}],"errors":[]}""",
+            OMSWalletOperation.IndexerGetTronBalances,
+        ) {
+            getTronBalances(walletAddress = "owner")
         }
 
     @Test
     fun getTransactionHistoryRejectsMissingTransfers() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"transactions":[{"chainId":137,"results":[{"txnHash":"0xtxn","blockNumber":1,"blockHash":"0xblock","chainId":137,"timestamp":"2026-01-01T00:00:00Z"}]}]}""",
-                    ).build(),
-            )
-            val client =
-                IndexerClient.create(
-                    "test-publishable-key",
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                    OMSWalletHttpClient(),
-                )
-
-            val error = runCatching { client.getTransactionHistory(walletAddress = "0xwallet") }.exceptionOrNull()
-
-            assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
-            assertEquals(OMSWalletOperation.IndexerGetTransactionHistory, error.operation)
-        }
+        assertRejectsHistory(
+            """{"transactions":[{"chainId":137,"results":[{"txnHash":"0xtxn","blockNumber":1,"blockHash":"0xblock","chainId":137,"timestamp":"2026-01-01T00:00:00Z"}]}]}""",
+        )
 
     @Test
     fun getTransactionHistoryRejectsWrongTopLevelContainerType() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"transactions":{}}""")
-                    .build(),
-            )
-            val client =
-                IndexerClient.create(
-                    "test-publishable-key",
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                    OMSWalletHttpClient(),
-                )
-
-            val error = runCatching { client.getTransactionHistory(walletAddress = "0xwallet") }.exceptionOrNull()
-
-            assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
-            assertEquals(OMSWalletOperation.IndexerGetTransactionHistory, error.operation)
-        }
+        assertRejectsHistory(
+            """{"transactions":{}}""",
+        )
 
     @Test
     fun getTransactionHistoryRejectsWrongOptionalArrayType() =
-        runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """{"transactions":[{"chainId":137,"results":[{"txnHash":"0xtxn","blockNumber":1,"blockHash":"0xblock","chainId":137,"timestamp":"2026-01-01T00:00:00Z","transfers":[{"transferType":"SEND","contractAddress":"0xtoken","contractType":"ERC20","from":"0xwallet","to":"0xrecipient","amounts":["1"],"pricesUSD":{},"logIndex":0}]}]}]}""",
-                    ).build(),
-            )
-            val client =
-                IndexerClient.create(
-                    "test-publishable-key",
-                    OMSWalletEnvironment(
-                        walletApiUrl = server.url("/v1/Waas/").toString(),
-                        indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                    ),
-                    OMSWalletHttpClient(),
-                )
+        assertRejectsHistory(
+            """{"transactions":[{"chainId":137,"results":[{"txnHash":"0xtxn","blockNumber":1,"blockHash":"0xblock","chainId":137,"timestamp":"2026-01-01T00:00:00Z","transfers":[{"transferType":"SEND","contractAddress":"0xtoken","contractType":"ERC20","from":"0x5555555555555555555555555555555555555555","to":"0xrecipient","amounts":["1"],"pricesUSD":{},"logIndex":0}]}]}]}""",
+        )
 
-            val error = runCatching { client.getTransactionHistory(walletAddress = "0xwallet") }.exceptionOrNull()
-
-            assertTrue(error is OMSWalletException)
-            assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
-            assertEquals(OMSWalletOperation.IndexerGetTransactionHistory, error.operation)
+    private fun assertRejectsBalances(payload: String) =
+        assertRejectsPayload(payload, OMSWalletOperation.IndexerGetBalances) {
+            getBalances(walletAddress = "0x5555555555555555555555555555555555555555")
         }
+
+    private fun assertRejectsHistory(payload: String) =
+        assertRejectsPayload(payload, OMSWalletOperation.IndexerGetTransactionHistory) {
+            getTransactionHistory(walletAddress = "0x5555555555555555555555555555555555555555")
+        }
+
+    private fun assertRejectsPayload(
+        payload: String,
+        operation: OMSWalletOperation,
+        request: suspend IndexerClient.() -> Unit,
+    ) = runBlocking {
+        server.enqueueJson(payload)
+        val client = IndexerClient.create({ "test-publishable-key" }, server.environment(), OMSWalletHttpClient())
+
+        val error = runCatching { client.request() }.exceptionOrNull()
+
+        assertTrue(error is OMSWalletException)
+        assertEquals(OMSWalletErrorCode.InvalidResponse, (error as OMSWalletException).code)
+        assertEquals(operation, error.operation)
+    }
 
     @Test
     fun getTransactionHistoryRequestsIndexerGatewayAndMapsWireFields() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body(
-                        """
+            server.enqueueJson(
+                """
+                {
+                  "page": {"page": 0, "pageSize": 1, "more": true},
+                  "transactions": [
+                    {
+                      "chainId": 1,
+                      "results": [
                         {
-                          "page": {"page": 0, "pageSize": 1, "more": true},
-                          "transactions": [
+                          "txnHash": "0xabc0000000000000000000000000000000000000",
+                          "blockNumber": 123,
+                          "blockHash": "0xdef0000000000000000000000000000000000000",
+                          "chainId": 1,
+                          "metaTxnID": "meta-1",
+                          "transfers": [
                             {
-                              "chainId": 1,
-                              "results": [
-                                {
-                                  "txnHash": "0xabc0000000000000000000000000000000000000",
-                                  "blockNumber": 123,
-                                  "blockHash": "0xdef0000000000000000000000000000000000000",
-                                  "chainId": 1,
-                                  "metaTxnID": "meta-1",
-                                  "transfers": [
-                                    {
-                                      "transferType": "RECEIVE",
-                                      "contractAddress": "0x0000000000000000000000000000000000000000",
-                                      "contractType": "NATIVE",
-                                      "from": "0xfrom",
-                                      "to": "0xwallet",
-                                      "tokenIds": ["0"],
-                                      "amounts": ["1"],
-                                      "logIndex": 0
-                                    }
-                                  ],
-                                  "timestamp": "2026-06-17T00:00:00Z"
-                                }
-                              ]
+                              "transferType": "RECEIVE",
+                              "contractAddress": "0x0000000000000000000000000000000000000000",
+                              "contractType": "NATIVE",
+                              "from": "0xfrom",
+                              "to": "0x5555555555555555555555555555555555555555",
+                              "tokenIds": ["0"],
+                              "amounts": ["1"],
+                              "logIndex": 0
                             }
-                          ]
+                          ],
+                          "timestamp": "2026-06-17T00:00:00Z"
                         }
-                        """.trimIndent(),
-                    ).build(),
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
             )
 
             val environment =
-                OMSWalletEnvironment(
-                    walletApiUrl = server.url("/v1/Waas/").toString(),
-                    indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                )
-            val client = IndexerClient.create("test-publishable-key", environment, OMSWalletHttpClient())
+                server.environment()
+            val client = IndexerClient.create({ "test-publishable-key" }, environment, OMSWalletHttpClient())
 
             val response =
                 client.getTransactionHistory(
                     networks = listOf(Network.MAINNET),
-                    walletAddress = "0xwallet",
+                    walletAddress = "0x5555555555555555555555555555555555555555",
                     includeMetadata = true,
                     page = TokenBalancesPageRequest(page = 0, pageSize = 1),
                 )
@@ -720,7 +694,7 @@ class ServiceClientsTest {
 
             assertEquals("/v1/IndexerGateway/GetTransactionHistory", request.target)
             assertEquals(
-                "{\"chainIds\":[1],\"filter\":{\"accountAddresses\":[\"0xwallet\"]},\"includeMetadata\":true,\"page\":{\"page\":0,\"pageSize\":1}}",
+                "{\"chainIds\":[1],\"filter\":{\"accountAddresses\":[\"0x5555555555555555555555555555555555555555\"]},\"includeMetadata\":true,\"page\":{\"page\":0,\"pageSize\":1}}",
                 requireNotNull(request.body).utf8(),
             )
             assertEquals(0, response.page?.page)
@@ -744,17 +718,17 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
+                    OMSWalletParts(
+                        attestationCheck = AcceptingAttestationCheck,
+                        publishableKey = "test-publishable-key",
+                        projectId = "test-project-id",
+                        environment =
+                            server.environment(),
+                    ),
                 )
             client.wallet.restoreSession(
                 OMSWalletSessionSnapshot(
-                    wallet = testWallet("wallet-id", "0xwallet"),
+                    wallet = testWallet("wallet-id", "0x5555555555555555555555555555555555555555"),
                     expiresAt = TEST_SESSION_EXPIRES_AT,
                     auth = OMSWalletEmailSessionAuth(email = "user@example.com"),
                 ),
@@ -795,17 +769,17 @@ class ServiceClientsTest {
 
             val client =
                 OMSWallet.createForTesting(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
+                    OMSWalletParts(
+                        attestationCheck = AcceptingAttestationCheck,
+                        publishableKey = "test-publishable-key",
+                        projectId = "test-project-id",
+                        environment =
+                            server.environment(),
+                    ),
                 )
             client.wallet.restoreSession(
                 OMSWalletSessionSnapshot(
-                    wallet = testWallet("wallet-id", "0xwallet"),
+                    wallet = testWallet("wallet-id", "0x5555555555555555555555555555555555555555"),
                     expiresAt = TEST_SESSION_EXPIRES_AT,
                     auth = OMSWalletEmailSessionAuth(email = "user@example.com"),
                 ),

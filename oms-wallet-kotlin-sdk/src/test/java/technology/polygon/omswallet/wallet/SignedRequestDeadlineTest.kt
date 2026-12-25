@@ -1,8 +1,14 @@
 package technology.polygon.omswallet.wallet
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,14 +18,15 @@ import org.junit.Test
 import technology.polygon.omswallet.Network
 import technology.polygon.omswallet.OMSWalletErrorCode
 import technology.polygon.omswallet.OMSWalletRequestException
+import technology.polygon.omswallet.OMSWalletStorageException
 import technology.polygon.omswallet.OMSWalletTransactionException
 import technology.polygon.omswallet.models.SendTransactionRequest
 import technology.polygon.omswallet.models.WalletType
-import technology.polygon.omswallet.network.OMSWalletEnvironment
 import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 import java.math.BigInteger
 import java.security.KeyStoreException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SignedRequestDeadlineTest {
@@ -37,7 +44,7 @@ class SignedRequestDeadlineTest {
     }
 
     @Test
-    fun executeThatFailsToSignIsARequestFailureNotAnUnconfirmedExecution() =
+    fun executeThatFailsToSignIsAStorageErrorNotAnUnconfirmedExecution() =
         runBlocking {
             server.enqueueJson(SPONSORED_PREPARE)
             // Prepare signs once; the Execute signature fails before its request is sent.
@@ -45,8 +52,8 @@ class SignedRequestDeadlineTest {
 
             val error = runCatching { client.sendTransaction(Network.POLYGON, TRANSFER) }.exceptionOrNull()
 
-            assertTrue("got $error", error is OMSWalletRequestException)
-            assertEquals(OMSWalletErrorCode.RequestFailed, (error as OMSWalletRequestException).code)
+            assertTrue("got $error", error is OMSWalletStorageException)
+            assertEquals(OMSWalletErrorCode.StorageError, (error as OMSWalletStorageException).code)
             assertEquals(1, server.requestCount)
         }
 
@@ -70,14 +77,17 @@ class SignedRequestDeadlineTest {
     fun executeThatOutlivesTheDeadlineAfterSendingStaysUnconfirmed() =
         runBlocking {
             server.enqueueJson(SPONSORED_PREPARE)
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"status":"pending"}""")
-                    .headersDelay(TIMEOUT_MILLIS + 2_000, TimeUnit.MILLISECONDS)
-                    .build(),
-            )
+            // No answer to the Execute or to any of its three resends.
+            repeat(4) {
+                server.enqueue(
+                    MockResponse
+                        .Builder()
+                        .code(200)
+                        .body("""{"status":"pending"}""")
+                        .headersDelay(TIMEOUT_MILLIS + 2_000, TimeUnit.MILLISECONDS)
+                        .build(),
+                )
+            }
             val client = walletClient(SigningAtCallSigner { }, signedRequestTimeoutMillis = TIMEOUT_MILLIS)
             val startedAt = System.nanoTime()
 
@@ -88,8 +98,9 @@ class SignedRequestDeadlineTest {
             error as OMSWalletTransactionException
             assertEquals(OMSWalletErrorCode.TransactionExecutionUnconfirmed, error.code)
             assertEquals("txn-deadline", error.txnId)
-            assertTrue("took $elapsedMillis ms", elapsedMillis < TIMEOUT_MILLIS + 1_500)
-            assertEquals(2, server.requestCount)
+            // Each send is bounded by the deadline; the backoff between resends is not waited here.
+            assertTrue("took $elapsedMillis ms", elapsedMillis < 4 * TIMEOUT_MILLIS + 1_500)
+            assertEquals(5, server.requestCount)
         }
 
     @Test
@@ -106,9 +117,10 @@ class SignedRequestDeadlineTest {
             val client =
                 WalletClient
                     .create(
+                        attestationCheck = AcceptingAttestationCheck,
                         publishableKey = "test-publishable-key",
                         projectId = "test-project-id",
-                        environment = environment(),
+                        environment = server.environment(),
                         transport = OMSWalletHttpClient(OkHttpClient.Builder().callTimeout(300, TimeUnit.MILLISECONDS).build()),
                         sessionStore =
                             InMemorySessionStore(
@@ -134,22 +146,41 @@ class SignedRequestDeadlineTest {
             assertTrue("took $elapsedMillis ms", elapsedMillis < 1_500)
         }
 
+    @Test
+    fun cancellingACallCancelsItsHttpRequest() =
+        runBlocking {
+            server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+            val cancelled = CountDownLatch(1)
+            val app =
+                OkHttpClient
+                    .Builder()
+                    .eventListener(
+                        object : EventListener() {
+                            override fun canceled(call: Call) = cancelled.countDown()
+                        },
+                    ).build()
+            val client = walletClient(SigningAtCallSigner { }, transport = OMSWalletHttpClient(app))
+            val signing = launch(Dispatchers.IO) { client.signMessage(network = Network.AMOY, message = "hello") }
+            requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+
+            signing.cancel()
+
+            assertTrue(cancelled.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { signing.join() }
+        }
+
     private fun walletClient(
         signer: CredentialSigner,
         signedRequestTimeoutMillis: Long = 30_000L,
+        transport: OMSWalletHttpClient = OMSWalletHttpClient(),
     ): WalletClient =
         restoredTestWalletClient(
-            environment = environment(),
+            environment = server.environment(),
             wallet = testWallet("wallet-main", "0x9999999999999999999999999999999999999999", WalletType.Ethereum),
             nonceValue = NONCE,
             credentialSigner = signer,
             signedRequestTimeoutMillis = signedRequestTimeoutMillis,
-        )
-
-    private fun environment(): OMSWalletEnvironment =
-        OMSWalletEnvironment(
-            walletApiUrl = server.url("/v1/Waas/").toString(),
-            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
+            transport = transport,
         )
 
     /** Runs [onSign] with the 1-based number of each signature before signing. */

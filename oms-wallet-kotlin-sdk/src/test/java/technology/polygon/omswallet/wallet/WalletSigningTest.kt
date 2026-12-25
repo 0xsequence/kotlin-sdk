@@ -1,9 +1,10 @@
 package technology.polygon.omswallet.wallet
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,10 +13,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import technology.polygon.omswallet.Network
+import technology.polygon.omswallet.OMSWalletValidationException
 import technology.polygon.omswallet.internal.generated.waas.SignTypedDataRequest
 import technology.polygon.omswallet.internal.generated.waas.WaasApi
 import technology.polygon.omswallet.network.OMSWalletEnvironment
-import technology.polygon.omswallet.network.OMSWalletHttpClient
 import technology.polygon.omswallet.session.OMSWalletSessionSnapshot
 
 class WalletSigningTest {
@@ -35,13 +36,7 @@ class WalletSigningTest {
     @Test
     fun signMessageUsesCredentialSignerForRestoredSession() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"signature":"0xsigned"}""")
-                    .build(),
-            )
+            server.enqueueJson("""{"signature":"0xsigned"}""")
 
             val signer = TrackingCredentialSigner(nonceValue = "1710000108")
             val store =
@@ -57,14 +52,11 @@ class WalletSigningTest {
                 )
             val client =
                 WalletClient.create(
+                    attestationCheck = AcceptingAttestationCheck,
                     publishableKey = "test-publishable-key",
                     projectId = "test-project-id",
                     environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
+                        server.environment(),
                     sessionStore = store,
                     credentialSigner = signer,
                     credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
@@ -98,46 +90,36 @@ class WalletSigningTest {
         }
 
     @Test
+    fun signMessageRefusesReservedMessagesBeforeAnyRequest() =
+        runBlocking {
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000111")
+            val prefix = "OMS Wallet reserved message:"
+            val hex = prefix.toByteArray().joinToString("") { "%02x".format(it) }
+
+            listOf(prefix, "$prefix derive", "0x$hex", "0x${hex.uppercase()}00ff").forEach { message ->
+                val error = runCatching { client.signMessage(Network.AMOY, message) }.exceptionOrNull()
+                assertTrue("$message: $error", error is OMSWalletValidationException)
+            }
+            assertEquals(0, server.requestCount)
+
+            // Neither the text nor its hex bytes start with the prefix.
+            listOf(" $prefix", prefix.lowercase(), hex, "0x00$hex", "0x${hex}zz").forEach { message ->
+                server.enqueueJson("""{"signature":"0xsigned"}""")
+                assertEquals(message, "0xsigned", client.signMessage(Network.AMOY, message))
+            }
+        }
+
+    @Test
     fun signTypedDataUsesGeneratedWaasRequest() =
         runBlocking {
-            server.enqueue(
-                MockResponse
-                    .Builder()
-                    .code(200)
-                    .body("""{"signature":"0xtyped"}""")
-                    .build(),
-            )
+            repeat(2) {
+                server.enqueueJson("""{"signature":"0xtyped"}""")
+            }
 
-            val client =
-                WalletClient.create(
-                    publishableKey = "test-publishable-key",
-                    projectId = "test-project-id",
-                    environment =
-                        OMSWalletEnvironment(
-                            walletApiUrl = server.url("/v1/Waas/").toString(),
-                            indexerGatewayUrl = server.url("/v1/IndexerGateway/").toString(),
-                        ),
-                    transport = OMSWalletHttpClient(),
-                    sessionStore =
-                        InMemorySessionStore(
-                            snapshot =
-                                OMSWalletSessionSnapshot(
-                                    wallet = testWallet("wallet-main", "0xwallet"),
-                                    expiresAt = TEST_SESSION_EXPIRES_AT,
-                                    signerAddress = TEST_CREDENTIAL_ID,
-                                    signerKeyType = WalletSigningAlgorithm.ECDSA_P256_SHA256,
-                                    auth = emailSessionAuth(),
-                                ),
-                        ),
-                    credentialSigner = TrackingCredentialSigner(nonceValue = "1710000109"),
-                    credentialRefreshLauncher = IgnoringCredentialRefreshLauncher,
-                )
-            assertTrue(client.restorePersistedSession())
+            val client = restoredTestWalletClient(server.environment(), testWallet("wallet-main", "0xwallet"), "1710000109")
 
-            val typedData =
-                buildJsonObject {
-                    put("contents", "hello")
-                }
+            val typedDataJson = """{"contents":"hello","amount":9007199254740993,"max":${"9".repeat(40)}}"""
+            val typedData = Json.parseToJsonElement(typedDataJson)
             val result =
                 client.signTypedData(
                     network = Network.AMOY,
@@ -152,10 +134,17 @@ class WalletSigningTest {
                     SignTypedDataRequest(
                         walletId = "wallet-main",
                         network = "80002",
-                        typedData = typedData,
+                        typedData = JsonPrimitive(typedDataJson),
                     ),
                 ),
                 requireNotNull(request.body).utf8(),
+            )
+
+            // A caller's JSON string is sent as it is, not encoded again.
+            client.signTypedData(network = Network.AMOY, typedData = JsonPrimitive(typedDataJson))
+            assertEquals(
+                requireNotNull(request.body).utf8(),
+                requireNotNull(requireNotNull(server.takeRequest()).body).utf8(),
             )
             assertEquals("test-publishable-key", request.headers[OMSWalletEnvironment.accessKeyHeaderName])
             assertNotNull(request.headers[OMSWalletEnvironment.walletSignatureHeaderName])
